@@ -1,0 +1,152 @@
+// Timers, and the loop that runs them.
+//
+// Everything happens on the thread that calls runMainEventLoop or
+// drainMainEventLoop: a timer is an entry in a list, not a thread of its own.
+// So the loop knows of every event that can still come, and simply sleeps
+// until the next one.
+
+import { Duration } from "std/time"
+
+import function _now(): long from "../time/clock.h" as inca_time_monotonic
+import function _sleep(nanos: long): none from "../time/clock.h" as inca_time_sleep
+import function _wakeAfter(nanos: long, wake: (): none): none from "wake.h" as inca_event_wake_after
+import function _wakeNever(): none from "wake.h" as inca_event_wake_never
+
+readonly NEVER = 9223372036854775807L
+
+// The timers that wait for their time, oldest first. One that is running its
+// handler is not among them.
+let waiting: Timer[] = []
+let holds: int = 0
+let hostWake: ((): none) | none = none
+
+export class Timer {
+  // None once the timer is over, so that it does not keep alive what the
+  // handler refers to, which is often the timer itself.
+  private let handler: ((): none) | none
+  private let due: long
+  // Zero for a timeout.
+  private readonly period: long
+  private readonly keepsAlive: bool
+
+  // Whether this call is what kept the handler from running again.
+  cancel(): bool {
+    if handler == none { return false }
+    handler = none
+    waiting = waiting.filter((other): bool => other != this)
+    wakeHost()
+    return true
+  }
+}
+
+export function setTimeout(delay: Duration, handler: (): none, keepsAlive: bool = true): Timer {
+  if delay.isNegative() { panic("setTimeout delay must not be negative") }
+  return schedule(Timer { handler, due: after(delay.toNanos()), period: 0L, keepsAlive })
+}
+
+// The next tick is due one interval after the handler has returned, so ticks
+// never pile up.
+export function setInterval(interval: Duration, handler: (): none, keepsAlive: bool = true): Timer {
+  period := interval.toNanos()
+  if period <= 0L { panic("setInterval interval must be positive") }
+  return schedule(Timer { handler, due: after(period), period, keepsAlive })
+}
+
+function after(nanos: long): long {
+  now := _now()
+  return if nanos > NEVER - now then NEVER else now + nanos
+}
+
+function schedule(timer: Timer): Timer {
+  waiting.push(timer)
+  wakeHost()
+  return timer
+}
+
+function nextDue(): long | none {
+  if waiting.length == 0 { return none }
+  let earliest = NEVER
+  for timer of waiting { if timer.due < earliest { earliest = timer.due } }
+  return earliest
+}
+
+export class MainEventLoopHold {
+  private let held: bool = true
+
+  // Returns `true` only for the call that released the hold.
+  release(): bool {
+    if !held { return false }
+    held = false
+    holds -= 1
+    return true
+  }
+
+  destructor { _ := release() }
+}
+
+// Keeps `runMainEventLoop()` running until the hold is released or dropped.
+export function retainMainEventLoop(): MainEventLoopHold {
+  holds += 1
+  return MainEventLoopHold {}
+}
+
+// Runs handlers as they come due, and sleeps in between. Returns once no hold
+// and no timer with `keepsAlive` is left.
+export function runMainEventLoop(): none {
+  while true {
+    _ := drainMainEventLoop()
+    if holds == 0 && !waiting.some((timer): bool => timer.keepsAlive) { return }
+    due := nextDue() else { panic("The event loop would wait forever: it is held, and no timer is left to release it") }
+    _sleep(due - _now())
+  }
+}
+
+// Runs the handlers that are due now, without waiting, and returns how many.
+// Timers that these start wait for the next call, even without a delay.
+export function drainMainEventLoop(): int {
+  now := _now()
+  ready := waiting.filter((timer): bool => timer.due <= now)
+  // Sorting keeps the order in which timers with the same time were started.
+  ready.sort((a, b): int => if a.due < b.due then -1 else if a.due > b.due then 1 else 0)
+  let count = 0
+  for timer of ready {
+    // An earlier handler may have cancelled it, or run it from a loop of its own.
+    if !waiting.contains(timer) { continue }
+    if handler := timer.handler {
+      waiting = waiting.filter((other): bool => other != timer)
+      if timer.period == 0L { timer.handler = none }
+      count += 1
+      handler()
+      if timer.handler != none && timer.period > 0L {
+        timer.due = after(timer.period)
+        waiting.push(timer)
+      }
+    }
+  }
+  if count > 0 { wakeHost() }
+  return count
+}
+
+// For a program whose main thread runs the operating system's event loop.
+// `handler` is called there when a timer comes due, and should see to it that
+// drainMainEventLoop is called. Only macOS has such a loop to call it from.
+export function setMainEventWakeHandler(handler: (): none): none {
+  hostWake = handler
+  wakeHost()
+}
+
+export function clearMainEventWakeHandler(): none {
+  hostWake = none
+  _wakeNever()
+}
+
+// Has the operating system call the host at the next timer's time.
+function wakeHost(): none {
+  if hostWake == none { return }
+  due := nextDue() else { _wakeNever(); return }
+  _wakeAfter(max0(due - _now()), callHost)
+}
+
+function callHost(): none { if handler := hostWake { handler() } }
+
+function max0(nanos: long): long => if nanos < 0L then 0L else nanos

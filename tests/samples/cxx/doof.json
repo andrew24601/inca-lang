@@ -1,0 +1,1 @@
+{ "name": "cxx-sample", "version": "0.1.0", "license": "ISC", "build": { "entry": "main.do", "native": { "extraCopyPaths": ["shop.hpp"] } } }

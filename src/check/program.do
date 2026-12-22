@@ -642,7 +642,9 @@ export function loadProgram(resolver: ModuleResolver, entry: string): Program {
   program.membersReady = true
   let index = 0
   while index < program.classInstances.length {
-    declareClass(program, program.classInstances[index])
+    // Bound first: doof passes the element by reference, and this array grows.
+    class_ := program.classInstances[index]
+    declareClass(program, class_)
     index += 1
   }
   for _, class_ of program.classes { checkImplements(program, class_) }
@@ -700,7 +702,7 @@ function declareNames(program: Program, module: Module): none {
         info := ClassInfo { type_: nominal(if class_.struct_ then .Struct else .Class, key), module, declaration: class_, name: class_.name, generic: class_.typeParams.length > 0, log: program.log }
         if !info.generic { program.classes.set(key, info) }
         declare(program, module, class_.name, info, class_.exported, class_.span)
-        if class_.native_ { _ := program.unsupported(module, class_.span, "Imported C types are") }
+        if class_.native_ && class_.fields.length > 0 { _ := program.unsupported(module, class_.span, "Fields of imported C++ classes are") }
         if class_.inclusions.length > 0 { _ := program.unsupported(module, class_.span, "Field inclusion is") }
       }
       enum_: EnumDeclaration -> {
@@ -1026,9 +1028,44 @@ function crosses(type_: Type): bool => case type_.kind {
   _ -> false
 }
 
-function checkNative(program: Program, info: FunctionInfo): none {
+// Whether an imported function is C++, which has namespaces and classes.
+export function isCxx(info: FunctionInfo): bool {
   declaration := info.declaration
-  if declaration.nativeCppName.contains("::") { program.error(info.module, declaration.span, "C has no namespaces; give \"${info.name}\" a plain name") }
+  return info.owner != none || declaration.nativeCppName.contains("::") || declaration.nativeHeader.endsWith(".hpp") || declaration.nativeHeader.endsWith(".hh")
+}
+
+// What a bridge can convert to and from a C++ value.
+function crossesToCxx(program: Program, type_: Type): bool => case type_.kind {
+  .Unknown | .Bool | .Byte | .Int | .Long | .Float | .Double | .Char | .String -> true
+  .Class -> program.classes.get(type_.key)!.declaration.native_
+  .Array -> type_.args[0].kind != .Optional && type_.args[0].kind != .Array && type_.args[0].kind != .Function && crossesToCxx(program, type_.args[0])
+  .Optional -> case type_.args[0].kind { .String | .Class | .Array -> crossesToCxx(program, type_.args[0]), _ -> false }
+  _ -> false
+}
+
+function checkCxx(program: Program, info: FunctionInfo): none {
+  declaration := info.declaration
+  report := (what: string): none => program.error(info.module, declaration.span, what)
+  if info.generic || declaration.typeParams.length > 0 { report("An imported C++ function cannot be generic") }
+  result := info.result
+  let returned = if result.kind == .Result then result.args else [result]
+  for type_ of returned { if type_.kind != .None && !crossesToCxx(program, type_) { report("C++ cannot return a ${typeName(result)}") } }
+  for param of info.params {
+    type_ := param.type_
+    let fits = crossesToCxx(program, type_)
+    if type_.kind == .Function {
+      answer := type_.result()
+      fits = answer.kind == .None || crossesToCxx(program, answer)
+      for index of 0..<type_.args.length - 1 { if !crossesToCxx(program, type_.args[index]) { fits = false } }
+    }
+    if !fits { report("\"${param.name}\" cannot be passed to C++ as a ${typeName(type_)}") }
+    if param.default_ != none { _ := program.unsupported(info.module, declaration.span, "Defaults on imported functions are") }
+  }
+}
+
+function checkNative(program: Program, info: FunctionInfo): none {
+  if isCxx(info) { checkCxx(program, info); return }
+  declaration := info.declaration
   if info.result.kind != .None && !crosses(info.result) { program.error(info.module, declaration.span, "C cannot return a ${typeName(info.result)}") }
   for param of info.params {
     if !crosses(param.type_) { program.error(info.module, declaration.span, "\"${param.name}\" cannot be passed to C as a ${typeName(param.type_)}") }

@@ -6,7 +6,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 // Changes whenever the file does: size, inode, and both times to the
@@ -69,9 +71,25 @@ static inline uint32_t inca_host_char(const char *text) {
   return point;
 }
 
+// Where a symbolic link leads. Empty if it is none.
+static inline const char *inca_host_link(const char *path) {
+  static _Thread_local char target[4096];
+  ssize_t length = readlink(path, target, sizeof target - 1);
+  target[length < 0 ? 0 : length] = 0;
+  return target;
+}
+
+// Replaces nothing but another link.
+static inline bool inca_host_make_link(const char *target, const char *path) {
+  if (*inca_host_link(path)) unlink(path);
+  return symlink(target, path) == 0;
+}
+
 #ifdef __cplusplus
 #include <string>
 inline std::string inca_file_stamp(const std::string &path) { return inca_host_stamp(path.c_str()); }
+inline std::string inca_link_target(const std::string &path) { return inca_host_link(path.c_str()); }
+inline bool inca_make_link(const std::string &target, const std::string &path) { return inca_host_make_link(target.c_str(), path.c_str()); }
 inline int64_t inca_fingerprint(const std::string &text) { return inca_host_hash(text.data(), text.size()); }
 inline std::string inca_list_names(const std::string &path) {
   char *names = inca_host_names(path.c_str());
@@ -83,6 +101,8 @@ inline char32_t inca_char_from_utf8(const std::string &text) { return inca_host_
 #else
 #include "inca.h"
 static inline const char *inca_file_stamp(const char *path) { return inca_host_stamp(path); }
+static inline const char *inca_link_target(const char *path) { return inca_host_link(path); }
+static inline bool inca_make_link(const char *target, const char *path) { return inca_host_make_link(target, path); }
 static inline int64_t inca_fingerprint(const char *text) { return inca_host_hash(text, (size_t)INCA_STRING_OF(text)->length); }
 static inline inca_string *inca_list_names(const char *path) {
   char *names = inca_host_names(path);

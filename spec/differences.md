@@ -8,18 +8,20 @@ may not exist under both names.
 These parse, and are reported as "not supported":
 
 - actors (`Actor<T>`, `retire`). There is no plan to add them.
-- `async`, `Promise<T>`
+- `async` before a block, and `Promise.onComplete`
 - `.metadata`
 - `<tag/>` calls, and `...Source` field inclusion
 - static interface members, static fields of generic
   classes, defaults on interface methods, spread in map literals,
   and top-level statements
-- `import class`
 - `as` on a `Result`
 - `Result.unwrapOr`
 
-`isolated` and `async` are likely to return, without actors. Until then:
+Threads are likely to return, without actors. Until then:
 
+- `async f()` calls `f` at once, on the same thread, and gives a `Promise` that
+  already has its result. A panic in `f` is therefore not turned into a
+  `Failure`. As in doof, `get` gives the result once.
 - `isolated` is accepted, and is an explicit part of a function's signature.
   It is never inferred, because inferring it would let a change deep in one
   module alter the signature of functions elsewhere.
@@ -63,6 +65,8 @@ type is generated only if the program uses it, in C files of its own.
 - An argument cannot change during a call. Doof passes strings and structs as
   C++ references, so `holder.replace(holder.name)` can see its own parameter
   change when it assigns `name`. Inca keeps the original value alive instead.
+- Dividing by zero with `\` or `%` panics. In doof it is undefined in C++, and
+  gives 0 for `\` on Apple silicon, so a program may do it without notice.
 - Shifts use the low 5 bits of the count (6 for `long`), and integer overflow
   wraps.
 
@@ -111,6 +115,34 @@ type is generated only if the program uses it, in C files of its own.
   file recompiles them; editing a header that those include does not, so use a
   clean build after that.
 - `INCA_LDFLAGS` adds linker flags.
+
+## C++ imports
+
+    import class Shop from "shop.hpp" as store::Shop { count(): int }
+    import function open(name: string): Result<Shop, string> from "shop.hpp" as store::open
+
+An import is C++ if it is a class, or if its name has `::` or its header ends in
+`.hpp`. Doof's native C++ code mostly works unchanged. The compiler writes one
+C++ file per importing module that converts the arguments and results. Only that
+file includes the headers, so changing one recompiles that file and nothing
+else. A program without such imports needs no C++ compiler.
+
+- `doof_runtime.hpp` is a small stand-in for doof's: `Result`, `Success`,
+  `Failure`, `callback` and `panic`. C++ code cannot use more of doof's runtime.
+- Strings and arrays are copied in both directions. An array that C++ changes
+  does not change for the caller, and a string or array passed to C++ lives only
+  as long as the call, so C++ must not keep a reference to it. In doof it may.
+- Numbers, `bool`, `char`, strings, imported classes, arrays of those, and
+  functions using them can cross. So can `T | none` for strings, classes and
+  arrays, and a returned `Result`.
+- An object that C++ hands out twice is not equal to itself: each time gives a
+  new reference to it.
+- A panic leaves C++ calls without running their destructors.
+- The `doof.json` nearest to the module names its `sourceFiles`, `frameworks`,
+  `linkLibraries`, and in `extraCopyPaths` the headers to watch. Entries under
+  `macos` are added. Other keys of `native`, such as `pkgConfig`, are ignored.
+- If `doof.json` names the file being built as its `entry`, its `resources`
+  appear beside the program as links, not copies.
 
 ## Unchanged on purpose
 

@@ -9,6 +9,8 @@ import { absolute, currentWorkingDirectory, executablePath, resourcesDirectory }
 export import function fileStamp(path: string): string from "native_host.h" as inca_file_stamp
 export import function fingerprint(text: string): long from "native_host.h" as inca_fingerprint
 export import isolated function charFromUtf8(text: string): char from "native_host.h" as inca_char_from_utf8
+import function linkTarget(path: string): string from "native_host.h" as inca_link_target
+import function makeLink(target: string, path: string): bool from "native_host.h" as inca_make_link
 import function listNames(path: string): string from "native_host.h" as inca_list_names
 
 // Identifies this build of the compiler. Empty if that cannot be told.
@@ -48,6 +50,14 @@ export function listFiles(path: string): string[] {
   let names: string[] = []
   for name of listNames(path).split("\n") { if name != "" { names.push(name) } }
   return names
+}
+
+// Makes `path` a symbolic link to `target`. Whatever else is there stays.
+export function replaceLink(target: string, path: string): none {
+  if linkTarget(path) == target { return }
+  slash := lastSlash(path)
+  makeDirectory(path.substring(0, slash))
+  if !makeLink(target, path) { panic("Cannot make ${path} a link to ${target}") }
 }
 
 export function fullPath(path: string): string => absolute(path)!

@@ -8,19 +8,20 @@
 import { answer, declaredQuestion, importsQuestion } from "../check/answers"
 import { Session, succeeded } from "../check/check"
 import { Unit } from "../check/units"
-import { Program, SEPARATOR, loadProgram } from "../check/program"
-import { emitInterface, emitMain, emitModule, fileName } from "../emit/module"
-import { emitNative } from "../emit/native"
+import { Module, Program, SEPARATOR, loadProgram } from "../check/program"
+import { ModuleOutput, emitInterface, emitMain, emitModule, fileName } from "../emit/module"
+import { emitNative, importsCxx } from "../emit/native"
 import { buildDeclarations } from "../emit/values"
 import { placeDeclarations } from "../facts/declarations"
 import { Facts } from "../facts/facts"
 import {
-  Timings, deleteFile, environment, execute, fileExists, fileStamp, fingerprint, fullPath, listFiles, makeDirectory, readFile, resource, resourceDirectory, writeIfChanged,
+  Timings, deleteFile, environment, execute, fileExists, fileStamp, fingerprint, fullPath, listFiles, makeDirectory, readFile, replaceLink, resource, resourceDirectory, writeIfChanged,
 } from "../host/host"
 import { LayoutOptions, LayoutStore } from "../layout/layout"
 import { compareText, parseLayoutStore, renderLayoutStore } from "../layout/layout-file"
 import { ModuleResolver, STANDARD, locate } from "../syntax/resolver"
 import { Diagnostic, SourceFile } from "../syntax/semantic"
+import { Package, Packages } from "./packages"
 import { FACT, FinishedUnit, Reuse, SavedSource, SavedState, forgetState, readState, writeState } from "./state"
 
 export class BuildOptions {
@@ -92,6 +93,9 @@ class Emitted {
   names: string[]
   // Units that were checked and emitted, not reused.
   checked: string[]
+  // Those of the names that are C++, with their extension.
+  cxx: Map<string, string>
+  packages: Package[]
 }
 
 // Writes C for the whole program. `none` means it had errors.
@@ -147,15 +151,15 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
 
   // From here on files change, so nothing may give up.
   let unchanged = true
-  save := (name: string, source: string, header: string): none => {
-    if isWritten(code, name, source, header) { return }
+  save := (name: string, source: string, header: string, extension: string): none => {
+    if isWritten(code, name, source, header, extension) { return }
     if unchanged { forgetState(options.directory); unchanged = false }
-    write(code, name, source, header)
+    write(code, name, source, header, extension)
   }
   let names = [RUNTIME, ENTRY]
   if writeIfChanged(code + "/inca.h", resource("runtime/inca.h")) { discardObjects(code) }
-  save(RUNTIME, resource("runtime/inca.c"), "")
-  save(ENTRY, emitMain(program, declarations), "")
+  save(RUNTIME, resource("runtime/inca.c"), "", "c")
+  save(ENTRY, emitMain(program, declarations), "", "c")
   let checked: string[] = []
   let units: FinishedUnit[] = []
   for module of session.modules {
@@ -171,25 +175,37 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     program.log.resume(module.unit)
     output := emitModule(program, declarations, store, module)
     program.log.resume(none)
-    save(output.name, output.source, output.header)
+    save(output.name, output.source, output.header, "c")
     units.push(finishUnit(program, module.unit, output.facts, answers))
   }
   // Modules that import from the same header share the C file beside it.
   natives: Set<string> := []
+  cxx: Map<string, string> := {}
+  packages := Packages {}
+  saveNative := (output: ModuleOutput): none => {
+    if natives.has(output.name) { return }
+    natives.add(output.name)
+    save(output.name, output.source, output.header, output.extension)
+    names.push(output.name)
+    if output.extension != "c" { cxx.set(output.name, output.extension) }
+  }
   for module of program.modules {
-    for output of emitNative(program, declarations, store, module, readFile) {
-      if natives.has(output.name) { continue }
-      natives.add(output.name)
-      save(output.name, output.source, output.header)
-      names.push(output.name)
-    }
+    if importsCxx(module) && packages.find(moduleDirectory(program, module)) == none && packages.problem != "" { println(packages.problem); return none }
+    watched := (path: string): string => "${fileStamp(path)} ${packages.find(path.substring(0, lastSlash(path) + 1))?.state ?? ""}"
+    for output of emitNative(program, declarations, store, module, readFile, watched) { saveNative(output) }
+  }
+  for package_ of packages.found {
+    for source of package_.manifest.sources { saveNative(sourceOutput(package_, source, Facts { declarations, store })) }
+  }
+  if cxx.size > 0 {
+    for name of ["inca_cxx.hpp", "doof_runtime.hpp"] { if writeIfChanged("${code}/${name}", resource("runtime/" + name)) { discardObjects(code) } }
   }
   for _, interface_ of program.interfaces {
     output := emitInterface(program, declarations, store, interface_)
-    save(output.name, output.source, output.header)
+    save(output.name, output.source, output.header, "c")
     names.push(output.name)
   }
-  removeOthers(code, names)
+  removeOthers(code, names, cxx)
   // The order units are found in depends on what was reused.
   names.sort((a, b) => compareText(a, b))
   pendingLayout := options.directory + "/layout.next"
@@ -202,7 +218,7 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     writeState(options.directory, sources, units, answers)
   }
   options.timings.mark("save")
-  return Emitted { names, checked }
+  return Emitted { names, checked, cxx, packages: packages.found }
 }
 
 // Everything a unit asked, with this build's answers.
@@ -233,16 +249,16 @@ function earlierLayouts(path: string): LayoutStore {
   return store
 }
 
-function isWritten(directory: string, name: string, source: string, header: string): bool {
+function isWritten(directory: string, name: string, source: string, header: string, extension: string): bool {
   base := "${directory}/${name}"
-  return (readFile(base + ".c") ?? "") == source && (header == "" || (readFile(base + ".h") ?? "") == header)
+  return (readFile("${base}.${extension}") ?? "") == source && (header == "" || (readFile(base + ".h") ?? "") == header)
 }
 
-function write(directory: string, name: string, source: string, header: string): none {
+function write(directory: string, name: string, source: string, header: string, extension: string): none {
   base := "${directory}/${name}"
   deleteFile(base + ".o")
   if header != "" { _ := writeIfChanged(base + ".h", header) }
-  _ := writeIfChanged(base + ".c", source)
+  _ := writeIfChanged("${base}.${extension}", source)
 }
 
 function discardObjects(directory: string): none {
@@ -250,13 +266,53 @@ function discardObjects(directory: string): none {
 }
 
 // Files of modules that are no longer part of the program.
-function removeOthers(directory: string, names: string[]): none {
+function removeOthers(directory: string, names: string[], cxx: Map<string, string>): none {
   let kept: Set<string> = ["inca.h"]
-  for name of names { kept.add(name + ".c"); kept.add(name + ".h"); kept.add(name + ".o") }
+  for name of names { kept.add("${name}.${extensionOf(cxx, name)}"); kept.add(name + ".h"); kept.add(name + ".o") }
   for name of listFiles(directory) {
-    generated := name.endsWith(".c") || name.endsWith(".h") || name.endsWith(".o")
+    generated := [".c", ".h", ".o", ".cpp", ".mm"].some((end): bool => name.endsWith(end))
     if generated && !kept.has(name) { deleteFile("${directory}/${name}") }
   }
+}
+
+function extensionOf(cxx: Map<string, string>, name: string): string {
+  extension := cxx.get(name) else { return "c" }
+  return extension
+}
+
+// Where a module is, with a slash at the end.
+function moduleDirectory(program: Program, module: Module): string {
+  path := program.physical(module.file)
+  return path.substring(0, lastSlash(path) + 1)
+}
+
+// A C++ file that belongs to a package, compiled where the rest is.
+function sourceOutput(package_: Package, source: string, facts: Facts): ModuleOutput {
+  path := package_.directory + source
+  let dot = source.length - 1
+  while dot > 0 && source[dot] != '.' { dot -= 1 }
+  return ModuleOutput {
+    name: fileName("cxx:${package_.directory.substring(1)}${source}"), header: "", facts, extension: source.substring(dot + 1),
+    source: "#include \"${path}\"\n// ${fileStamp(path)} ${package_.state}\n",
+  }
+}
+
+// Puts what the program's manifest lists beside the program, as links.
+function placeResources(entry: string, directory: string): bool {
+  packages := Packages {}
+  package_ := packages.find(entry.substring(0, lastSlash(entry) + 1)) else {
+    if packages.problem != "" { println(packages.problem) }
+    return packages.problem == ""
+  }
+  // The manifest may be that of something else around this file.
+  if fullPath(package_.directory + package_.manifest.entry) != entry { return true }
+  for resource_ of package_.manifest.resources {
+    from := package_.directory + resource_.from
+    to := resource_.to else { replaceLink(from, "${directory}/${resource_.from}"); continue }
+    if fileExists(from + "/.") { for name of listFiles(from) { replaceLink("${from}/${name}", "${directory}/${to}/${name}") } }
+    else { replaceLink(from, "${directory}/${to}/${from.substring(lastSlash(from) + 1)}") }
+  }
+  return true
 }
 
 export function build(entry: string, options: BuildOptions): BuildReport {
@@ -269,9 +325,14 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   let flags = "-std=c11 -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2" else "-O0"}"
   extra := environment("INCA_CFLAGS")
   if extra != "" { flags += " " + extra }
-  if writeIfChanged(options.directory + "/flags.txt", "${compiler} ${flags}\n") { discardObjects(code) }
+  givenCxx := environment("CXX")
+  compilerCxx := if givenCxx == "" then "c++" else givenCxx
+  let flagsCxx = "-std=c++17 -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2 -DNDEBUG" else "-O0"}"
+  if extra != "" { flagsCxx += " " + extra }
+  if writeIfChanged(options.directory + "/flags.txt", "${compiler} ${flags}\n${compilerCxx} ${flagsCxx}\n") { discardObjects(code) }
 
   let pending = ""
+  let pendingCxx = ""
   let compiled: string[] = []
   let objects = ""
   existing: Set<string> := []
@@ -279,7 +340,7 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   for name of names {
     objects += "c/${name}.o\n"
     if !existing.has(name + ".o") {
-      pending += name + ".c\n"
+      if emitted.cxx.has(name) { pendingCxx += "${name}.${extensionOf(emitted.cxx, name)}\n" } else { pending += name + ".c\n" }
       compiled.push(name)
     }
   }
@@ -288,15 +349,27 @@ export function build(entry: string, options: BuildOptions): BuildReport {
     // One process per core, several files each, so start-up costs little.
     _ := writeIfChanged(options.directory + "/pending.txt", pending)
     batch := if compiled.length > 200 then 16 else 1
-    script := "xargs -P $(getconf _NPROCESSORS_ONLN) -n ${batch} ${compiler} ${flags} -c < ../pending.txt"
+    let script = "xargs -P $(getconf _NPROCESSORS_ONLN) -n ${batch} ${compiler} ${flags} -c < ../pending.txt"
+    if pendingCxx != "" {
+      _ := writeIfChanged(options.directory + "/pending_cxx.txt", pendingCxx)
+      // Few and slow, so they run beside the others.
+      script = "xargs -P 4 -n 1 ${compilerCxx} ${flagsCxx} -c < ../pending_cxx.txt & other=$!; ${if pending == "" then ":" else script}; status=$?; wait $other && exit $status"
+    }
     if execute("/bin/sh", ["-c", script], code) != 0 { return BuildReport { ok: false, compiled, checked } }
     deleteFile(executable)
   }
   options.timings.mark("compile")
+  let libraries = ""
+  for package_ of emitted.packages {
+    for name of package_.manifest.libraries { libraries += " -l" + name }
+    for name of package_.manifest.frameworks { if !libraries.contains("-framework ${name} ") { libraries += " -framework ${name} " } }
+  }
+  if writeIfChanged(options.directory + "/libraries.txt", libraries) { deleteFile(executable) }
+  if !placeResources(entry, options.directory) { return BuildReport { ok: false, compiled, checked } }
   objectsChanged := writeIfChanged(options.directory + "/objects.txt", objects)
   if objectsChanged || !fileExists(executable) {
     deleteFile(executable)
-    script := "${compiler} ${extra} -o program @objects.txt ${environment("INCA_LDFLAGS")} -lm"
+    script := "${if emitted.cxx.size > 0 then compilerCxx else compiler} ${extra} -o program @objects.txt ${environment("INCA_LDFLAGS")}${libraries} -lm"
     if execute("/bin/sh", ["-c", script], options.directory) != 0 { return BuildReport { ok: false, compiled, checked } }
   }
   options.timings.mark("link")

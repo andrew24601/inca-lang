@@ -71,3 +71,21 @@ isolated function decodeMap<T>(json: SerialValue, lenient: bool): Result<Map<str
   }
   return Success(values)
 }
+
+// ---- async ----
+
+// `async f(x)` calls `f` at once, on the same thread, and gives what it
+// returned as a promise. The checker replaces `async` by `settled`.
+export class Promise<T> {
+  private result: Result<T, string>
+  private let claimed: bool = false
+
+  // There is one result, for one caller.
+  get(): Result<T, string> {
+    if claimed { panic("promise result already claimed") }
+    claimed = true
+    return result
+  }
+}
+
+function settled<T>(value: T): Promise<T> => Promise<T> { result: Success(value) }

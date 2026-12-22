@@ -20,6 +20,8 @@ export class ModuleOutput {
   header: string
   source: string
   facts: Facts
+  // "c", or "cpp" or "mm" for C++ and Objective-C++.
+  extension: string = "c"
 }
 
 export function emitModule(program: Program, declarations: Declarations, store: LayoutStore, checked: CheckedModule): ModuleOutput {

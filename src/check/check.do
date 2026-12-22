@@ -18,7 +18,7 @@ import { Unit } from "./units"
 import {
   Assign, BlockValue, ForMap, MapCall, ProgramCall, Recast, ThisValue, CaseArmStep, CaseStep, CheckedDefault, CheckedFunction, CheckedGlobal, CheckedModule, Clause,
   Declare, Evaluate, FieldValue, ForArray, ForRange, GlobalValue, Group, Guard, If, IndexValue, Leave, Local, LocalValue,
-  MakeResult, Node, NoneValue, Return, Step, Update, While,
+  IsAbsent, MakeResult, Node, NoneValue, PayloadValue, Return, Step, ToText, Update, While,
 } from "./tree"
 import { Type, arrayOf, frozen, hasUnknown, isMixed, mapOf, optional, presentType, setOf, simple, typeName } from "./types"
 
@@ -188,6 +188,13 @@ function checkGlobal(program: Program, global: GlobalInfo, checked: CheckedModul
 
 function checkClass(program: Program, class_: ClassInfo, checked: CheckedModule): none {
   module := class_.module
+  // The bridge to C++ holds everything about an imported class.
+  if class_.declaration.native_ {
+    for method of class_.methods {
+      if !method.declaration.native_ { _ := program.unsupported(module, method.declaration.span, "Methods written inside an imported class are") }
+    }
+    return
+  }
   checked.types.push(class_.type_)
   let defaults: CheckedDefault[] = []
   for field of class_.fields {
@@ -407,7 +414,8 @@ function checkAssignment(body: Body, assignment: AssignmentExpression, steps: St
   }
   // Checking the combined operation gives the type to work at.
   arithmeticHint: Type | none := if target.type_.isNumeric() then target.type_ else none
-  value := check(body, assignment.value, arithmeticHint)
+  let value = check(body, assignment.value, arithmeticHint)
+  if operator == "+" && target.type_.kind == .String && value.type_.kind == .Char { value = ToText { type_: simple(.String), value } }
   combined := operation(body, operator, target, value, assignment.span)
   if combined.type_.isUnknown() { return }
   narrows := target.type_.isNumeric() && combined.type_.isNumeric()
@@ -561,7 +569,8 @@ function checkTry(body: Body, try_: TryStatement, steps: Step[]): bool {
   if value.type_.kind != .Result { body.error(try_.span, "\"try\" needs a Result, got ${typeName(value.type_)}"); return true }
   if body.result.isUnknown() { return true }
   if body.result.kind != .Result { body.error(try_.span, "\"try\" needs the function to return a Result"); return true }
-  if value.type_.absentTwice() { _ := body.unsupported(try_.span, "\"try\" on a Result that can also be none is"); return true }
+  // An absent value is still a success, so the binding can be absent.
+  twice := value.type_.absentTwice()
   error := value.type_.args[1]
   target := body.result.args[1]
   let failure: Local | none = none
@@ -573,6 +582,23 @@ function checkTry(body: Body, try_: TryStatement, steps: Step[]): bool {
   } else if target.kind != .None { _ := body.mismatch(try_.span, error, target) }
   else_: Step[] := [Return { value: MakeResult { type_: body.result, ok: false, value: payload } }]
   if value.type_.args[0].kind == .None && name != "_" { body.error(try_.span, "This Result holds no value to bind") }
+  if twice {
+    held := body.hidden(value.type_)
+    steps.push(Declare { local: held, value })
+    reading := LocalValue { type_: value.type_, local: held }
+    let leave: Step[] = []
+    if local := failure { leave.push(Declare { local, value: PayloadValue { type_: error, object: reading, failed: true } }) }
+    for step of else_ { leave.push(step) }
+    steps.push(If { clauses: [Clause { value: IsAbsent { type_: simple(.Bool), value: reading, negated: false } }], then_: leave, else_: [] })
+    if name == "_" { return true }
+    success := value.type_.args[0]
+    if type_ := annotation {
+      wanted := body.resolve(type_)
+      if !wanted.is_(success) { _ := body.mismatch(try_.span, success, wanted) }
+    }
+    steps.push(Declare { local: body.define(name, success, mutable, try_.span), value: PayloadValue { type_: success, object: reading } })
+    return true
+  }
   steps.push(bindPresent(body, value, name, annotation, failure, else_, try_.span, mutable))
   return true
 }

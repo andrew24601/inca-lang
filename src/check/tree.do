@@ -27,7 +27,8 @@ export class ThisValue { type_: Type }
 export class GlobalValue { type_: Type; key: string }
 export class FieldValue { type_: Type; object: Node; owner: Type; name: string }
 export class IndexValue { type_: Type; object: Node; index: Node; line: int }
-export class PayloadValue { type_: Type; object: Node }
+// What a pattern binding stands for, or a Result known to have it.
+export class PayloadValue { type_: Type; object: Node; failed: bool = false }
 export class RangeValue { type_: Type; start: Node; end: Node; inclusive: bool }
 export class RangeBound { type_: Type; range: Node; upper: bool }
 

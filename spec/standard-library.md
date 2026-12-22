@@ -13,6 +13,8 @@ program imports is built, and it is rebuilt by the same rules.
 | `time` | Inca, with C for clocks and time zones |
 | `json` | C, for parsing and formatting |
 | `fs`, `os` | Inca, with C for system calls |
+| `event` | Inca, with C that wakes a host on macOS |
+| `game`, `image`, `gzip` | doof's packages with their C++ and Objective-C++, for macOS only |
 
 They have the API of doof's packages. Importing any other package reports that
 it does not exist yet. The C parts are for macOS and Linux. Only macOS has been
@@ -31,6 +33,18 @@ also holds the generic functions behind generated JSON, which are private.
 - `std/path` does not look inside application bundles. `dataDirectory` and
   `cacheDirectory` need an identifier, and `resourcesDirectory` is the
   directory that holds the program.
+- `std/image` reads WebP images but cannot write them, as that needs libwebp.
+- `std/event` runs timers on the thread that calls `runMainEventLoop` or
+  `drainMainEventLoop`, without other threads.
+  - A timeout can be cancelled until its handler starts. In doof it is too late
+    once its time has come.
+  - A timer that a handler starts always waits for the next drain, even
+    without a delay.
+  - `runMainEventLoop` panics if a hold is left but no timer, as nothing could
+    end the wait. In doof another thread could.
+  - The wake handler is called on the main thread when a timer comes due, and
+    only on macOS.
+  - `callback.post`, `tryPost` and `dispatch` do not exist yet.
 - `std/os` keeps the pipes of one child process from reaching another, so
   a child sees the end of its input as soon as it is closed.
 - `File.readBytes` and similar calls hold at most 2 GB, the limit of an array.

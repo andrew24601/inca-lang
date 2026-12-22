@@ -43,7 +43,7 @@ export class Type {
   // Whether `?`, `!`, `??` and binding conditions apply.
   canBeAbsent(): bool => kind == .Optional || kind == .Result
   // Whether taking the value out can fail for more than one reason.
-  absentTwice(): bool => canBeAbsent() && args[0].canBeAbsent() && !isSerial(args[0])
+  absentTwice(): bool => canBeAbsent() && args[0].canBeAbsent() && !isValueIn(this)
   isCollection(): bool => kind == .Array || kind == .Map || kind == .Set
   // Class instances behind one plain pointer, told apart by their descriptor.
   isObject(): bool => kind == .Class || kind == .Interface || (kind == .Union && key != SERIAL && args.every(=> it.isObject()))
@@ -217,13 +217,17 @@ export function optional(value: Type): Type {
 export function resultOf(value: Type, error: Type): Type => Type { kind: .Result, key: "Result<${value.key},${error.key}>", args: [value, error] }
 export function armOf(kind: Kind, payload: Type): Type => Type { kind, key: "${kind.name}<${payload.key}>", args: [payload] }
 
-// The value left once every absent layer is removed. Inside another, the none
-// of a SerialValue is a value like its others: JSON's null.
+// Whether what a layer holds is a value although it could be absent itself: the
+// none of a SerialValue is JSON's null, and a Result inside a Result is what an
+// operation gave, as opposed to whether it ran.
+export function isValueIn(layer: Type): bool => isSerial(layer.args[0]) || layer.kind == .Result && layer.args[0].kind == .Result
+
+// The value left once every absent layer is removed.
 export function presentType(type_: Type): Type {
   let current = type_
   while current.canBeAbsent() {
+    if isValueIn(current) { return current.args[0] }
     current = current.args[0]
-    if isSerial(current) { return current }
   }
   return current
 }

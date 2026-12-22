@@ -222,3 +222,40 @@ export function testGeneratedJson(): none {
   classes := "interface I { f(): int }\nclass A implements I { f(): int => 1 }\nclass B implements I { f(): int => 1 }\n"
   Assert.equal(jsonErrors(classes + "function main(): none { i := I.fromSerialValue(none) }"), "2: I is read from JSON, so its classes each need a field with the same name and a different fixed string, such as kind: \"A\"")
 }
+
+// Enough of the real prelude for `async`.
+readonly PROMISE_PRELUDE = `export class Promise<T> { private result: Result<T, string>; get(): Result<T, string> => result }
+export function settled<T>(value: T): Promise<T> => Promise<T> { result: Success(value) }
+`
+function promiseErrors(source: string): string =>
+  errorsIn([SourceFile { path: "/@std/prelude.inca", source: PROMISE_PRELUDE }, SourceFile { path: "/main.inca", source }])
+
+export function testAsync(): none {
+  Assert.equal(promiseErrors("isolated function f(): int => 1\nfunction main(): none { p: Promise<int> := async f(); n := p.get()! + 1 }"), "")
+  Assert.equal(promiseErrors("function main(): none { p := async { return 1 } }"), "1: An async block is not supported yet")
+}
+
+export function testTryKeepsAnAbsentSuccess(): none {
+  source := "class N { x: int }\nfunction f(): Result<N | none, string> => Success(none)\n"
+  Assert.equal(errors(source + "function g(): Result<int, string> { try n := f(); return Success(n?.x ?? 0) }\nfunction main(): none { }"), "")
+  Assert.equal(errors(source + "function g(): Result<int, string> { try n := f(); return Success(n.x) }\nfunction main(): none { }").contains("4: "), false)
+  Assert.isTrue(errors(source + "function g(): Result<int, string> { try n := f(); return Success(n.x) }\nfunction main(): none { }").startsWith("3: "))
+}
+
+export function testResultInsideResultIsAValue(): none {
+  source := "function f(): Result<Result<int, string>, string> => Success(Failure(\"a\"))\n"
+  Assert.equal(errors(source + "function main(): none { r: Result<int, string> := f()!; n: int := f()!! }"), "")
+  Assert.equal(errors(source + "function main(): none { n: int := f()! }"), "2: Expected int, got Result<int, string>")
+}
+
+export function testCharsJoinStrings(): none {
+  Assert.equal(inMain("c := 'x'; let s = \"a\" + c; s += c"), "")
+  Assert.equal(inMain("c := 'x'; s := c + \"a\""), "1: \"+\" cannot be applied to char and string")
+}
+
+export function testImportedCxx(): none {
+  class_ := "import class S from \"s.hpp\" as n::S { size(): int; names(): string[]; each(f: (name: string): none): none; static make(): Result<S, string> }\n"
+  Assert.equal(errors(class_ + "function main(): none { s := S.make()!; s.each((name): none => println(name)); println(s.names()[0]) }"), "")
+  Assert.equal(errors("import function f(m: Map<string, int>): none from \"s.hpp\" as n::f\nfunction main(): none { }"), "1: \"m\" cannot be passed to C++ as a Map<string, int>")
+  Assert.equal(errors("import function f(): int | none from \"s.hpp\" as n::f\nfunction main(): none { }"), "1: C++ cannot return a int | none")
+}

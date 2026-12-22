@@ -17,7 +17,7 @@ import {
   ForMap, LambdaNode, MakeWeak, MapCall, MapValue, NumberFits, ReadWeak, Recast, ValueCall, Widen,
 } from "../check/tree"
 import { isCompileTime } from "../check/initializers"
-import { Type, isSerial, isTuple } from "../check/types"
+import { Type, isValueIn, isTuple } from "../check/types"
 import { ValueType, runtimePointer } from "../facts/declarations"
 import { declarator, prototype, valueSpelling } from "./header"
 import { fieldName, globalName, helperName } from "./names"
@@ -243,8 +243,9 @@ export class BodyEmitter {
         at += ".value"
       }
       test += if test == "" then check else " && " + check
+      last := isValueIn(current)
       current = current.args[0]
-      if isSerial(current) { break }
+      if last { break }
     }
     return Present { test: if test == "" then "true" else test, place: if current.kind == .None then "" else at }
   }
@@ -278,7 +279,11 @@ export class BodyEmitter {
         values := pair(n.object, n.index)
         return element(n, values[0], values[1])
       }
-      n: PayloadValue -> { return emit(n.object) }
+      n: PayloadValue -> {
+        value := emit(n.object)
+        if n.object.type_.kind != .Result { return value }
+        return Value { type_, code: "${value.code}.${if n.failed then "error" else "value"}", risk: value.risk }
+      }
       n: RangeValue -> {
         values := pair(n.start, n.end)
         return Value { type_, code: "((inca_range){${values[0].code}, ${values[1].code}${if n.inclusive then " + 1" else ""}})", risk: worst(values) }

@@ -1,0 +1,11 @@
+{
+  "name": "std/image",
+  "build": { "native": {
+    "sourceFiles": ["native_webp.cpp"],
+    "extraCopyPaths": ["native_image.hpp", "native_webp.hpp"],
+    "macos": {
+      "sourceFiles": ["native_image_apple.mm", "native_image_encode_apple.mm", "native_image_ops_apple.mm"],
+      "frameworks": ["Foundation", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers"]
+    }
+  } }
+}

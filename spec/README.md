@@ -22,7 +22,7 @@ and generated headers.
 The subset is the language itself: functions and lambdas, primitives, strings,
 classes, structs, enums, interfaces, unions, tuples, generics, arrays, maps,
 sets, `T | none`, `Result`, `weak`, destructors, `case`, generated JSON, modules
-and C imports.
+and imports from C and C++.
 [differences.md](differences.md) lists what is missing, and
 [standard-library.md](standard-library.md) the `std/` packages.
 
@@ -53,23 +53,28 @@ cycles, so it is not itself checked for leaks.
 
 ## A real program
 
-The rules layers of a large game written for doof and the code they use compile as
-they are, and all 2,736 of their tests pass, also under the address and
-undefined-behaviour sanitizers. The 72 board tiles and a party's inventory, read
-and written as JSON, give the same bytes as with doof. The viewer needs `std/game`,
-which does not exist for Inca yet.
+A large game written for doof compiles as it is, its Metal viewer included,
+with the C++ and Objective-C++ code of `std/game` and `std/image`. Drawn without
+a window, 13 frames from six points in the game are the same PNG files, byte
+for byte, as with doof. The program has not been played in its window yet.
 
-That program is 1,877 C files. With the optimized compiler, single runs. The
-rows marked * are from before generated JSON, when it was 1,779 files:
+Of its 3,599 tests 3,595 pass, also under the address and undefined-behaviour
+sanitizers. The other four divide by zero, which panics
+here and gives 0 with doof on Apple silicon.
+
+That program is 2,134 generated C and C++ files. With the optimized compiler,
+single runs:
 
 | Build | Compiled | Time |
 |---|---|---|
-| From nothing | 1,877 | 5.6 s |
-| No change | 0 | 0.20 s |
-| Add a field to a struct in the saved game | 3 | 0.34 s |
-| Change a function body * | 1 | 0.35 s |
-| Add a field to a class that 29 files name * | 1 | 0.35 s |
-| Add a variant to the terrain enum * | 1 | 0.34 s |
+| From nothing | 2,134 | 5.9 s |
+| No change | 0 | 0.28 s |
+| Change a function body | 1 | 0.47 s |
+| Add a field to a class that 715 files name | 1 | 0.47 s |
+| Add a variant to an enum | 2 | 0.50 s |
+
+Doof took 6 min 15 s from nothing, on a machine that was also busy with other
+work, so read that only as a rough comparison.
 
 ## Use
 

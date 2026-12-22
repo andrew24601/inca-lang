@@ -78,7 +78,7 @@ export class ModuleResolver {
 // The module path that a relative import means. It is normalized, so that each
 // file has one path: files above the root start with "/..", and leaving the
 // root and coming back into it is the same as staying.
-function relativeBase(importer: string, specifier: string, root: string): string {
+export function relativeBase(importer: string, specifier: string, root: string): string {
   above := segmentsOf(root)
   let up = 0
   let down: string[] = []

@@ -543,7 +543,7 @@ function parseNativeClass(parser: Parser, exported: bool, isolated_: bool, start
   let methods: FunctionDeclaration[] = []
   while !parser.check(TokenType.RightBrace) && !parser.atEnd() {
     if startsNativeMethod(parser) {
-      methods.push(parseNativeMethod(parser))
+      methods.push(parseNativeMethod(parser, binding))
     } else if parser.match(TokenType.Static) {
       fields.push(parseClassField(parser, true, false))
     } else {
@@ -566,7 +566,7 @@ function startsNativeMethod(parser: Parser): bool {
   return parser.peek(offset).kind == TokenType.Identifier && parser.peek(offset + 1).kind == TokenType.LeftParen
 }
 
-function parseNativeMethod(parser: Parser): FunctionDeclaration {
+function parseNativeMethod(parser: Parser, binding: NativeBinding): FunctionDeclaration {
   start := parser.location()
   isolated_ := parser.match(TokenType.Isolated)
   static_ := parser.match(TokenType.Static)
@@ -581,6 +581,7 @@ function parseNativeMethod(parser: Parser): FunctionDeclaration {
   return FunctionDeclaration {
     kind: "function-declaration", name, typeParams: [], params, returnType, body,
     exported: false, static_, isolated_, private_: false, bodyless,
+    native_: bodyless, nativeHeader: if bodyless then binding.header else "", nativeCppName: if bodyless then name else "",
     span: parser.span(start),
   }
 }

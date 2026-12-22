@@ -52,6 +52,7 @@ export function unfit(program: Program, type_: Type, decode: bool): string {
         for part of type_.args { problem := unfit(program, part, decode); if problem != "" { return problem } }
         return ""
       }
+      if program.classes.get(type_.key)!.declaration.native_ { return "${typeName(type_)} is a C++ class" }
       return if program.classes.get(type_.key)!.method("constructor") != none then "${typeName(type_)} has its own constructor" else ""
     }
     .Union -> { return if isSerialUnion(type_) then "" else unfitUnion(program, type_, decode) }
@@ -185,8 +186,8 @@ export function builtInCall(body: Body, function_: FunctionInfo, call: CallExpre
 function isPrelude(program: Program, module: Module): bool => if prelude := program.prelude then prelude.file == module.file else false
 
 // Calls the prelude's `name<type_>`.
-function helper(body: Body, name: string, type_: Type, args: Node[], span: SourceSpan): Node {
-  prelude := body.program.prelude else { return body.bad(span, "JSON is not available without the standard library") }
+export function helper(body: Body, name: string, type_: Type, args: Node[], span: SourceSpan): Node {
+  prelude := body.program.prelude else { return body.bad(span, "This needs the standard library") }
   template := prelude.own.get(name)! as FunctionInfo else { panic("the prelude has no ${name}") }
   function_ := body.program.instantiateFunction(template, [type_], span, body.module)
   let given: (Node | none)[] = []

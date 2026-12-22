@@ -2,10 +2,12 @@
 // prints how many there are; with one it runs that case.
 import { Assert } from "std/assert"
 import { BlobBuilder, BlobReader } from "std/blob"
+import { setInterval, setTimeout } from "std/event"
 import { approxEqual, clamp, mod } from "std/math"
 import { ScriptedRandom, SeededRandom, pick, randomInt } from "std/random"
 import { formatFixed, formatIntRadix, formatLongRadix, zeroPad } from "std/string"
 import { parseInt } from "std/parse"
+import { Duration } from "std/time"
 
 class Case {
   message: string
@@ -23,7 +25,9 @@ function main(args: string[]): int {
     Case { message: "array result: expected arrays to be equal at index 1", run: => Assert.mutableArrayEqual(array, [1, 2, 3], "array result") },
     Case { message: "expected sets to contain equal values", run: => Assert.mutableSetEqual(set, [1, 2]) },
     Case { message: "expected maps to contain equal entries", run: => Assert.mutableMapEqual(map, otherMap.cloneReadonly()) },
-    Case { message: "main:26", run: => Assert.fail("expected failure") },
+    Case { message: "setTimeout delay must not be negative", run: => { _ := setTimeout(Duration.ofMillis(-1L), (): none => { }) } },
+    Case { message: "setInterval interval must be positive", run: => { _ := setInterval(Duration.ZERO, (): none => { }) } },
+    Case { message: "main:30", run: => Assert.fail("expected failure") },
     Case { message: "expected failure", run: => Assert.fail("expected failure") },
     Case { message: "lower bound", run: => { _ := clamp(5, 10, 0) } },
     Case { message: "divisor", run: => { _ := mod(1.0, 0.0) } },

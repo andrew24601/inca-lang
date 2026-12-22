@@ -4,7 +4,7 @@
 // their type. It is not a promise; use `checkAs` when the type must match.
 
 import {
-  ArrayLiteral, AsExpression, AssignmentExpression, BinaryExpression, BindingCondition, BoolLiteral, CallArgument,
+  ArrayLiteral, AsExpression, AssignmentExpression, AsyncExpression, BinaryExpression, BindingCondition, BoolLiteral, CallArgument,
   CallExpression, CaseExpression, CharLiteral, ConstructExpression, DotShorthand, DoubleLiteral, Expression, FloatLiteral,
   Block, CallerExpression, Identifier, IfExpression, IndexExpression, IntLiteral, LongLiteral, MemberExpression, NoneLiteral, ObjectLiteral,
   ObjectProperty, SourceSpan, StringLiteral, ThisExpression, UnaryExpression, CasePattern, TypePattern, WildcardPattern,
@@ -17,7 +17,7 @@ import { callValue, checkLambda, functionValue } from "./lambdas"
 import { checkCast, mayHold, overArms } from "./unions"
 import { AliasInfo, ClassInfo, EnumInfo, FunctionInfo, GlobalInfo, Program, isCaller } from "./program"
 import { Body } from "./scope"
-import { builtInCall, decodeCall, encodeCall } from "./serial"
+import { builtInCall, decodeCall, encodeCall, helper } from "./serial"
 import {
   AsOptional, BinaryNode, CatchPanic, CaseValue, CaseValueArm, Chain, Choice, Clause,
   Coalesce, Construct, Convert, EnumLookup, EnumValue, Equality, FieldValue, GlobalValue, IndexValue, IsAbsent, JoinText, Local,
@@ -142,6 +142,15 @@ export function check(body: Body, syntax: Expression, expected: Type | none = no
     as_: AsExpression -> { return checkCast(body, as_, readable(body, check(body, as_.expression))) }
     binding: BindingCondition -> { return body.bad(binding.span, "A binding must be a top-level \"&&\" operand of a condition") }
     assignment: AssignmentExpression -> { return body.bad(assignment.span, "An assignment cannot be used as a value") }
+    async_: AsyncExpression -> {
+      value := case async_.expression {
+        expression: Expression -> check(body, expression)
+        _ -> body.unsupported(async_.span, "An async block is")
+      }
+      if value.type_.isUnknown() { return value }
+      if value.type_.kind == .None { return body.unsupported(async_.span, "\"async\" with a function that returns nothing is") }
+      return helper(body, "settled", value.type_, [value], async_.span)
+    }
     _: CallerExpression -> { return body.bad(syntax.span, "\"@caller\" can only be the default of a parameter or field") }
     _ -> { return body.unsupported(syntax.span, "This expression (${syntax.kind}) is") }
   }
@@ -817,11 +826,11 @@ export function operation(body: Body, operator: string, left: Node, right: Node,
     }
     return wrong()
   }
-  if operator == "+" && a.kind == .String && b.kind == .String {
+  if operator == "+" && a.kind == .String && (b.kind == .String || b.kind == .Char) {
     // Flatten `a + b + c` into one concatenation.
     let parts: Node[] = []
     if joinedLeft := left as JoinText { for part of joinedLeft.parts { parts.push(part) } } else { parts.push(left) }
-    parts.push(right)
+    parts.push(if b.kind == .Char then ToText { type_: simple(.String), value: right } else right)
     return JoinText { type_: simple(.String), parts }
   }
   if !a.isNumeric() || !b.isNumeric() { return wrong() }

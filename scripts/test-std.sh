@@ -24,8 +24,10 @@ panics() {
 }
 # Builds a program and runs it, checking it for leaks. The compiler itself is
 # not checked: its declarations refer to each other, and it frees none of that.
+# Nor are tests that say "// Cycles:" and why they leave objects behind.
 run_checked() {
-  "$compiler" build "$1" -o "$2" >&2 && INCA_CHECK_LEAKS=1 "$2/dev/program"
+  leaks=1; if grep -q '^// Cycles:' tests.do; then leaks=; fi
+  "$compiler" build "$1" -o "$2" >&2 && INCA_CHECK_LEAKS=$leaks "$2/dev/program"
 }
 # Two programs that compete for the same file.
 locking() {
@@ -47,6 +49,8 @@ if [ "${1:-}" = --one ]; then
   compiler=${INCA_COMPILER:-$root/build/inca}
   if [ "$name" = locking ] || [ "$name" = panics ]; then "$name"; exit; fi
   cp "tests/std/$name.do" "$work/tests.do"
+  # What the tests read, by paths relative to the directory they run in.
+  cp -R tests/std/files/. "$work"
   tests=$(sed -n 's/^export function \(test[A-Za-z0-9_]*\).*/\1/p' "tests/std/$name.do")
   {
     echo "import { $(echo $tests | sed 's/ /, /g') } from \"./tests\""

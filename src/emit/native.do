@@ -4,40 +4,46 @@
 // in a C file of its own. Only that file includes the C header, so a large
 // header costs one compile however many modules call the function.
 
-import { FunctionInfo, Module, Program } from "../check/program"
+import { ClassInfo, FunctionInfo, Module, Program, isCxx } from "../check/program"
 import { Type } from "../check/types"
 import { Declarations } from "../facts/declarations"
 import { Facts } from "../facts/facts"
 import { LayoutStore } from "../layout/layout"
 import { functionText } from "./body"
+import { Bridge } from "./bridge"
 import { emitHeader, prototype, valueSpelling } from "./header"
+import { relativeBase } from "../syntax/resolver"
 import { ModuleOutput, fileName } from "./module"
 import { quoted } from "./support"
 import { storage } from "./values"
 
 // Paths are absolute in what this returns. `read` gives a file's text, which
 // is part of the output so that changing the file recompiles what uses it.
+// `watched` stands for the state of a C++ header and what it includes.
 export function emitNative(
-  program: Program, declarations: Declarations, store: LayoutStore, module: Module, read: (path: string): string | none,
+  program: Program, declarations: Declarations, store: LayoutStore, module: Module, read: (path: string): string | none, watched: (path: string): string,
 ): ModuleOutput[] {
   let outputs: ModuleOutput[] = []
   sources: Set<string> := []
   // Adds the C code beside a header, once, and returns the line for the header.
   include := (header: string): string => {
     if header.startsWith("<") { return "#include ${header}\n" }
-    base := program.physical(directory(module.file))
-    text := stamp(read(base + header) ?? "missing")
-    source := header.substring(0, header.length - 2) + ".c"
+    // One spelling for each file, so that modules in different directories
+    // share the code beside a header.
+    beside := relativeBase(module.file, header, program.root)
+    path := program.physical(beside)
+    text := stamp(read(path) ?? "missing")
+    source := beside.substring(0, beside.length - 2) + ".c"
     if !sources.has(source) {
       sources.add(source)
-      if code := read(base + source) {
+      if code := read(program.physical(source)) {
         outputs.push(ModuleOutput {
-          name: fileName("native:${directory(module.file).substring(1)}${source}"), header: "", facts: Facts { declarations, store },
-          source: "#include ${quoted(base + source)}  // ${stamp(code)} ${text}\n",
+          name: fileName("native:${source.substring(1)}"), header: "", facts: Facts { declarations, store },
+          source: "#include ${quoted(program.physical(source))}  // ${stamp(code)} ${text}\n",
         })
       }
     }
-    return "#include ${quoted(base + header)}  // ${text}\n"
+    return "#include ${quoted(path)}  // ${text}\n"
   }
 
   facts := Facts { declarations, store }
@@ -46,7 +52,7 @@ export function emitNative(
   headers: Set<string> := []
   for _, entity of module.own {
     function_ := entity as FunctionInfo else { continue }
-    if !function_.declaration.native_ || function_.generic { continue }
+    if !function_.declaration.native_ || function_.generic || isCxx(function_) { continue }
     header := function_.declaration.nativeHeader
     if header != "" && !headers.has(header) { headers.add(header); includes += include(header) }
     text += adapter(facts, function_, header == "")
@@ -55,6 +61,7 @@ export function emitNative(
     name := fileName(module.path + ":native")
     outputs.push(ModuleOutput { name, header: emitHeader(facts), source: "#include \"${name}.h\"\n${includes}${text}", facts })
   }
+  if importsCxx(module) { outputs.push(bridge(program, Facts { declarations, store }, module, watched)) }
   // `sin<T>` from <tgmath.h>: C picks the function by the type it is given.
   for function_ of program.functionInstances {
     if function_.module.file != module.file || !function_.declaration.native_ { continue }
@@ -66,6 +73,49 @@ export function emitNative(
     outputs.push(ModuleOutput { name, header: emitHeader(own), source: "#include \"${name}.h\"\n${line}${body}", facts: own })
   }
   return outputs
+}
+
+export function importsCxx(module: Module): bool {
+  for _, entity of module.own {
+    case entity {
+      class_: ClassInfo -> { if class_.declaration.native_ { return true } }
+      function_: FunctionInfo -> { if function_.declaration.native_ && isCxx(function_) { return true } }
+      _ -> { }
+    }
+  }
+  return false
+}
+
+function bridge(program: Program, facts: Facts, module: Module, watched: (path: string): string): ModuleOutput {
+  bridge := Bridge.for_(program, facts)
+  headers: Set<string> := []
+  let text = ""
+  for _, entity of module.own {
+    let header = ""
+    case entity {
+      class_: ClassInfo -> {
+        if !class_.declaration.native_ { continue }
+        header = class_.declaration.nativeHeader
+        text += bridge.class_(class_)
+      }
+      function_: FunctionInfo -> {
+        if !function_.declaration.native_ || !isCxx(function_) { continue }
+        header = function_.declaration.nativeHeader
+        text += bridge.function_(function_)
+      }
+      _ -> { continue }
+    }
+    if header != "" { headers.add(header) }
+  }
+  base := program.physical(directory(module.file))
+  name := fileName(module.path + ":bridge")
+  let includes = "#include \"inca_cxx.hpp\"\n"
+  for header of headers {
+    includes += if header.startsWith("<") then "#include ${header}\n" else "#include ${quoted(base + header)}  // ${watched(base + header)}\n"
+  }
+  includes += "extern \"C\" {\n#include \"${name}.h\"\n"
+  if bridge.support.data != "" { includes += "\n" + bridge.support.data }
+  return ModuleOutput { name, header: emitHeader(facts), source: "${includes}${text}}\n", facts, extension: "cpp" }
 }
 
 function adapter(facts: Facts, function_: FunctionInfo, undeclared: bool): string {
