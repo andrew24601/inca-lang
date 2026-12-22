@@ -1,22 +1,7 @@
-import { NativeImageError } from "./native"
 import { ImageEncodeOptions, ImageError, ImageErrorKind } from "./types"
 
 export function imageError(kind: ImageErrorKind, message: string): ImageError {
   return ImageError { kind, message }
-}
-
-export function mapNativeError(error: NativeImageError): ImageError {
-  kind := case error.kind() {
-    0 -> ImageErrorKind.InvalidArgument,
-    1 -> ImageErrorKind.InvalidData,
-    2 -> ImageErrorKind.OutOfBounds,
-    3 -> ImageErrorKind.UnsupportedFormat,
-    4 -> ImageErrorKind.DecodeFailed,
-    5 -> ImageErrorKind.EncodeFailed,
-    6 -> ImageErrorKind.IoFailed,
-    _ -> ImageErrorKind.InvalidData,
-  }
-  return ImageError { kind, message: error.message() }
 }
 
 export function validateDimensions(width: int, height: int): Result<long, ImageError> {

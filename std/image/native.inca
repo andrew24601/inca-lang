@@ -1,70 +1,96 @@
-import class NativeImageError from "native_image.hpp" as doof_image::NativeImageError {
-  isolated kind(): int
-  isolated message(): string
+// The pixels of an image, and the C code that works on them.
+
+import { ImageError, ImageErrorKind } from "./types"
+
+import isolated function _kind(): int from "image.h" as inca_image_kind
+import isolated function _message(): string from "image.h" as inca_image_message
+import isolated function _blank(width: int, height: int): byte[] | none from "image.h" as inca_image_blank
+import isolated function _take(bytes: readonly byte[], straight: bool): byte[] from "image.h" as inca_image_take
+import isolated function _extract(
+  pixels: byte[], columns: int, x: int, y: int, width: int, height: int, straight: bool,
+): byte[] | none from "image.h" as inca_image_extract
+import isolated function _blit(
+  pixels: byte[], columns: int, source: byte[], sourceColumns: int, sourceX: int, sourceY: int, sourceWidth: int, sourceHeight: int,
+  x: int, y: int, clipX: int, clipY: int, clipWidth: int, clipHeight: int, over: bool,
+): none from "image.h" as inca_image_blit
+
+import isolated function _read(path: string): byte[] | none from "image.h" as inca_image_read
+import isolated function _decode(bytes: readonly byte[]): byte[] | none from "image.h" as inca_image_decode
+import isolated function _width(): int from "image.h" as inca_image_width
+import isolated function _height(): int from "image.h" as inca_image_height
+import isolated function _resize(
+  pixels: byte[], columns: int, x: int, y: int, width: int, height: int, newWidth: int, newHeight: int, resampling: int,
+): byte[] | none from "image.h" as inca_image_resize
+import isolated function _write(
+  pixels: byte[], columns: int, x: int, y: int, width: int, height: int, path: string, format: int, quality: double,
+): bool from "image.h" as inca_image_write
+import isolated function _encode(
+  pixels: byte[], columns: int, x: int, y: int, width: int, height: int, format: int, quality: double,
+): byte[] | none from "image.h" as inca_image_encode
+
+readonly WEBP = 5
+
+// What this thread's last call says went wrong.
+isolated function problem(): ImageError => ImageError { kind: ImageErrorKind.fromValue(_kind())!, message: _message() }
+
+function decoded(given: byte[] | none): Result<NativeImage, ImageError> {
+  pixels := given else { return Failure(problem()) }
+  return Success(NativeImage { columns: _width(), rows: _height(), pixels })
 }
 
-import class NativeImage from "native_image.hpp" as doof_image::NativeImage {
-  isolated static create(width: int, height: int): Result<NativeImage, NativeImageError>
-  isolated static fromPixels(
-    width: int,
-    height: int,
-    bytes: readonly byte[],
-    alphaMode: int,
-  ): Result<NativeImage, NativeImageError>
-  isolated static loadFile(path: string): Result<NativeImage, NativeImageError>
-  isolated static loadBlob(bytes: readonly byte[]): Result<NativeImage, NativeImageError>
+// Callers have checked that a rectangle lies within the image.
+export class NativeImage {
+  readonly columns: int
+  readonly rows: int
+  private pixels: byte[]
 
-  isolated width(): int
-  isolated height(): int
-  isolated extract(
-    x: int,
-    y: int,
-    width: int,
-    height: int,
-    alphaMode: int,
-  ): Result<readonly byte[], NativeImageError>
-  isolated resize(
-    x: int,
-    y: int,
-    width: int,
-    height: int,
-    outputWidth: int,
-    outputHeight: int,
-    resampling: int,
-  ): Result<NativeImage, NativeImageError>
-  isolated saveFile(
-    path: string,
-    format: int,
-    quality: double,
-    lossless: bool,
-    x: int,
-    y: int,
-    width: int,
-    height: int,
-  ): Result<none, NativeImageError>
-  isolated saveBlob(
-    format: int,
-    quality: double,
-    lossless: bool,
-    x: int,
-    y: int,
-    width: int,
-    height: int,
-  ): Result<readonly byte[], NativeImageError>
-  isolated blit(
-    source: NativeImage,
-    sourceX: int,
-    sourceY: int,
-    sourceWidth: int,
-    sourceHeight: int,
-    destinationX: int,
-    destinationY: int,
-    clipX: int,
-    clipY: int,
-    clipWidth: int,
-    clipHeight: int,
-    sourceOver: bool,
-  ): none
+  static create(width: int, height: int): Result<NativeImage, ImageError> {
+    pixels := _blank(width, height) else { return Failure(problem()) }
+    return Success(NativeImage { columns: width, rows: height, pixels })
+  }
+
+  static fromPixels(width: int, height: int, bytes: readonly byte[], straight: bool): NativeImage =>
+    NativeImage { columns: width, rows: height, pixels: _take(bytes, straight) }
+
+  static loadFile(path: string): Result<NativeImage, ImageError> {
+    if path == "" { return Failure(ImageError { kind: .InvalidArgument, message: "image path must not be empty" }) }
+    return decoded(_read(path))
+  }
+
+  static loadBlob(bytes: readonly byte[]): Result<NativeImage, ImageError> => decoded(_decode(bytes))
+
+  extract(x: int, y: int, width: int, height: int, straight: bool): Result<readonly byte[], ImageError> {
+    result := _extract(pixels, columns, x, y, width, height, straight) else { return Failure(problem()) }
+    return Success(result.drainToReadonly())
+  }
+
+  resize(x: int, y: int, width: int, height: int, newWidth: int, newHeight: int, resampling: int): Result<NativeImage, ImageError> {
+    result := _resize(pixels, columns, x, y, width, height, newWidth, newHeight, resampling) else { return Failure(problem()) }
+    return Success(NativeImage { columns: newWidth, rows: newHeight, pixels: result })
+  }
+
+  saveFile(path: string, format: int, quality: double, x: int, y: int, width: int, height: int): Result<none, ImageError> {
+    if path == "" { return Failure(ImageError { kind: .InvalidArgument, message: "image path must not be empty" }) }
+    if format == WEBP { return Failure(noWebP()) }
+    if !_write(pixels, columns, x, y, width, height, path, format, quality) { return Failure(problem()) }
+    return Success()
+  }
+
+  saveBlob(format: int, quality: double, x: int, y: int, width: int, height: int): Result<readonly byte[], ImageError> {
+    if format == WEBP { return Failure(noWebP()) }
+    result := _encode(pixels, columns, x, y, width, height, format, quality) else { return Failure(problem()) }
+    return Success(result.drainToReadonly())
+  }
+
+  blit(
+    source: NativeImage, sourceX: int, sourceY: int, sourceWidth: int, sourceHeight: int,
+    x: int, y: int, clipX: int, clipY: int, clipWidth: int, clipHeight: int, over: bool,
+  ): none {
+    _blit(
+      pixels, columns, source.pixels, source.columns, sourceX, sourceY, sourceWidth, sourceHeight,
+      x, y, clipX, clipY, clipWidth, clipHeight, over)
+  }
 }
 
-export { NativeImage, NativeImageError }
+// That needs libwebp. Reading does not, as macOS can do it.
+function noWebP(): ImageError => ImageError { kind: .EncodeFailed, message: "Writing WebP images is not supported yet" }

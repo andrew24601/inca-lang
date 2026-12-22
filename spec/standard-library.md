@@ -14,7 +14,9 @@ program imports is built, and it is rebuilt by the same rules.
 | `json` | C, for parsing and formatting |
 | `fs`, `os` | Inca, with C for system calls |
 | `event` | Inca, with C that wakes a host on macOS |
-| `game`, `image`, `gzip` | doof's packages with their C++ and Objective-C++, for macOS only |
+| `gzip` | C, around zlib |
+| `image` | Inca, with C around ImageIO and CoreGraphics, for macOS only |
+| `game` | doof's package with its C++ and Objective-C++, for macOS only |
 
 They have the API of doof's packages. Importing any other package reports that
 it does not exist yet. The C parts are for macOS and Linux. Only macOS has been

@@ -1,6 +1,6 @@
-import { NativeImage, NativeImageError } from "./native"
+import { NativeImage } from "./native"
 import { PixelBytes } from "./pixel_bytes"
-import { imageError, mapNativeError, validateDimensions, validateOptions } from "./support"
+import { imageError, validateDimensions, validateOptions } from "./support"
 import { ImageEncodeOptions, ImageError, ImageErrorKind, ImageFormat, ImageResampling, PixelAlphaMode } from "./types"
 
 export { PixelBytes } from "./pixel_bytes"
@@ -14,25 +14,9 @@ class Region {
   height: int
 }
 
-function mapNativeImage(result: Result<NativeImage, NativeImageError>): Result<Image, ImageError> {
-  return case result {
-    success: Success -> Success { value: Image { native: success.value } },
-    failure: Failure -> Failure { error: mapNativeError(failure.error) },
-  }
-}
-
-function mapNativeBytes(result: Result<readonly byte[], NativeImageError>): Result<readonly byte[], ImageError> {
-  return case result {
-    success: Success -> Success { value: success.value },
-    failure: Failure -> Failure { error: mapNativeError(failure.error) },
-  }
-}
-
-function mapNativeVoid(result: Result<none, NativeImageError>): Result<none, ImageError> {
-  return case result {
-    _: Success -> Success {},
-    failure: Failure -> Failure { error: mapNativeError(failure.error) },
-  }
+function wrapped(result: Result<NativeImage, ImageError>): Result<Image, ImageError> {
+  try native := result
+  return Success(Image { native })
 }
 
 function sourceRegion(source: Image | ImageView): Region {
@@ -85,35 +69,37 @@ export class Image {
     _ := validateDimensions(width, height) else error {
       return Failure { error: error }
     }
-    return mapNativeImage(NativeImage.create(width, height))
+    return wrapped(NativeImage.create(width, height))
   }
 
   static fromPixelBytes(pixels: PixelBytes): Result<Image, ImageError> {
-    return mapNativeImage(
-      NativeImage.fromPixels(pixels.width, pixels.height, pixels.bytes, pixels.alphaMode.value),
-    )
+    size := validateDimensions(pixels.width, pixels.height) else error { return Failure { error: error } }
+    if long(pixels.bytes.length) != size {
+      return Failure { error: imageError(.InvalidData, "pixel payload length must equal width * height * 4") }
+    }
+    return Success(Image { native: NativeImage.fromPixels(pixels.width, pixels.height, pixels.bytes, pixels.alphaMode == .Straight) })
   }
 
   static loadFile(path: string): Result<Image, ImageError> {
-    return mapNativeImage(NativeImage.loadFile(path))
+    return wrapped(NativeImage.loadFile(path))
   }
 
   static loadBlob(bytes: readonly byte[]): Result<Image, ImageError> {
     if bytes.length == 0 {
       return Failure { error: imageError(.InvalidData, "encoded image blob must not be empty") }
     }
-    return mapNativeImage(NativeImage.loadBlob(bytes))
+    return wrapped(NativeImage.loadBlob(bytes))
   }
 
-  width(): int => native.width()
-  height(): int => native.height()
+  width(): int => native.columns
+  height(): int => native.rows
 
   view(x: int, y: int, width: int, height: int): Result<ImageView, ImageError> {
     return createView(this, x, y, width, height)
   }
 
   pixelBytes(alphaMode: PixelAlphaMode = .Premultiplied): Result<PixelBytes, ImageError> {
-    try extracted := mapNativeBytes(native.extract(0, 0, width(), height(), alphaMode.value))
+    try extracted := native.extract(0, 0, width(), height(), alphaMode == .Straight)
     return Success(PixelBytes(width(), height(), extracted, alphaMode))
   }
 
@@ -123,7 +109,7 @@ export class Image {
     resampling: ImageResampling = .Linear,
   ): Result<Image, ImageError> {
     _ := validateDimensions(width, height) else error { return Failure { error: error } }
-    return mapNativeImage(native.resize(0, 0, this.width(), this.height(), width, height, resampling.value))
+    return wrapped(native.resize(0, 0, this.width(), this.height(), width, height, resampling.value))
   }
 
   saveFile(
@@ -132,7 +118,7 @@ export class Image {
     options: ImageEncodeOptions = ImageEncodeOptions(),
   ): Result<none, ImageError> {
     quality := validateOptions(options) else error { return Failure { error: error } }
-    return mapNativeVoid(native.saveFile(path, format.value, quality, options.lossless, 0, 0, width(), height()))
+    return native.saveFile(path, format.value, quality, 0, 0, width(), height())
   }
 
   saveBlob(
@@ -140,7 +126,7 @@ export class Image {
     options: ImageEncodeOptions = ImageEncodeOptions(),
   ): Result<readonly byte[], ImageError> {
     quality := validateOptions(options) else error { return Failure { error: error } }
-    return mapNativeBytes(native.saveBlob(format.value, quality, options.lossless, 0, 0, width(), height()))
+    return native.saveBlob(format.value, quality, 0, 0, width(), height())
   }
 
   copyFrom(source: Image | ImageView, x: int, y: int): none {
@@ -197,7 +183,7 @@ export class ImageView {
   }
 
   pixelBytes(alphaMode: PixelAlphaMode = .Premultiplied): Result<PixelBytes, ImageError> {
-    extracted := mapNativeBytes(image.native.extract(x, y, viewWidth, viewHeight, alphaMode.value)) else error {
+    extracted := image.native.extract(x, y, viewWidth, viewHeight, alphaMode == .Straight) else error {
       return Failure { error: error }
     }
     return Success (PixelBytes(viewWidth, viewHeight, extracted, alphaMode))
@@ -209,7 +195,7 @@ export class ImageView {
     resampling: ImageResampling = .Linear,
   ): Result<Image, ImageError> {
     _ := validateDimensions(width, height) else error { return Failure { error: error } }
-    return mapNativeImage(
+    return wrapped(
       image.native.resize(x, y, viewWidth, viewHeight, width, height, resampling.value),
     )
   }
@@ -220,7 +206,7 @@ export class ImageView {
     options: ImageEncodeOptions = ImageEncodeOptions(),
   ): Result<none, ImageError> {
     quality := validateOptions(options) else error { return Failure { error: error } }
-    return mapNativeVoid(image.native.saveFile(path, format.value, quality, options.lossless, x, y, viewWidth, viewHeight))
+    return image.native.saveFile(path, format.value, quality, x, y, viewWidth, viewHeight)
   }
 
   saveBlob(
@@ -228,7 +214,7 @@ export class ImageView {
     options: ImageEncodeOptions = ImageEncodeOptions(),
   ): Result<readonly byte[], ImageError> {
     quality := validateOptions(options) else error { return Failure { error: error } }
-    return mapNativeBytes(image.native.saveBlob(format.value, quality, options.lossless, x, y, viewWidth, viewHeight))
+    return image.native.saveBlob(format.value, quality, x, y, viewWidth, viewHeight)
   }
 
   copyFrom(source: Image | ImageView, x: int, y: int): none {

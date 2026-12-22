@@ -1,31 +1,40 @@
-import class NativeGzipStream from "native_gzip.hpp" as doof_gzip::NativeGzipStream {
-  isolated static constructor(data: readonly byte[], blockSize: int): NativeGzipStream
-  isolated next(): readonly byte[] | none
+import isolated function _deflate(data: readonly byte[], wrapping: int): byte[] from "gzip.h" as inca_zlib_deflate
+import isolated function _inflate(data: readonly byte[], wrapping: int): byte[] | none from "gzip.h" as inca_zlib_inflate
+import isolated function _problem(): string from "gzip.h" as inca_zlib_problem
+export import isolated function crc32(data: readonly byte[]): long from "gzip.h" as inca_zlib_crc32
+import isolated function _newEncoder(): long from "gzip.h" as inca_zlib_encoder_new
+import isolated function _stepEncoder(encoder: long, data: readonly byte[], last: bool): byte[] from "gzip.h" as inca_zlib_encoder_step
+import isolated function _freeEncoder(encoder: long): none from "gzip.h" as inca_zlib_encoder_free
+
+readonly RAW = 0
+readonly GZIP = 1
+
+export isolated function gzip(data: readonly byte[]): readonly byte[] => _deflate(data, GZIP).drainToReadonly()
+export isolated function deflateRaw(data: readonly byte[]): readonly byte[] => _deflate(data, RAW).drainToReadonly()
+
+export isolated function gunzip(data: readonly byte[]): Result<readonly byte[], string> {
+  if data.length == 0 { return Failure("gzip decompress failed: empty input") }
+  output := _inflate(data, GZIP) else { return Failure("gzip decompress failed" + _problem()) }
+  return Success(output.drainToReadonly())
 }
 
-import class NativeGzipEncoder from "native_gzip.hpp" as doof_gzip::NativeGzipEncoder {
-  isolated static create(): NativeGzipEncoder
-  isolated update(data: readonly byte[]): readonly byte[]
-  isolated finish(): readonly byte[]
+export isolated function inflateRaw(data: readonly byte[]): Result<readonly byte[], string> {
+  output := _inflate(data, RAW) else { return Failure("inflate failed" + _problem()) }
+  return Success(output.drainToReadonly())
 }
 
-export import isolated function gzip(data: readonly byte[]): readonly byte[] from "native_gzip.hpp" as doof_gzip::gzip
-export import isolated function gunzip(data: readonly byte[]): Result<readonly byte[], string> from "native_gzip.hpp" as doof_gzip::gunzip
-export import isolated function deflateRaw(data: readonly byte[]): readonly byte[] from "native_gzip.hpp" as doof_gzip::deflateRaw
-export import isolated function inflateRaw(data: readonly byte[]): Result<readonly byte[], string> from "native_gzip.hpp" as doof_gzip::inflateRaw
-export import isolated function crc32(data: readonly byte[]): long from "native_gzip.hpp" as doof_gzip::crc32Bytes
+class Encoder {
+  private handle: long
 
-function normalizeBlockSize(blockSize: int): int {
-  if blockSize > 0 {
-    return blockSize
-  }
+  update(data: readonly byte[]): readonly byte[] => if data.length == 0 then [] else _stepEncoder(handle, data, false).drainToReadonly()
+  finish(): readonly byte[] => _stepEncoder(handle, [], true).drainToReadonly()
 
-  return 65536
+  destructor { _freeEncoder(handle) }
 }
 
 export class GzipStream implements Stream<readonly byte[]> {
   source: Stream<readonly byte[]>
-  private native: NativeGzipEncoder
+  private native: Encoder
   private let currentValue: readonly byte[] = []
   private let sourceDone: bool = false
   private let finished: bool = false
@@ -33,7 +42,7 @@ export class GzipStream implements Stream<readonly byte[]> {
   static constructor(source: Stream<readonly byte[]>): GzipStream {
     return GzipStream {
       source,
-      native: NativeGzipEncoder.create(),
+      native: Encoder { handle: _newEncoder() },
     }
   }
 

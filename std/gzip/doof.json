@@ -1,1 +1,1 @@
-{ "name": "std/gzip", "build": { "native": { "extraCopyPaths": ["native_gzip.hpp"], "linkLibraries": ["z"] } } }
+{ "name": "std/gzip", "build": { "native": { "linkLibraries": ["z"] } } }
