@@ -24,8 +24,8 @@ behavior matters, `spec/differences.md` is authoritative.
 ## The command line
 
 The compiler is `inca` if on `PATH` (an installed release is
-`~/.inca/bin/inca`), otherwise `~/inca/build/inca` (built with `doof build .`
-in `~/inca`). `inca --version` names its version. Full details: [references/cli-and-projects.md](./references/cli-and-projects.md).
+`~/.inca/bin/inca`), otherwise `~/inca/build/inca` (built with
+`scripts/bootstrap.sh` in `~/inca`). `inca --version` names its version. Full details: [references/cli-and-projects.md](./references/cli-and-projects.md).
 
 ```bash
 inca run                       # build and run the project around this directory
@@ -166,10 +166,11 @@ With `doof.json` = `{ "name": "demo", "build": { "entry": "main.inca" } }`,
 
 ## Working on the compiler itself (`~/inca`)
 
-The compiler is written in the shared Doof/Inca subset (`src/*.do`), so either
-compiler builds it. `doof build .` builds `build/inca`; `scripts/release.sh [--sign]` makes the
+The compiler (`src/*.do`) builds itself, without Doof. `scripts/bootstrap.sh`
+builds `build/inca`, starting from the C code in `bootstrap/seed.tar.xz`; `scripts/release.sh [--sign]` makes the
 release archive that `install.sh` installs into `~/.inca`; `scripts/self-host.sh
 --release` makes a self-built compiler in `build/self/compiler`;
-`scripts/test.sh` runs every check (needs `doof` and Clang). Samples in
-`tests/samples/<name>/main.do` run under both compilers and must print the same.
-Keep compiler source within what both languages accept.
+`scripts/test.sh` runs every check (needs only Clang). Samples in
+`tests/samples/<name>/main.do` must print what the `expected.txt`
+beside it says. Keep compiler source and `std/` within what the seed understands;
+`scripts/update-seed.sh` replaces the seed when they need something newer.

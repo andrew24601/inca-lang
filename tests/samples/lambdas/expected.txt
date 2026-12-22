@@ -1,0 +1,19 @@
+got ready
+5
+-7
+7
+9
+8
+104
+12
+6 7 51 8
+3
+7
+34
+11 12 13 
+[pqone, pqone11 12 13 , pqtwo, pqtwo11 12 13 ]
+l!
+ok clicked
+40
+5
+exit 0

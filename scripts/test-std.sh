@@ -72,7 +72,7 @@ if [ "${1:-}" = --one ]; then
   fi
   exit
 fi
-[ "${INCA_SKIP_BUILD:-}" ] || [ "$with" = doof ] || doof build . >/dev/null
+[ "${INCA_SKIP_BUILD:-}" ] || [ "$with" = doof ] || scripts/bootstrap.sh
 [ $# -gt 0 ] || [ "$with" = inca ] || set -- $(cd tests/std && ls *.do | grep -v before_1901 | sed 's/\.do$//') locking panics
 [ $# -gt 0 ] || set -- $(cd tests/std && ls *.do | sed 's/\.do$//') locking panics
 printf '%s\n' "$@" | xargs -P "${INCA_TEST_JOBS:-6}" -n 1 "$0" --one "$with"

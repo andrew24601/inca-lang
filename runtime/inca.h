@@ -2,6 +2,10 @@
 #ifndef INCA_H
 #define INCA_H
 
+// Otherwise -std=c11 hides what is not standard C, also from imported headers.
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>

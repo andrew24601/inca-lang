@@ -6,15 +6,16 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 modules=${1:-2000}
-# Measure the optimized compiler, as a user would run it. The runner is a
-# separate build, so both compile at once.
-inca=${INCA_BENCH_COMPILER:-$root/dist/inca}
-if [ -z "${INCA_BENCH_COMPILER:-}" ]; then doof package . >/dev/null & else true & fi
-compiler=$!
-doof build bench/main.do -o "$root/build/bench/runner" >/dev/null & runner=$!
-wait "$compiler"
-wait "$runner"
+[ "${INCA_SKIP_BUILD:-}" ] || scripts/bootstrap.sh
+# Measure the optimized compiler, as a user would run it.
+inca=${INCA_BENCH_COMPILER:-}
+if [ -z "$inca" ]; then
+  stack=; [ "$(uname)" != Darwin ] || stack=-Wl,-stack_size,0x10000000
+  INCA_LDFLAGS="${INCA_LDFLAGS:-} $stack" build/inca package --distdir "$root/build/bench/compiler" >/dev/null
+  inca="$root/build/bench/compiler/inca"
+fi
+build/inca build bench/main.do -o "$root/build/bench/runner"
 work="$root/build/bench/$modules"
 rm -rf "$work"
 mkdir -p "$work"
-"$root/build/bench/runner/inca" "$inca" "$work" "$modules"
+"$root/build/bench/runner/dev/program" "$inca" "$work" "$modules"

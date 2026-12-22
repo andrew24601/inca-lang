@@ -1,0 +1,12 @@
+799980000 18
+111 [oneleaf, twoleaf, threeleaf, mine] {one: 3, two: 3, three: 5}
+1024
+n999 n998
+Down 0 1.5 Up 4 2
+2
+5 is odd
+[9, 15] [9, 15]
+Success(bcd) Success(null)
+6 p6 1 no 2
+promise result already claimed
+exit 0

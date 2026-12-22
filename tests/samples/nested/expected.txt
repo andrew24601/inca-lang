@@ -1,0 +1,11 @@
+bad else outer, bad outer
+bad inner, bad inner
+ok 2, ok 2
+bad inner, 2, ok 9
+bad inner
+no notes
+nothing -1
+note 2 2
+bad inner
+a!
+exit 0

@@ -1,13 +1,13 @@
 #!/bin/sh
-# Builds the compiler with itself. The doof-built compiler builds a second, and
-# that builds a third from the same source. Both must be made of the same C, to
+# Builds the compiler with itself. The one that the seed built builds a second,
+# and that builds a third from the same source. Both must be made of the same C, to
 # the byte, and so must the samples whichever compiler generates them. The
 # result, with its resources, is in build/self/compiler.
 #   scripts/self-host.sh [--release]
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-[ "${INCA_SKIP_BUILD:-}" ] || doof build . >/dev/null
+[ "${INCA_SKIP_BUILD:-}" ] || scripts/bootstrap.sh
 out="$root/build/self"
 mkdir -p "$out"
 work=$(mktemp -d "$out/work.XXXXXX")

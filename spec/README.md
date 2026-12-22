@@ -28,15 +28,19 @@ and imports from C and C++.
 
 ## Self-hosting
 
-The compiler's source is the part of the language that doof and Inca share, so
-either can build it:
+Inca is built by Inca. `scripts/bootstrap.sh` starts from the C code of an
+earlier compiler, with its library and runtime, in `bootstrap/seed.tar.xz`. It
+compiles that with any C compiler, and the result builds `build/inca` from the
+source. `scripts/release.sh` has `build/inca` package itself.
+
+The source and `std/` may use only what the seed understands.
+`scripts/update-seed.sh` replaces the seed with the present compiler, once that
+builds itself to the same C code.
 
     scripts/self-host.sh --release    # leaves a compiler in build/self/compiler
 
-The doof-built compiler builds a second one, and that builds a third. The
-script fails unless both are made of exactly the same C. Doof is still needed
-to get the first compiler. The four host functions in `src/host/native_host.h`
-serve both languages.
+`build/inca` builds a second compiler, and that builds a third. The script fails
+unless both are made of exactly the same C.
 
 Building the compiler (16,700 lines with its library, 80 C files, unoptimized,
 single runs on one machine):
@@ -78,7 +82,7 @@ work, so read that only as a rough comparison.
 
 ## Use
 
-    doof build .
+    scripts/bootstrap.sh
     build/inca run path/to/main.inca
     build/inca build path/to/main.inca --verbose    # lists what was recompiled
 
@@ -88,8 +92,12 @@ work, so read that only as a rough comparison.
 and `scripts/test-incremental.sh` checks that with random edits and builds
 killed part of the way.
 
-Run every check with `scripts/test.sh`. It needs an installed `doof` and
-Clang. Samples in `tests/samples` run under both compilers and must print the
-same thing; the Inca side runs under sanitizers and must free every object.
-The compiler's unit tests run under both as well. Doof's own tests of its standard library, copied to
-`tests/std`, run against Inca's (`scripts/test-std.sh`, or `--doof` for the original).
+Run every check with `scripts/test.sh`. It needs only Clang. Samples in
+`tests/samples` must print what their `expected.txt` says, run under sanitizers
+and free every object. The compiler's unit tests run under sanitizers as well.
+Doof's own tests of its standard library, copied to `tests/std`, run against
+Inca's (`scripts/test-std.sh`).
+
+Comparing with an installed `doof` is optional: `--doof` makes
+`scripts/test-samples.sh` and `scripts/test-std.sh` run the same programs with
+it.

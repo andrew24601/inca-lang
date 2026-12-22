@@ -9,7 +9,8 @@ cc=${CC:-clang}
 flags="-std=c11 -Wall -Wextra -Werror -fno-strict-aliasing -I$root/runtime"
 
 cd "$root"
-doof run tests/layout-probe/main.do -o "$root/build/layout-probe" -- "$work/c"
+[ "${INCA_SKIP_BUILD:-}" ] || scripts/bootstrap.sh
+"${INCA_COMPILER:-build/inca}" run tests/layout-probe/main.do -o "$root/build/layout-probe" -- "$work/c"
 cd "$work/c"
 
 # The asserts in each header check offsets and sizes for the target CPU.

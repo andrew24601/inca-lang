@@ -16,7 +16,7 @@ version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' doof.json)
 echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "doof.json has no version like 1.2.3"
 grep -q "^readonly VERSION = \"$version\"\$" src/cli.do || fail "VERSION in src/cli.do is not $version, as in doof.json"
 
-[ "${INCA_SKIP_BUILD:-}" ] || doof build . >/dev/null
+[ "${INCA_SKIP_BUILD:-}" ] || scripts/bootstrap.sh
 name="inca-$version-macos-arm64"
 out="$root/build/inca-release"
 mkdir -p "$out"

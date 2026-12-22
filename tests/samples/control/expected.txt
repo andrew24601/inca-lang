@@ -1,0 +1,44 @@
+black Clubs
+red hearts
+Diamonds
+true
+10
+#00f
+Blue
+none
+few
+some
+some
+many
+many
+negative
+7
+6
+see
+321
+18
+0
+ 
+3
+ 
+6
+ 
+9
+ 
+
+4 
+3 
+1 
+0 
+done
+printed
+[1, 2, 3, 10, 20, 30]
+2
+3
+4
+5
+tick 
+tick 
+
+B
+exit 3

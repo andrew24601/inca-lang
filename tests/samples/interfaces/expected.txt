@@ -1,0 +1,16 @@
+30
+c 4.5 54 a circle c round 2
+s 6.5 58.5 a square s cornered
+4.5
+nothing
+s
+58.5
+c shape circle c
+l label
+s shape square s
+true
+false
+3
+Interface narrowing failed
+11 22 22
+exit 0

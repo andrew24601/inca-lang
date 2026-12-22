@@ -1,7 +1,7 @@
 // Measures incremental builds, and checks that each edit recompiles exactly
 // the C files it should.
 //
-//   doof run bench/main.do -- <compiler> <work directory> <modules>
+//   inca run bench/main.do -- <compiler> <work directory> <modules>
 
 import { makeDirectory, writeIfChanged } from "../src/host/host"
 import { fileName } from "../src/emit/module"

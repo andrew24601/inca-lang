@@ -62,11 +62,11 @@ inca run hello.inca -- world     # Hello, world!
 
 ### From source
 
-Building the first compiler needs an installed
-[`doof`](https://github.com/doof-lang/doof-lang).
+Inca builds itself, and needs only a C compiler to begin. The C code of an
+earlier Inca is in `bootstrap/seed.tar.xz`.
 
 ```sh
-doof build .                 # makes build/inca, a compiler built by doof
+scripts/bootstrap.sh         # makes build/inca
 scripts/release.sh           # an archive in build/inca-release, built by Inca
 ```
 
@@ -109,19 +109,22 @@ working directory. Run `inca` alone for every option. Output goes to
 
 ## Developing the compiler
 
-The compiler is written in the part of the language that Doof and Inca share,
-so either can build it.
+The compiler is written in Inca, and may use only what the compiler in
+`bootstrap/seed.tar.xz` understands. To use something newer, first add it to the
+compiler, then run `scripts/update-seed.sh`, which replaces the seed. Another
+compiler can take the seed's place: `INCA_BOOTSTRAP=inca scripts/bootstrap.sh`.
 
 All work goes onto `main`. Work begun on another branch is merged into it as
 soon as it is done and `scripts/test.sh` passes.
 
 ```sh
-scripts/test.sh                  # every check; needs doof and Clang
+scripts/test.sh                  # every check; needs only Clang
 scripts/self-host.sh --release   # Inca builds itself twice; the C must match
 ```
 
-Samples in `tests/samples` run under both compilers and must print the same
-thing; the Inca side runs under sanitizers and must free every object.
+Samples in `tests/samples` must print what their `expected.txt` says, run under
+sanitizers and free every object. With `doof` installed,
+`scripts/test-samples.sh --doof` compares Doof's output with the same files.
 
 ## License
 

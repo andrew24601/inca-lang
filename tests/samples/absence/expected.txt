@@ -1,0 +1,46 @@
+root
+no parent
+empty
+picked
+drop picked
+root n -
+gap
+child
+gap
+nothing
+absent
+found
+drop found
+ok 123
+failed: bad character x
+ok 42
+failed: empty
+all fine
+too big: 4
+1
+-1
+true
+true
+42 in 42
+guard bad character !
+nothing
+4
+-1
+deep
+4
+size
+wide size
+narrow
+null
+5
+five
+[1, null, 3]
+true
+6
+true
+c
+b
+a
+
+7
+exit 0

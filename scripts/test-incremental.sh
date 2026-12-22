@@ -5,8 +5,8 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-[ "${INCA_SKIP_BUILD:-}" ] || doof build . >/dev/null
-doof build tests/incremental/fuzz.do -o "$root/build/fuzz/runner" >/dev/null
+[ "${INCA_SKIP_BUILD:-}" ] || scripts/bootstrap.sh
+build/inca build tests/incremental/fuzz.do -o "$root/build/fuzz/runner"
 edits=${1:-150}
 first=${2:-1}
 mkdir -p "$root/build/fuzz/work"
@@ -15,5 +15,5 @@ trap 'rm -rf "$work"' EXIT
 status=0
 for index in 0 1 2 3 4 5; do echo "$work/$index $((first * 100 + index))"; done |
   xargs -P "${INCA_TEST_JOBS:-6}" -L 1 sh -c \
-  '"$0" "$1" tests/incremental/program "$3" "$4" "$2"' "$root/build/fuzz/runner/inca" "${INCA_FUZZ_COMPILER:-$root/build/inca}" "$edits" || status=$?
+  '"$0" "$1" tests/incremental/program "$3" "$4" "$2"' "$root/build/fuzz/runner/dev/program" "${INCA_FUZZ_COMPILER:-$root/build/inca}" "$edits" || status=$?
 exit "$status"

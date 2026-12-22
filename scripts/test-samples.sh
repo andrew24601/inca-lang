@@ -1,11 +1,13 @@
 #!/bin/sh
-# Runs every sample under doof and under Inca, and compares output and exit
-# code. Inca runs use sanitizers and must leave no object alive. The samples with
+# Runs every sample, and compares its output and exit code with its expected.txt.
+# They run under sanitizers and must leave no object alive. The samples with
 # threads also run under the thread sanitizer.
+#   scripts/test-samples.sh --doof    compares what an installed doof does with
+#                                     them instead, but for deliberate differences
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-[ "${INCA_SKIP_BUILD:-}" ] || doof build . >/dev/null
+[ "${INCA_SKIP_BUILD:-}" ] || [ "${1:-}" = --doof ] || scripts/bootstrap.sh
 # INCA_COMPILER names another one to test, such as the self-built.
 compiler=${INCA_COMPILER:-$root/build/inca}
 work=${INCA_WORK:-$root/build/samples}
@@ -21,11 +23,7 @@ run_checked() {
 one() {
   name=$1
   source="tests/samples/$name/main.do"
-  if [ -f "tests/samples/$name/expected.txt" ]; then
-    cp "tests/samples/$name/expected.txt" "$work/$name.expected"
-  else
-    expect_doof
-  fi
+  expected "$name" >"$work/$name.expected"
   status=0
   run_checked "$source" "$work/inca-$name" >"$work/$name.actual" 2>"$work/$name.errors" || status=$?
   echo "exit $status" >>"$work/$name.actual"
@@ -66,22 +64,30 @@ threads() {
   echo "same output: async, completion and posting with 1 to 32 threads"
 }
 
-expect_doof() {
-  # doof's answer only changes with the sample or with doof itself.
-  key=$(cat "$(command -v doof)" tests/samples/"$name"/*.do $(find "tests/samples/$name" -mindepth 2 -name '*.do') | shasum | cut -c1-40)
-  if [ "$(cat "$work/$name.key" 2>/dev/null)" != "$key" ]; then
+# The output, and then the exit code. That of std is long, and compressed.
+expected() {
+  if [ -f "tests/samples/$1/expected.txt.gz" ]; then gzip -dc <"tests/samples/$1/expected.txt.gz"; else cat "tests/samples/$1/expected.txt"; fi
+}
+
+with_doof() {
+  wrong=0
+  for name in $(ls tests/samples); do
+    # These have what doof does not, or does otherwise; see spec/differences.md.
+    case $name in isolated|native|order|posting) continue ;; esac
     status=0
-    doof run "$source" -o "$work/doof-$name" >"$work/$name.expected" 2>"$work/$name.doof-errors" || status=$?
-    grep -v '^Waiting for project build lock' "$work/$name.expected" >"$work/$name.lines" || true
-    mv "$work/$name.lines" "$work/$name.expected"
-    echo "exit $status" >>"$work/$name.expected"
-    echo "$key" >"$work/$name.key"
-  fi
+    doof run "tests/samples/$name/main.do" -o "$work/doof-$name" >"$work/$name.said" 2>"$work/$name.errors" || status=$?
+    { grep -v '^Waiting for project build lock' "$work/$name.said" || true; echo "exit $status"; } >"$work/$name.doof"
+    expected "$name" >"$work/$name.expected"
+    if cmp -s "$work/$name.expected" "$work/$name.doof"; then echo "same output: $name"; else
+      echo "DIFFERENT: $name"; diff "$work/$name.expected" "$work/$name.doof" | head -20; wrong=1; fi
+  done
+  return "$wrong"
 }
 
 case "${1:-}" in
   "") ;;
   --threads) threads; exit ;;
+  --doof) with_doof; exit ;;
   *.do) panic "$(basename "$1" .do)"; exit ;;
   *) one "$1"; exit ;;
 esac

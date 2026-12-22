@@ -1,0 +1,12 @@
+20
+shape! Square shape
+custom Round shape
+from here
+21
+2
+ab
+2
+132
+4
+0
+exit 0

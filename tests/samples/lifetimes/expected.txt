@@ -1,0 +1,34 @@
+3
+closed early
+1
+closed later
+left 1
+closed early
+10
+2
+ab
+closed b
+left 1
+closed a
+left 0
+/root/leaf
+root
+/root
+/temporary/lonely
+free temporary
+/lonely
+gone
+/root/leaf
+closing weak
+1
+closed weak
+left 0
+leaf
+in scoped
+closed scoped
+left 0
+end
+free lonely
+free root
+free leaf
+exit 0

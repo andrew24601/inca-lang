@@ -1,0 +1,44 @@
+Hello, "Inca"? \ tab:	| end
+12
+3
+-3
+-1
+3.5
+3
+9
+6000000000
+3
+0.333333
+1024
+35
+-6
+-5
+true
+negative zero positive
+200
+300
+x
+120
+abcdef1abcdef1
+14
+cde|ABCDEF1ABCDEF1
+3
+false
+a+b+c
+trim.
+true
+true
+3
+one
+two
+three
+a, b, c
+a/b
+a1true2.5c
+12!
+hahaha
+007
+3
+3
+6
+exit 0

@@ -1,0 +1,22 @@
+3 10 7
+15
+4
+15
+true
+true
+one 7 one! 99
+false
+false
+[shared]
+3 2 1
+50 0 10 50 1
+true
+-1
+113
+one!f
+15
+qp
+qp 
+q 
+
+exit 0

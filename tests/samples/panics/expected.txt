@@ -1,0 +1,20 @@
+Failure(zero)
+Success(fine 3)
+inner Failure(zero)
+Failure(outer)
+1
+in a callback
+true
+true
+made n0
+dropped n0
+made n1
+dropped n1
+out of range
+1
+failed 7
+nothing
+found
+no
+nothing
+exit 0

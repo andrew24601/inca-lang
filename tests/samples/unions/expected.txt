@@ -1,0 +1,46 @@
+GET /a 2
+PUT /b 7
+Loaded 6
+Missing no 12
+int 5
+string text!
+yes
+int 1
+long 2
+double 2.5
+string s
+point pq 3
+ints 3
+strings a
+color Green
+request p
+null
+none
+one
+one
+s one
+2
+2
+i 2
+3
+3
+i 3
+0
+changed?
+true
+false
+true
+3
+hello
+Numeric narrowing failed
+42
+Numeric narrowing failed
+7
+Numeric narrowing failed
+1.67772e+07
+Numeric narrowing failed
+Nullable narrowing failed
+/x
+Union narrowing failed
+Missing
+exit 0

@@ -1,0 +1,72 @@
+{"version":"1.0","kind":"all","flag":true,"small":200,"count":3,"big":5000000000,"ratio":0.5,"precise":1000,"letter":"é","name":"a\"b\n","color":5,"mode":"slow","where":{"x":1,"y":1.5},"maybe":null,"absent":null,"names":["p","q"],"grid":[[1],[]],"points":{"one":{"x":4,"y":2}},"pair":[1,"z"],"choice":9,"raw":[1,{"k":null}],"extra":{},"fixed":["a"],"hidden":7}
+{"version":"1.0","kind":"all","flag":true,"small":200,"count":3,"big":5000000000,"ratio":0.5,"precise":1000,"letter":"é","name":"a\"b\n","color":5,"mode":"slow","where":{"x":1,"y":1.5},"maybe":null,"absent":{"x":2,"y":3},"names":["p","q"],"grid":[[],[2,3]],"points":{"one":{"x":4,"y":2}},"pair":[1,"z"],"choice":9,"raw":[1,{"k":null}],"extra":{"k":1.25},"fixed":["a"],"hidden":8}
+{"version":"2.0","kind":"all","flag":true,"small":200,"count":3,"big":5000000000,"ratio":0.5,"precise":1000,"letter":"é","name":"a\"b\n","color":5,"mode":"slow","where":{"x":1,"y":1.5},"maybe":null,"absent":null,"names":["p","q"],"grid":[[1],[]],"points":{"one":{"x":4,"y":2}},"pair":[1,"z"],"choice":9,"raw":[1,{"k":null}],"extra":{},"fixed":["a"],"hidden":7}
+Field "kind" must be "all"
+Field "grid": [1]: [1]: Expected int but got string
+Field "grid": [1]: Expected array
+Field "mode": Unknown backing value for enum Mode: medium; expected one of "fast", "slow"
+Field "mode" expected string but got number
+Expected JSON object
+Missing required field "flag"
+Field "small" expected byte but got number
+Field "count" expected int but got number
+Field "count" expected int but got string
+Field "letter" expected string but got string
+Field "color": Unknown backing value for enum Color: 3; expected one of 0, 5, 6
+Field "color" expected integer but got string
+Field "where": Field "x" expected int but got string
+Field "where" expected object but got number
+Field "maybe" expected int or null but got string
+Field "names": [1]: Expected string but got number
+Field "points": .one: Missing required field "x"
+Field "points": .one: Expected JSON object
+Field "pair": [1]: Expected string but got number
+Field "choice" expected string or int or null but got boolean
+{"version":"1.0","kind":"all","flag":true,"small":200,"count":3,"big":5000000000,"ratio":0.5,"precise":1000,"letter":"é","name":"a\"b\n","color":5,"mode":"slow","where":{"x":1,"y":1.5},"maybe":null,"absent":null,"names":["p","q"],"grid":[[1],[]],"points":{"one":{"x":4,"y":2}},"pair":[1,"z"],"choice":null,"raw":[1,{"k":null}],"extra":{},"fixed":["a"],"hidden":7}
+{"version":"1.0","kind":"all","flag":true,"small":1,"count":7,"big":0,"ratio":1,"precise":3,"letter":"5","name":"","color":0,"mode":"slow","where":{"x":1,"y":1},"maybe":1,"absent":null,"names":["1","","true","2.5"],"grid":[[1],[]],"points":{},"pair":[1,"2"],"choice":"s","raw":null,"extra":{},"fixed":["a"],"hidden":7}
+Field "flag" expected boolean but got string
+{"value":1,"next":{"value":2,"next":null,"children":[]},"children":[{"value":0,"next":null,"children":[]},{"value":3,"next":null,"children":[{"value":4,"next":null,"children":[]}]}]}
+Field "next": Field "children": [1]: Field "value" expected int but got boolean
+{"level":3,"size":4,"on":true,"tone":"fast","rate":1.5}
+{"level":3,"size":4,"on":true,"tone":"fast","rate":1.5}
+{"level":2,"size":4,"on":true,"tone":"fast","rate":1.5}
+Field "size" must be 4
+Field "on" must be true
+Field "tone" must be Mode.Fast
+Field "rate" must be 1.5
+{"shape":{"kind":"circle","radius":2},"shapes":{},"either":"none"} 12
+{"shape":{"kind":"square","side":3},"shapes":{"a":{"kind":"circle","radius":1},"b":{"kind":"path","parts":[{"kind":"square","side":1}]}},"either":{"kind":"circle","radius":5}} 9
+Field "shape": Field "parts": [1]: Unknown kind: "twig"
+Field "shape": Missing or invalid discriminator field "kind"
+{"shape":{"kind":"square","side":2},"shapes":{},"either":[1,2]} 4
+Field "either": [1]: Expected int but got string
+Field "either" expected object or string or array but got number
+Field "shape" expected object but got number
+square
+Unknown kind: "path"
+Expected JSON object
+12
+Expected JSON object
+{"kind":"circle","radius":3}
+{"x":1,"y":1.5}
+4
+Unexpected end of JSON input at line 1, column 11
+Field "radius" expected number but got array
+5"fast"
+Green Slow
+Expected integer for enum Color, got string
+null null
+bool true true
+int 3 3
+long 5000000000 5000000000
+double 2.5 2.5
+int 4 4
+text hi "hi"
+array 3 [1,"x",[null]]
+bytes 3 "AQID"
+object 2 {"a":1,"b":{"c":[]}}
+3 3 3 3
+4 -1 -1 -1
+nothing
+something
+exit 0
