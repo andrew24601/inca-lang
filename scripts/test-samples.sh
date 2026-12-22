@@ -27,6 +27,9 @@ one() {
   status=0
   run_checked "$source" "$work/inca-$name" >"$work/$name.actual" 2>"$work/$name.errors" || status=$?
   echo "exit $status" >>"$work/$name.actual"
+  # Its caught panics leave objects behind, which must not go unsaid.
+  if [ "$name" = panics ] && ! grep -q '^leak check skipped: ' "$work/$name.errors"; then
+    echo "FAILED: panics: the leak check did not say that it was skipped"; return 1; fi
   if cmp -s "$work/$name.expected" "$work/$name.actual"; then echo "same output: $name"; else
     echo "DIFFERENT: $name"
     diff "$work/$name.expected" "$work/$name.actual" | head -20

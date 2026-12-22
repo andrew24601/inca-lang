@@ -118,7 +118,7 @@ Unknown keys are silently ignored, so check spelling.
 | `INCA_CFLAGS` | Extra compiler flags, e.g. `-fsanitize=address,undefined`. Give such a build its own `-o` directory. |
 | `INCA_LDFLAGS` | Extra linker flags. |
 | `INCA_THREADS` | Number of worker threads for `async` (default: one per processor). |
-| `INCA_CHECK_LEAKS` | When set, a program that ends with live objects prints `leak: N objects still alive` and exits 86. |
+| `INCA_CHECK_LEAKS` | When set, a program that ends with live objects prints `leak: N objects still alive` and exits 86. After a caught panic it only prints `leak check skipped: ...`. |
 
 ## Modules and paths
 

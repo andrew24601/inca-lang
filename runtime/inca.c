@@ -1519,8 +1519,13 @@ inca_array *inca_arguments(int count, char **values) {
 int inca_finish(int status) {
   fflush(stdout);
   const char *check = getenv("INCA_CHECK_LEAKS");
-  if (check && *check && !abandoned && own.objects + objects_elsewhere != 0) {
-    fprintf(stderr, "leak: %lld objects still alive\n", (long long)(own.objects + objects_elsewhere));
+  long long alive = (long long)(own.objects + objects_elsewhere);
+  if (check && *check && alive != 0) {
+    if (abandoned) {
+      fprintf(stderr, "leak check skipped: %lld objects still alive, but a caught panic abandoned some\n", alive);
+      return status;
+    }
+    fprintf(stderr, "leak: %lld objects still alive\n", alive);
     return 86;
   }
   return status;

@@ -73,4 +73,7 @@ INCA_CHECK_LEAKS=1 inca run       # exit 86 and "leak: N objects still alive" if
 ```
 
 Reference cycles leak unless broken with `weak`. Objects held by frames that a
-panic abandons (inside `catchPanic`) are never freed.
+panic abandons (inside `catchPanic`) are never freed. If some remain after a
+caught panic, the check prints `leak check skipped: ...` and does not fail, so
+use `Result` for expected failures and `catchPanic` only at the edge of a
+program or in tests.

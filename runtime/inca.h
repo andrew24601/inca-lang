@@ -415,8 +415,8 @@ bool inca_double_fits(double value, char target);
 // ---- Program entry ---------------------------------------------------------
 
 inca_array *inca_arguments(int count, char **values);
-// Reports objects still alive when INCA_CHECK_LEAKS is set, unless a caught
-// panic abandoned some.
+// Reports objects still alive when INCA_CHECK_LEAKS is set, and fails if there
+// are any. After a caught panic, which abandons some, it only says so.
 int inca_finish(int status);
 
 #endif

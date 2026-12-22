@@ -212,7 +212,12 @@ type is generated only if the program uses it, in C files of its own.
   loop began.
 
 - `catchPanic` works as in doof, but objects held by the calls that a panic
-  abandons are never freed, and their destructors do not run.
+  abandons are never freed, and their destructors do not run. So a panic is for
+  mistakes in the program, and `Result` for failures that are expected. Catch
+  panics where a program or a test begins, not in a loop that runs for long:
+  each one caught may leak. `INCA_CHECK_LEAKS` cannot tell such objects from
+  other leaks. Once a panic was caught it says that it was skipped if objects
+  remain, and does not fail.
 - The error bound by `value := result else error { }` is `E | none` when the
   success value can itself be `none`, as `none` also reaches the block.
 
