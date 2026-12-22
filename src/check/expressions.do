@@ -17,6 +17,7 @@ import { callValue, checkLambda, functionValue } from "./lambdas"
 import { checkCast, mayHold, overArms } from "./unions"
 import { AliasInfo, ClassInfo, EnumInfo, FunctionInfo, GlobalInfo, Program, isCaller } from "./program"
 import { Body } from "./scope"
+import { builtInCall, decodeCall, encodeCall } from "./serial"
 import {
   AsOptional, BinaryNode, CatchPanic, CaseValue, CaseValueArm, Chain, Choice, Clause,
   Coalesce, Construct, Convert, EnumLookup, EnumValue, Equality, FieldValue, GlobalValue, IndexValue, IsAbsent, JoinText, Local,
@@ -24,7 +25,7 @@ import {
   RuntimeCall, ScalarLiteral, ShortCircuit, TextLiteral, ThisValue, ToText, UnaryNode, ValueCall, Unwrap, MakeWeak, MapAction, MapCall, ReadWeak,
   Recast, Widen,
 } from "./tree"
-import { Kind, Type, armOf, arrayOf, frozen, hasText, isMixed, isTuple, optional, presentType, primitive, resultOf, simple, typeName } from "./types"
+import { Kind, Type, armOf, arrayOf, frozen, hasText, isMixed, isSerialUnion, serialObject, isTuple, optional, presentType, primitive, resultOf, simple, typeName } from "./types"
 
 export function checkAs(body: Body, syntax: Expression, type_: Type): Node =>
   convert(body, check(body, syntax, type_), type_, syntax.span)
@@ -61,9 +62,9 @@ export function convert(body: Body, node: Node, target: Type, span: SourceSpan):
 
 // Whether a union has a place for every value of `from` as it is.
 function holdsAll(program: Program, union: Type, from: Type): bool =>
-  if from.kind == .Union then from.args.every(=> holdsAll(program, union, it)) else union.args.some(=> program.sameForm(from, it))
+  if from.kind == .Union then from.arms().every(=> holdsAll(program, union, it)) else union.arms().some(=> program.sameForm(from, it))
 
-function widerArm(from: Type, union: Type): Type | none => union.args.find((arm): bool => widens(from, arm))
+function widerArm(from: Type, union: Type): Type | none => union.arms().find((arm): bool => widens(from, arm))
 
 export function assignable(program: Program, from: Type, target: Type): bool {
   if from.is_(target) || from.isUnknown() || target.isUnknown() || from.kind == .Never || widens(from, target) || program.sameForm(from, target) { return true }
@@ -124,7 +125,7 @@ export function check(body: Body, syntax: Expression, expected: Type | none = no
     shorthand: DotShorthand -> {
       if type_ := armHint(hint, (type_): bool => type_.kind == .Enum) { return enumValue(body, type_, shorthand.name, shorthand.span) }
       if type_ := hint && (type_.kind == .Class || type_.kind == .Struct) { return staticMember(body, body.program.classes.get(type_.key)!, shorthand.name, shorthand.span) }
-      return body.bad(shorthand.span, "Cannot tell which enum \".${shorthand.name}\" belongs to")
+      return body.unclear(hint, shorthand.span, "Cannot tell which enum \".${shorthand.name}\" belongs to")
     }
     binary: BinaryExpression -> { return checkBinary(body, binary, expected) }
     unary: UnaryExpression -> { return checkUnary(body, unary, expected) }
@@ -150,8 +151,8 @@ export function check(body: Body, syntax: Expression, expected: Type | none = no
 function armHint(hint: Type | none, fits: (type_: Type): bool): Type | none {
   type_ := hint else { return none }
   if type_.kind != .Union { return if fits(type_) then type_ else none }
-  arms := type_.args.filter(=> fits(it))
-  return if arms.length == 1 then arms[0] else none
+  arms := type_.arms().filter(=> fits(it))
+  return if arms.length == 1 || isSerialUnion(type_) && arms.length > 0 then arms[0] else none
 }
 
 function thisValue(body: Body): Node {
@@ -176,8 +177,9 @@ function checkObject(body: Body, object: ObjectLiteral, hint: Type | none): Node
   type_ := hint else { return checkMapLiteral(body, object, none) }
   if type_.kind == .Map { return checkMapLiteral(body, object, type_) }
   if type_.kind == .Interface { return body.bad(object.span, "Name the class to construct a ${typeName(type_)}") }
+  if isSerialUnion(type_) { return checkMapLiteral(body, object, serialObject()) }
   if type_.kind != .Class && type_.kind != .Struct && type_.kind != .Union { return checkMapLiteral(body, object, none) }
-  if object.spread != none { return body.unsupported(object.span, "Spread is") }
+  if object.spread != none && type_.kind == .Union { return body.bad(object.span, "Name the class to construct when spreading into a ${typeName(type_)}") }
   let candidates: ClassInfo[] = []
   for arm of (if type_.kind == .Union then type_.args else [type_]) {
     if arm.kind == .Map && object.properties.every(=> it.key != none) { return checkMapLiteral(body, object, arm) }
@@ -186,7 +188,7 @@ function checkObject(body: Body, object: ObjectLiteral, hint: Type | none): Node
     if type_.kind != .Union || couldBe(body, class_, object.properties) { candidates.push(class_) }
   }
   if candidates.length != 1 { return body.bad(object.span, if candidates.length == 0 then "No arm of ${typeName(type_)} fits this literal" else "Several arms of ${typeName(type_)} fit this literal; name the class") }
-  return construct(body, candidates[0], [], object.properties.map((property): string => property.name), object.properties.map<Expression>((property): Expression => propertyValue(property)), none, object.span)
+  return construct(body, candidates[0], [], object.properties.map((property): string => property.name), object.properties.map<Expression>((property): Expression => propertyValue(property)), none, object.span, object.spread)
 }
 
 function couldBe(body: Body, class_: ClassInfo, properties: ObjectProperty[]): bool {
@@ -368,7 +370,7 @@ function throughChain(
 
 function chain(receiver: Node, present: Local, inner: Node): Node => Chain { type_: optional(inner.type_), receiver, present, body: inner }
 
-function memberOf(body: Body, object: Node, name: string, hint: Type | none, span: SourceSpan): Node {
+export function memberOf(body: Body, object: Node, name: string, hint: Type | none, span: SourceSpan): Node {
   type_ := object.type_
   int_ := simple(.Int)
   case type_.kind {
@@ -455,6 +457,7 @@ function checkCall(body: Body, call: CallExpression, expected: Type | none): Nod
           }
         }
       }
+      if decoded := decodeCall(body, member, call) { return decoded }
       if class_ := classNamed(body, member) { return staticCall(body, class_, member.property, call) }
       if member.property == "fromName" || member.property == "fromValue" {
         if enum_ := enumNamed(body, member) { return enumLookup(body, enum_, member.property, call) }
@@ -487,7 +490,7 @@ function checkNamedCall(body: Body, call: CallExpression, name: string, expected
   }
   if entity := body.module.visible.get(name) {
     case entity {
-      function_: FunctionInfo -> { return programCall(body, function_, none, call) }
+      function_: FunctionInfo -> { return builtInCall(body, function_, call) ?? programCall(body, function_, none, call) }
       class_: ClassInfo -> { return constructPositional(body, class_, call, expected) }
       global: GlobalInfo -> { return callValue(body, GlobalValue { type_: globalType(body, global), key: global.key }, call) }
       _ -> { return body.bad(call.span, "\"${name}\" cannot be called") }
@@ -594,19 +597,19 @@ function constructPositional(body: Body, class_: ClassInfo, call: CallExpression
 
 function checkConstruct(body: Body, syntax: ConstructExpression, expected: Type | none): Node {
   name := syntax.type_
-  if syntax.spread != none { return body.unsupported(syntax.span, "Spread is") }
   if (name == "Success" || name == "Failure") && !body.module.visible.has(name) {
+    if syntax.spread != none { return body.bad(syntax.span, "${name} takes no spread") }
     payload := if name == "Success" then "value" else "error"
     if syntax.args.length == 0 { return makeResult(body, name == "Success", none, expected, syntax.span) }
     if syntax.args.length != 1 || syntax.args[0].name != payload { return body.bad(syntax.span, "${name} takes only \"${payload}\"") }
     return makeResult(body, name == "Success", propertyValue(syntax.args[0]), expected, syntax.span)
   }
   if bound := body.bindings.get(name) {
-    if class_ := body.program.classes.get(bound.key) { return construct(body, class_, syntax.typeArgs, syntax.args.map((property): string => property.name), syntax.args.map<Expression>((property): Expression => propertyValue(property)), expected, syntax.span) }
+    if class_ := body.program.classes.get(bound.key) { return construct(body, class_, syntax.typeArgs, syntax.args.map((property): string => property.name), syntax.args.map<Expression>((property): Expression => propertyValue(property)), expected, syntax.span, syntax.spread) }
   }
   entity := body.module.visible.get(name) else { return body.bad(syntax.span, "Unknown type \"${name}\"") }
   class_ := entity as ClassInfo else { return body.bad(syntax.span, "\"${name}\" cannot be constructed") }
-  return construct(body, class_, syntax.typeArgs, syntax.args.map((property): string => property.name), syntax.args.map<Expression>((property): Expression => propertyValue(property)), expected, syntax.span)
+  return construct(body, class_, syntax.typeArgs, syntax.args.map((property): string => property.name), syntax.args.map<Expression>((property): Expression => propertyValue(property)), expected, syntax.span, syntax.spread)
 }
 
 // `{ name }` is short for `{ name: name }`.
@@ -617,6 +620,7 @@ function makeResult(body: Body, ok: bool, value: Expression | none, expected: Ty
   name := if ok then "Success" else "Failure"
   let target: Type | none = expected
   if type_ := expected && type_.kind == .Optional { target = type_.args[0] }
+  if type_ := target && type_.isUnknown() && body.program.diagnostics.length > 0 { return body.unknown() }
   result := target else { return body.unsupported(span, "${name} without an expected Result type is") }
   if result.kind != .Result { return body.unsupported(span, "${name} without an expected Result type is") }
   payload := result.args[if ok then 0 else 1]
@@ -639,6 +643,7 @@ function makeResult(body: Body, ok: bool, value: Expression | none, expected: Ty
 function methodCall(body: Body, object: Node, name: string, call: CallExpression, expected: Type | none): Node {
   type_ := object.type_
   if type_.isUnknown() { return object }
+  if encoded := encodeCall(body, object, name, call) { return encoded }
   if type_.kind == .Class || type_.kind == .Struct {
     info := body.program.classes.get(type_.key)!
     if field := info.field(name) { return callValue(body, memberOf(body, object, name, none, call.span), call) }
@@ -716,7 +721,7 @@ function stringCall(body: Body, object: Node, name: string, call: CallExpression
 
 export function comparable(type_: Type): bool => case type_.kind {
   .Function | .Weak | .Range | .Success | .Failure | .Never | .None -> false
-  .Optional | .Result | .Union -> type_.args.every(=> it.kind == .None || comparable(it))
+  .Optional | .Result | .Union -> !isSerialUnion(type_) && type_.args.every(=> it.kind == .None || comparable(it))
   _ -> true
 }
 
@@ -763,6 +768,8 @@ function checkBinary(body: Body, binary: BinaryExpression, expected: Type | none
   }
   equality := operator == "==" || operator == "!="
   arithmetic := ["+", "-", "*", "/"].contains(operator)
+  // An operand takes on a number's type, but never becomes a union.
+  wanted: Type | none := if type_ := expected && presentHint(type_).isNumeric() then presentHint(type_) else none
   // Shorthand and literals take their type from the other side.
   let left: Node = NoneValue { type_: simple(.None) }
   let right = left
@@ -770,8 +777,8 @@ function checkBinary(body: Body, binary: BinaryExpression, expected: Type | none
     right = check(body, binary.right)
     left = check(body, binary.left, right.type_)
   } else {
-    left = check(body, binary.left, if arithmetic then expected else none)
-    right = check(body, binary.right, if equality || left.type_.kind == .Enum then left.type_ else if arithmetic then expected else none)
+    left = check(body, binary.left, if arithmetic then wanted else none)
+    right = check(body, binary.right, if equality || left.type_.kind == .Enum then left.type_ else if arithmetic then wanted else none)
   }
   return operation(body, operator, left, right, binary.span)
 }
@@ -898,6 +905,10 @@ function branchType(body: Body, expected: Type | none, types: Type[], span: Sour
   for type_ of types { result = joined(body, result, type_, span) }
   return result
 }
+
+// Whether every number of one type matches a pattern of another in a SerialValue.
+function holdsNumbers(pattern: Type, arm: Type): bool =>
+  arm.isNumeric() && (pattern.isFloating() || arm.kind == .Byte && pattern.isInteger() || arm.kind == .Int && pattern.kind == .Long)
 
 function checkCaseValue(body: Body, case_: CaseExpression, expected: Type | none): Node {
   subject := caseSubject(body, check(body, case_.subject))
@@ -1027,7 +1038,7 @@ export class Patterns {
     program := body.program
     present := if local.type_.kind == .Optional then local.type_.args[0] else local.type_
     if covered.has("present") { return }
-    for arm of (if present.kind == .Union then present.args else [present]) {
+    for arm of (if present.kind == .Union then present.arms() else [present]) {
       if arm.kind != .Interface || held.some(=> program.sameForm(arm, it)) { continue }
       program.defer((): none => {
         let left: string[] = []
@@ -1054,7 +1065,10 @@ export class Patterns {
       .Bool -> { wanted = ["true", "false"] }
       .Interface -> { return [] }
       .Union -> {
-        for arm of type_.args { if arm.kind != .Interface && !held.some(=> body.program.sameForm(arm, it)) { wanted.push(typeName(arm)) } }
+        for arm of type_.arms() {
+          covers := (pattern: Type): bool => body.program.sameForm(arm, pattern) || isSerialUnion(type_) && holdsNumbers(pattern, arm)
+          if arm.kind != .Interface && !held.some(=> covers(it)) { wanted.push(typeName(arm)) }
+        }
         return wanted
       }
       .Result -> { wanted = ["Success", "Failure"] }

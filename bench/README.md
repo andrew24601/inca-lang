@@ -12,7 +12,8 @@ print the same as a clean build of the same source, and free every object.
 ## Results
 
 22 December 2026, Apple M5 Pro (15 cores), Apple Clang 21, `-O0` C.
-2,000 modules, 115,000 lines. One run; times are end to end.
+2,000 modules, 115,000 lines. One run; times are end to end. The two JSON rows were
+added later, when the other edits took up to 0.02 s longer than shown.
 
 | Edit | Checked | C files compiled | Time |
 |---|---|---|---|
@@ -32,6 +33,8 @@ print the same as a clean build of the same source, and free every object.
 | Use a generic function with a new type | 2 | 2 | 0.28 s |
 | Change a generic function's body, with 2 instances | 3 | 2 | 0.28 s |
 | Add a method to a class behind an interface | 1 | 1 | 0.28 s |
+| Add a field to a class kept as JSON | 3 | 3 | 0.30 s |
+| Add a class to an interface kept as JSON | 5 | 6 | 0.30 s |
 | Add a module and a call to it | 2 | 3 | 0.30 s |
 
 The five files for a new implementor are its own, the interface's dispatch, the

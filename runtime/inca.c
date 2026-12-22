@@ -652,6 +652,165 @@ bool inca_any_equal(inca_any a, inca_any b) { return a.type->id == b.type->id &&
 uint64_t inca_any_hash(inca_any any) { return inca_hash_mix(any.type->id, hash_of(any.type, any_value(&any))); }
 inca_string *inca_any_text(inca_any any) { return any.type->text(any_value(&any)); }
 
+// ---- JSON-shaped values ----------------------------------------------------
+
+static const inca_element serial_array = {sizeof(void *), inca_retain_at, inca_release_at, NULL, inca_array_text_at, NULL, INCA_ID_SERIAL_ARRAY, false};
+static const inca_element serial_object = {sizeof(void *), inca_retain_at, inca_release_at, NULL, inca_map_text_at, NULL, INCA_ID_SERIAL_OBJECT, false};
+
+static void retain_serial(const void *p) { const inca_serial *json = p; if (json->has) inca_any_retain(json->value); }
+static void release_serial(const void *p) { const inca_serial *json = p; if (json->has) inca_any_release(json->value); }
+static bool equal_serial(const void *p, const void *q) {
+  const inca_serial *a = p, *b = q;
+  return a->has == b->has && (!a->has || inca_any_equal(a->value, b->value));
+}
+static inca_string *text_serial(const void *p) { const inca_serial *json = p; return json->has ? inca_any_text(json->value) : inca_text_none(); }
+const inca_element inca_element_serial = {sizeof(inca_serial), retain_serial, release_serial, equal_serial, text_serial, NULL, INCA_ID_SERIAL, false};
+
+inca_serial inca_serial_text(inca_string *text) { return inca_serial_scalar(&inca_element_string, &text); }
+inca_serial inca_serial_array(inca_array *values) { return inca_serial_scalar(&serial_array, &values); }
+inca_serial inca_serial_object(inca_map *values) { return inca_serial_scalar(&serial_object, &values); }
+
+static bool is_whole(uint64_t id) { return id == INCA_ID_BYTE || id == INCA_ID_INT || id == INCA_ID_LONG; }
+static bool is_real(uint64_t id) { return id == INCA_ID_FLOAT || id == INCA_ID_DOUBLE; }
+
+int64_t inca_serial_long(inca_any any) {
+  switch (any.type->id) {
+    case INCA_ID_BYTE: return *(const uint8_t *)&any.payload;
+    case INCA_ID_INT: return *(const int32_t *)&any.payload;
+    case INCA_ID_LONG: return *(const int64_t *)&any.payload;
+    default: return (int64_t)inca_serial_double(any);
+  }
+}
+double inca_serial_double(inca_any any) {
+  switch (any.type->id) {
+    case INCA_ID_FLOAT: return *(const float *)&any.payload;
+    case INCA_ID_DOUBLE: return *(const double *)&any.payload;
+    default: return (double)inca_serial_long(any);
+  }
+}
+bool inca_serial_holds(inca_any any, char type) {
+  uint64_t id = any.type->id;
+  if (!is_whole(id) && !is_real(id)) return false;
+  if (type == 'f' || type == 'd') return true;
+  if (is_real(id)) {
+    double value = inca_serial_double(any);
+    // Every whole double in this range converts exactly.
+    if (!(value >= -9223372036854775808.0 && value < 9223372036854775808.0) || trunc(value) != value) return false;
+  }
+  int64_t value = inca_serial_long(any);
+  return type == 'l' || (type == 'i' ? value >= INT32_MIN && value <= INT32_MAX : value >= 0 && value <= 255);
+}
+
+static int32_t json_kind(inca_serial json) {
+  if (!json.has) return INCA_JSON_NULL;
+  switch (json.value.type->id) {
+    case INCA_ID_BOOL: return INCA_JSON_BOOLEAN;
+    case INCA_ID_BYTE: case INCA_ID_INT: case INCA_ID_LONG: case INCA_ID_FLOAT: case INCA_ID_DOUBLE: return INCA_JSON_NUMBER;
+    case INCA_ID_SERIAL_ARRAY: return INCA_JSON_ARRAY;
+    case INCA_ID_SERIAL_OBJECT: return INCA_JSON_OBJECT;
+    default: return INCA_JSON_STRING;
+  }
+}
+static bool is_text(inca_serial json) { return json.has && json.value.type->id == INCA_ID_STRING; }
+static const inca_string *text_of(inca_serial json) { return json.value.payload.pointer; }
+
+inca_string *inca_json_kind(inca_serial json) {
+  switch (json_kind(json)) {
+    case INCA_JSON_NULL: return inca_text_from("null");
+    case INCA_JSON_BOOLEAN: return inca_text_from("boolean");
+    case INCA_JSON_NUMBER: return inca_text_from("number");
+    case INCA_JSON_ARRAY: return inca_text_from("array");
+    case INCA_JSON_OBJECT: return inca_text_from("object");
+    default: return inca_text_from("string");
+  }
+}
+
+static bool is_word(const inca_string *text, const char *word) {
+  size_t length = strlen(word);
+  if ((size_t)text->length != length) return false;
+  for (size_t i = 0; i < length; i++) {
+    char c = text->bytes[i];
+    if ((c >= 'A' && c <= 'Z' ? c + 32 : c) != word[i]) return false;
+  }
+  return true;
+}
+// The only character of a string, or -1.
+static int64_t only_char(const inca_string *text) {
+  const unsigned char *at = (const unsigned char *)text->bytes;
+  int64_t length = text->length;
+  if (length < 1 || length > 4) return -1;
+  int count = at[0] < 0x80 ? 1 : at[0] >= 0xc2 && at[0] < 0xe0 ? 2 : at[0] >= 0xe0 && at[0] < 0xf0 ? 3 : at[0] >= 0xf0 && at[0] < 0xf5 ? 4 : 0;
+  if (count != length) return -1;
+  int64_t value = count == 1 ? at[0] : at[0] & (0xff >> (count + 1));
+  for (int i = 1; i < count; i++) {
+    if ((at[i] & 0xc0) != 0x80) return -1;
+    value = value << 6 | (at[i] & 0x3f);
+  }
+  bool overlong = (count == 3 && value < 0x800) || (count == 4 && value < 0x10000);
+  return overlong || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff) ? -1 : value;
+}
+
+static bool scalar_fits(inca_serial json, int32_t kind, int32_t as, bool lenient) {
+  switch (as) {
+    case INCA_JSON_WHOLE: return kind == INCA_JSON_NUMBER && inca_serial_holds(json.value, 'i');
+    case INCA_JSON_AS_BOOL:
+      if (kind == INCA_JSON_BOOLEAN) return true;
+      if (!lenient) return false;
+      return kind == INCA_JSON_NUMBER || (is_text(json) && (is_word(text_of(json), "true") || is_word(text_of(json), "false") ||
+        is_word(text_of(json), "1") || is_word(text_of(json), "0")));
+    case INCA_JSON_AS_BYTE: case INCA_JSON_AS_INT: case INCA_JSON_AS_LONG: case INCA_JSON_AS_REAL:
+      if (kind == INCA_JSON_BOOLEAN) return lenient;
+      return kind == INCA_JSON_NUMBER && inca_serial_holds(json.value, as == INCA_JSON_AS_BYTE ? 'b' : as == INCA_JSON_AS_INT ? 'i' : as == INCA_JSON_AS_LONG ? 'l' : 'd');
+    case INCA_JSON_AS_STRING: return is_text(json) || (lenient && (kind & (INCA_JSON_NULL | INCA_JSON_BOOLEAN | INCA_JSON_NUMBER)));
+    default: {
+      if (!scalar_fits(json, kind, INCA_JSON_AS_STRING, lenient)) return false;
+      inca_string *text = inca_json_string(json);
+      bool fits = only_char(text) >= 0;
+      INCA_RELEASE(text);
+      return fits;
+    }
+  }
+}
+bool inca_json_fits(inca_serial json, int32_t kinds, bool lenient) {
+  int32_t kind = json_kind(json);
+  if (kinds & kind) return kind != INCA_JSON_STRING || is_text(json);
+  for (int32_t as = INCA_JSON_WHOLE; as <= INCA_JSON_AS_STRING; as *= 2) if ((kinds & as) && scalar_fits(json, kind, as, lenient)) return true;
+  return false;
+}
+
+bool inca_json_bool(inca_serial json) {
+  switch (json_kind(json)) {
+    case INCA_JSON_BOOLEAN: return *(const bool *)&json.value.payload;
+    case INCA_JSON_NUMBER: return inca_serial_double(json.value) != 0;
+    default: return is_word(text_of(json), "true") || is_word(text_of(json), "1");
+  }
+}
+int64_t inca_json_long(inca_serial json) { return json_kind(json) == INCA_JSON_BOOLEAN ? inca_json_bool(json) : inca_serial_long(json.value); }
+double inca_json_real(inca_serial json) { return json_kind(json) == INCA_JSON_BOOLEAN ? inca_json_bool(json) : inca_serial_double(json.value); }
+inca_string *inca_json_string(inca_serial json) {
+  switch (json_kind(json)) {
+    case INCA_JSON_NULL: return inca_text_from("");
+    case INCA_JSON_BOOLEAN: return inca_text_bool(inca_json_bool(json));
+    case INCA_JSON_NUMBER: {
+      if (is_whole(json.value.type->id)) return inca_text_long(inca_serial_long(json.value));
+      char text[32];
+      snprintf(text, sizeof text, "%g", inca_serial_double(json.value));
+      return inca_text_from(text);
+    }
+    default: {
+      inca_string *text = json.value.payload.pointer;
+      INCA_RETAIN(text);
+      return text;
+    }
+  }
+}
+uint32_t inca_json_char(inca_serial json) {
+  inca_string *text = inca_json_string(json);
+  uint32_t value = (uint32_t)only_char(text);
+  INCA_RELEASE(text);
+  return value;
+}
+
 // ---- Maps and sets ---------------------------------------------------------
 
 static size_t padded(size_t size) { return (size + 7) & ~(size_t)7; }

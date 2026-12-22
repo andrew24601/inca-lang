@@ -7,14 +7,14 @@ import { Body } from "./scope"
 import {
   CaseValue, CaseValueArm, Choice, Clause, Convert, Local, LocalValue, MakeResult, Node, NumberFits, PatternTest, TextLiteral,
 } from "./tree"
-import { Type, resultOf, simple, typeName, unionOf } from "./types"
+import { Type, isSerial, isSerialUnion, resultOf, simple, typeName, unionOf } from "./types"
 
 // Whether a value of type `from` might be a `target`, so testing makes sense.
 export function mayHold(program: Program, from: Type, target: Type): bool {
   if from.is_(target) { return true }
   if from.kind == .Optional { return target.kind == .None || mayHold(program, from.args[0], if target.kind == .Optional then target.args[0] else target) }
-  if target.kind == .Union { return target.args.every(=> mayHold(program, from, it)) }
-  if from.kind == .Union { return from.args.some(=> mayHold(program, it, target)) }
+  if target.kind == .Union { return target.arms().every(=> mayHold(program, from, it)) }
+  if from.kind == .Union { return from.arms().some(=> mayHold(program, it, target)) }
   if target.kind == .Interface { return from.kind == .Interface || from.kind == .Class && program.conforms(from, target) }
   return from.kind == .Interface && target.kind == .Class && program.conforms(target, from)
 }
@@ -48,7 +48,7 @@ export function checkCast(body: Body, as_: AsExpression, value: Node): Node {
   return cast(body, value, target, as_.span)
 }
 
-function cast(body: Body, value: Node, target: Type, span: SourceSpan): Node {
+export function cast(body: Body, value: Node, target: Type, span: SourceSpan): Node {
   from := value.type_
   type_ := resultOf(target, simple(.String))
   success := (node: Node): Node => MakeResult { type_, ok: true, value: node }
@@ -67,7 +67,7 @@ function cast(body: Body, value: Node, target: Type, span: SourceSpan): Node {
   }
   if from.kind == .Optional {
     present := body.hidden(from.args[0])
-    arms.push(CaseValueArm { tests: [PatternTest { kind: .Absent }], binding: none, value: failure("Nullable narrowing failed") })
+    arms.push(CaseValueArm { tests: [PatternTest { kind: .Absent }], binding: none, value: failure(if isSerial(from) then "SerialValue narrowing failed" else "Nullable narrowing failed") })
     arms.push(CaseValueArm { tests: [PatternTest { kind: .Present }], binding: present, value: cast(body, LocalValue { type_: present.type_, local: present }, target, span) })
     return CaseValue { type_, subject: value, local, arms }
   }
@@ -76,7 +76,8 @@ function cast(body: Body, value: Node, target: Type, span: SourceSpan): Node {
       binding := body.hidden(target)
       arms.push(CaseValueArm { tests: [PatternTest { kind: .Is, type_: target }], binding, value: success(LocalValue { type_: target, local: binding }) })
     }
-    if target.isNumeric() && from.kind == .Union {
+    // The numbers in a SerialValue match by value already.
+    if target.isNumeric() && from.kind == .Union && !isSerialUnion(from) {
       for arm of from.args {
         if !arm.isNumeric() || arm.is_(target) { continue }
         binding := body.hidden(arm)
@@ -84,7 +85,7 @@ function cast(body: Body, value: Node, target: Type, span: SourceSpan): Node {
       }
     }
     if arms.length > 0 {
-      arms.push(CaseValueArm { tests: [PatternTest { kind: .Any }], binding: none, value: failure(if target.isNumeric() && from.args.some(=> it.isNumeric()) then "Numeric narrowing failed" else if from.kind == .Interface then "Interface narrowing failed" else "Union narrowing failed") })
+      arms.push(CaseValueArm { tests: [PatternTest { kind: .Any }], binding: none, value: failure(if isSerialUnion(from) then "SerialValue narrowing failed" else if target.isNumeric() && from.arms().some(=> it.isNumeric()) then "Numeric narrowing failed" else if from.kind == .Interface then "Interface narrowing failed" else "Union narrowing failed") })
       return CaseValue { type_, subject: value, local, arms }
     }
   }

@@ -21,6 +21,9 @@ export enum Kind {
   Success, Failure,
 }
 
+// `SerialValue` is a union with this key, or none.
+readonly SERIAL = "SerialValue"
+
 export class Type {
   kind: Kind
   // For classes, structs, enums and interfaces, the declaration key.
@@ -39,10 +42,15 @@ export class Type {
   isNumeric(): bool => isInteger() || isFloating()
   // Whether `?`, `!`, `??` and binding conditions apply.
   canBeAbsent(): bool => kind == .Optional || kind == .Result
+  // Whether taking the value out can fail for more than one reason.
+  absentTwice(): bool => canBeAbsent() && args[0].canBeAbsent() && !isSerial(args[0])
   isCollection(): bool => kind == .Array || kind == .Map || kind == .Set
   // Class instances behind one plain pointer, told apart by their descriptor.
-  isObject(): bool => kind == .Class || kind == .Interface || (kind == .Union && args.every(=> it.isObject()))
+  isObject(): bool => kind == .Class || kind == .Interface || (kind == .Union && key != SERIAL && args.every(=> it.isObject()))
   result(): Type => args[args.length - 1]
+  // The alternatives of a union. Those of SerialValue are not in `args`,
+  // because they mention SerialValue itself.
+  arms(): Type[] => if key == SERIAL then serialArms() else args
 }
 
 export function simple(kind: Kind): Type => Type { kind, key: kind.name }
@@ -60,8 +68,24 @@ export function primitive(name: string): Type | none => case name {
   "none" | "void" -> simple(.None)
   "never" -> simple(.Never)
   "Range" -> simple(.Range)
+  "SerialValue" -> serialValue()
+  "SerialObject" -> serialObject()
   _ -> none
 }
+
+// ---- JSON-shaped values ----
+
+export function serialValue(): Type => optional(Type { kind: .Union, key: SERIAL })
+export function serialObject(): Type => mapOf(simple(.String), serialValue(), true)
+export function serialArray(): Type => arrayOf(serialValue(), true)
+function serialArms(): Type[] => [
+  simple(.Bool), simple(.Byte), simple(.Int), simple(.Long), simple(.Float), simple(.Double), simple(.String),
+  serialArray(), arrayOf(simple(.Byte), true), serialObject(),
+]
+
+// A SerialValue known not to be none. Its numbers are told apart by value.
+export function isSerialUnion(type_: Type): bool => type_.kind == .Union && type_.key == SERIAL
+export function isSerial(type_: Type): bool => type_.kind == .Optional && isSerialUnion(type_.args[0])
 
 export function nominal(kind: Kind, key: string): Type => Type { kind, key }
 
@@ -98,7 +122,7 @@ export function frozen(type_: Type): Type => case type_.kind {
   .Map -> mapOf(type_.args[0], frozen(type_.args[1]), true)
   .Set -> setOf(type_.args[0], true)
   .Optional -> optional(frozen(type_.args[0]))
-  .Union -> unionOf(type_.args.map((arm): Type => frozen(arm)))
+  .Union -> if isSerialUnion(type_) then type_ else unionOf(type_.args.map((arm): Type => frozen(arm)))
   .Result -> resultOf(frozen(type_.args[0]), frozen(type_.args[1]))
   _ -> type_
 }
@@ -161,7 +185,7 @@ export function unionOf(types: Type[]): Type {
     if type_.isUnknown() { return type_ }
     if type_.kind == .None { absent = true }
     else if type_.kind == .Optional { absent = true; pending = concat(type_.args, pending) }
-    else if type_.kind == .Union { pending = concat(type_.args, pending) }
+    else if type_.kind == .Union { pending = concat(type_.arms(), pending) }
     else if type_.kind != .Never && !arms.some(=> it.is_(type_)) { arms.push(type_) }
   }
   if arms.length == 0 { return simple(if absent then .None else .Never) }
@@ -170,7 +194,10 @@ export function unionOf(types: Type[]): Type {
   keys.sort((a, b) => if a < b then -1 else if a > b then 1 else 0)
   let key = ""
   for item of keys { key += (if key == "" then "" else "|") + item }
-  result := if arms.length == 1 then arms[0] else Type { kind: .Union, key: "(${key})", args: arms }
+  // Only a SerialValue gives as many arms as this, unless they are other types.
+  serial: Type[] := if arms.length == 10 then serialArms() else []
+  isWhole := serial.length > 0 && arms.every((arm): bool => serial.some(=> it.is_(arm)))
+  result := if arms.length == 1 then arms[0] else if isWhole then Type { kind: .Union, key: SERIAL } else Type { kind: .Union, key: "(${key})", args: arms }
   return if absent then optional(result) else result
 }
 
@@ -190,24 +217,28 @@ export function optional(value: Type): Type {
 export function resultOf(value: Type, error: Type): Type => Type { kind: .Result, key: "Result<${value.key},${error.key}>", args: [value, error] }
 export function armOf(kind: Kind, payload: Type): Type => Type { kind, key: "${kind.name}<${payload.key}>", args: [payload] }
 
-// The value left once every absent layer is removed.
+// The value left once every absent layer is removed. Inside another, the none
+// of a SerialValue is a value like its others: JSON's null.
 export function presentType(type_: Type): Type {
   let current = type_
-  while current.canBeAbsent() { current = current.args[0] }
+  while current.canBeAbsent() {
+    current = current.args[0]
+    if isSerial(current) { return current }
+  }
   return current
 }
 
 export function typeName(type_: Type): string => case type_.kind {
   .Unknown -> "unknown"
   .Class | .Struct | .Enum | .Interface -> withoutPaths(type_.key)
-  .Union -> joinNames(type_.args, " | ")
+  .Union -> if isSerialUnion(type_) then SERIAL else joinNames(type_.args, " | ")
   .Function -> "(${joinNames(type_.args.slice(0, type_.args.length - 1), ", ")}): ${typeName(type_.result())}"
   .Map -> "${if type_.readonly_ then "ReadonlyMap" else "Map"}<${joinNames(type_.args, ", ")}>"
   .Set -> "${if type_.readonly_ then "ReadonlySet" else "Set"}<${typeName(type_.args[0])}>"
   .Weak -> "weak ${typeName(type_.args[0])}"
-  .Array -> (if type_.readonly_ then "readonly " else "") + (if type_.args[0].kind == .Optional || type_.args[0].kind == .Union || type_.args[0].kind == .Function then "(${typeName(type_.args[0])})[]" else "${typeName(type_.args[0])}[]")
+  .Array -> (if type_.readonly_ then "readonly " else "") + (if type_.args[0].kind == .Optional && !isSerial(type_.args[0]) || type_.args[0].kind == .Union || type_.args[0].kind == .Function then "(${typeName(type_.args[0])})[]" else "${typeName(type_.args[0])}[]")
   .Range -> "Range"
-  .Optional -> "${typeName(type_.args[0])} | none"
+  .Optional -> if isSerial(type_) then SERIAL else "${typeName(type_.args[0])} | none"
   .Result -> "Result<${typeName(type_.args[0])}, ${typeName(type_.args[1])}>"
   .Success | .Failure -> "${type_.kind.name}<${typeName(type_.args[0])}>"
   _ -> type_.kind.name.toLowerCase()

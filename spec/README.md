@@ -21,7 +21,8 @@ and generated headers.
 
 The subset is the language itself: functions and lambdas, primitives, strings,
 classes, structs, enums, interfaces, unions, tuples, generics, arrays, maps,
-sets, `T | none`, `Result`, `weak`, destructors, `case`, modules and C imports.
+sets, `T | none`, `Result`, `weak`, destructors, `case`, generated JSON, modules
+and C imports.
 [differences.md](differences.md) lists what is missing, and
 [standard-library.md](standard-library.md) the `std/` packages.
 
@@ -49,6 +50,26 @@ single runs on one machine):
 The self-built compiler is about as fast as the doof-built one, and uses about
 half the memory. It never frees its declarations, which refer to each other in
 cycles, so it is not itself checked for leaks.
+
+## A real program
+
+The rules layers of a large game written for doof and the code they use compile as
+they are, and all 2,736 of their tests pass, also under the address and
+undefined-behaviour sanitizers. The 72 board tiles and a party's inventory, read
+and written as JSON, give the same bytes as with doof. The viewer needs `std/game`,
+which does not exist for Inca yet.
+
+That program is 1,877 C files. With the optimized compiler, single runs. The
+rows marked * are from before generated JSON, when it was 1,779 files:
+
+| Build | Compiled | Time |
+|---|---|---|
+| From nothing | 1,877 | 5.6 s |
+| No change | 0 | 0.20 s |
+| Add a field to a struct in the saved game | 3 | 0.34 s |
+| Change a function body * | 1 | 0.35 s |
+| Add a field to a class that 29 files name * | 1 | 0.35 s |
+| Add a variant to the terrain enum * | 1 | 0.34 s |
 
 ## Use
 

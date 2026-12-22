@@ -26,7 +26,7 @@ export function generate(modules: int): Generated {
   reports := 3
   groupSize := 40
   // Whatever the shared modules leave over becomes features and their groups.
-  others := stateCount * (2 + reports) + 3 + EFFECTS + 3
+  others := stateCount * (2 + reports) + 3 + EFFECTS + 3 + 2
   features := (modules - others) * groupSize \ (groupSize + 1)
   result := Generated { features }
   files := result.files
@@ -53,6 +53,7 @@ export function generate(modules: int): Generated {
     groups += 1
   }
   effects(files)
+  saves(files)
   files.set("world.do", world(stateCount))
   files.set("main.do", main_(groups, stateCount, reports))
   return result
@@ -211,6 +212,32 @@ export function pick<T>(items: T[], index: int): T => items[index % items.length
   files.set("effects/report.do", imports + "\nexport function reportEffect(effect: Effect): string => case effect {\n" + arms + "}\n")
 }
 
+// Classes that are written as JSON and read back.
+function saves(files: Map<string, string>): none {
+  files.set("saves/save.do", `export interface Card { cost(): int }
+export class Potion implements Card { kind: "potion"; price: int = 3; cost(): int => price }
+export class Sword implements Card { kind: "sword"; price: int = 9; sharp: bool = true; cost(): int => price * 2 }
+export struct Slot { item: int; count: int = 1 }
+export class Save { readonly version = 1; name: string; slots: Slot[]; cards: Map<string, Card> = {} }
+`)
+  files.set("saves/store.do", `import { formatJsonValue, parseJsonValue } from "std/json"
+import { Potion, Save, Slot, Sword } from "./save"
+
+export function store(): string {
+  save := Save { name: "first", slots: [Slot { item: 4 }], cards: { a: Potion {}, b: Sword { price: 2 } } }
+  return formatJsonValue(save.toSerialObject())
+}
+
+export function load(text: string): Result<string, string> {
+  try json := parseJsonValue(text)
+  try save := Save.fromSerialValue(json)
+  let total = 0
+  for _, card of save.cards { total += card.cost() }
+  return Success("\${save.name} \${save.slots.length} \${total}")
+}
+`)
+}
+
 function world(stateCount: int): string {
   let imports = ""
   let fields = ""
@@ -222,8 +249,8 @@ function world(stateCount: int): string {
 }
 
 function main_(groups: int, stateCount: int, reports: int): string {
-  let imports = "import { World } from \"./world\"\nimport { run } from \"./effects/effect\"\nimport { allEffects } from \"./effects/list\"\nimport { reportEffect } from \"./effects/report\"\n"
-  let calls = "  effects := allEffects()\n  println(run(effects, 3))\n"
+  let imports = "import { World } from \"./world\"\nimport { run } from \"./effects/effect\"\nimport { allEffects } from \"./effects/list\"\nimport { reportEffect } from \"./effects/report\"\nimport { load, store } from \"./saves/store\"\n"
+  let calls = "  effects := allEffects()\n  println(run(effects, 3))\n  println(store())\n  println(load(store())!)\n"
   for i of [5, 25, 45] {
     imports += "import { weigh${i} } from \"./features/f${i}\"\n"
     calls += "  println(effects.reduce(0, => acc + weigh${i}(it, ${i})))\n"

@@ -28,4 +28,9 @@ import { placed } from "./placed"
 import { noted } from "./noted"
 import { library } from "./library"
 import { unread } from "./unread"
-export function all(): string => [alias_(), calls_(), cases_(), chain_(), colors_(), conforms_(), enum_(), fields_(), hash_(), inferred_(), layout_(), member_(), method_(), names_(), required_(), shape_(), size_(), static_(), scaled_(), template_(), texts_(), tuple_(), value_(), "${constructed()}", checked(), "${streamed()}", placed(), "${noted()}", library(), unread()].reduce("", => acc + "|" + it)
+import { copied } from "./copied"
+import { held } from "./held"
+import { written } from "./written"
+import { loaded } from "./loaded"
+import { ranked } from "./ranked"
+export function all(): string => [alias_(), calls_(), cases_(), chain_(), colors_(), conforms_(), enum_(), fields_(), hash_(), inferred_(), layout_(), member_(), method_(), names_(), required_(), shape_(), size_(), static_(), scaled_(), template_(), texts_(), tuple_(), value_(), "${constructed()}", checked(), "${streamed()}", placed(), "${noted()}", library(), unread(), copied(), held(), written(), loaded(written()), ranked({ kind: "horse" })].reduce("", => acc + "|" + it)

@@ -17,7 +17,7 @@ import {
   ForMap, LambdaNode, MakeWeak, MapCall, MapValue, NumberFits, ReadWeak, Recast, ValueCall, Widen,
 } from "../check/tree"
 import { isCompileTime } from "../check/initializers"
-import { Type, isTuple } from "../check/types"
+import { Type, isSerial, isTuple } from "../check/types"
 import { ValueType, runtimePointer } from "../facts/declarations"
 import { declarator, prototype, valueSpelling } from "./header"
 import { fieldName, globalName, helperName } from "./names"
@@ -244,6 +244,7 @@ export class BodyEmitter {
       }
       test += if test == "" then check else " && " + check
       current = current.args[0]
+      if isSerial(current) { break }
     }
     return Present { test: if test == "" then "true" else test, place: if current.kind == .None then "" else at }
   }
@@ -499,7 +500,7 @@ export class BodyEmitter {
 
   private unwrapPanic(node: Unwrap, place: string): string {
     type_ := node.value.type_
-    if type_.kind == .Result && type_.args[1].kind == .String && !type_.args[0].canBeAbsent() {
+    if type_.kind == .Result && type_.args[1].kind == .String && !type_.absentTwice() {
       return "inca_panic_text(INCA_FILE, ${node.line}, \"Unwrapped a Failure: \", ${place}.error);"
     }
     return "inca_panic(INCA_FILE, ${node.line}, \"${if type_.kind == .Result then "Unwrapped a Failure" else "Unwrapped none"}\");"
@@ -863,14 +864,23 @@ export class BodyEmitter {
     values := operands(items)
     if dead { return nothing(node.type_) }
     let taken: string[] = []
-    for value of values { taken.push(take(value)) }
+    for index of 0..<values.length { taken.push(if node.fields[index].whenHeld then values[index].code else take(values[index])) }
     key := node.type_.key
     pointer := node.type_.kind == .Class
     name := fresh("t")
     write("${declare(node.type_, name)}${if pointer then " = ${support.structHelper(key, "new")}()" else ""};")
     let words: long[] = []
+    // Fields that may not have been given, and what to do when they were.
+    let later: string[] = []
     for index of 0..<node.fields.length {
       fact := support.facts.field(key, node.fields[index].name)!
+      if node.fields[index].whenHeld {
+        place := "${name}${if pointer then "->" else "."}${fieldName(fact.name)}"
+        field := node.fields[index].value.type_.args[0]
+        later.push("if (${taken[index]}.ok) { ${place} = ${taken[index]}.value; ${support.retain(stored(field), place)}${if isTuple(node.type_) then "" else " given_[${fact.slot.id \ 64}] |= UINT64_C(${unsigned(1L << (fact.slot.id % 64))});"} }")
+        while words.length <= fact.slot.id \ 64 { words.push(0L) }
+        continue
+      }
       write("${name}${if pointer then "->" else "."}${fieldName(fact.name)} = ${taken[index]};")
       word := fact.slot.id \ 64
       while words.length <= word { words.push(0L) }
@@ -878,7 +888,13 @@ export class BodyEmitter {
     }
     let mask = ""
     for word of words { mask += (if mask == "" then "" else ", ") + "UINT64_C(${unsigned(word)})" }
-    given := if mask == "" then "NULL, 0" else "(const uint64_t[]){${mask}}, ${words.length}"
+    let given = if mask == "" then "NULL, 0" else "(const uint64_t[]){${mask}}, ${words.length}"
+    if later.length > 0 {
+      set := fresh("given")
+      if !isTuple(node.type_) { write("uint64_t ${set}[] = {${mask}};") }
+      for line of later { write(line.replace("given_[", "${set}[")) }
+      given = "${set}, ${words.length}"
+    }
     // A tuple has no defaults, and its parts never change.
     if !isTuple(node.type_) { write("${support.structHelper(key, "defaults")}(${if pointer then name else "&" + name}, ${given});") }
     own(node.type_, name)

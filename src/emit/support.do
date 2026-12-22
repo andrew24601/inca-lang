@@ -3,7 +3,7 @@
 
 import { Program } from "../check/program"
 import { LambdaNode } from "../check/tree"
-import { Type, hasText, isMixed, withoutPaths } from "../check/types"
+import { Type, arrayOf, hasText, isMixed, isSerial, isSerialUnion, serialArray, serialObject, simple, withoutPaths } from "../check/types"
 import { ValueType } from "../facts/declarations"
 import { Facts } from "../facts/facts"
 import { declarator, declarator_, valueSpelling } from "./header"
@@ -105,6 +105,7 @@ export class Support {
       return "(${tests})"
     }
     if !isMixed(from) { return isObjectType(target, place) }
+    if isSerialUnion(from) && target.isNumeric() { return "inca_serial_holds(${place}, '${numberCode(target)}')" }
     if target.isObject() { return "(${place}.type->id == INCA_ID_OBJECT && ${isObjectType(target, "((inca_object *)${place}.payload.pointer)")})" }
     return "(${place}.type->id == ${armId(target)})"
   }
@@ -121,6 +122,7 @@ export class Support {
     if from.kind == .Optional && target.kind != .Optional { return narrow(from.args[0], target, if isNullable(from) then place else place + ".value") }
     if !isMixed(from) { return "((${spell(target)})${place})" }
     if isMixed(target) { return place }
+    if isSerialUnion(from) && target.isNumeric() { return "((${spell(target)})inca_serial_${if target.isFloating() then "double" else "long"}(${place}))" }
     if target.isObject() { return "((${spell(target)})${place}.payload.pointer)" }
     pointer := pointerTo(target)
     return if isBoxed(target) then "(*(${pointer})INCA_UNBOX(${place}))" else "(*(${pointer})&${place}.payload)"
@@ -131,6 +133,8 @@ export class Support {
     return if spelling.endsWith("*") then spelling + "*" else spelling + " *"
   }
 
+  private numberCode(type_: Type): string => type_.kind.name.toLowerCase().substring(0, 1)
+
   private isBoxed(type_: Type): bool {
     stored := storage(type_)!
     return stored.kind == .Struct || stored.kind == .Carrier
@@ -138,6 +142,8 @@ export class Support {
 
   private armId(type_: Type): string => case type_.kind {
     .Bool | .Byte | .Int | .Long | .Float | .Double | .Char | .String -> "INCA_ID_${type_.kind.name.toUpperCase()}"
+    .Array | .Map -> if type_.is_(serialArray()) then "INCA_ID_SERIAL_ARRAY" else if type_.is_(serialObject()) then "INCA_ID_SERIAL_OBJECT"
+      else if type_.is_(arrayOf(simple(.Byte), true)) then "INCA_ID_SERIAL_BYTES" else "UINT64_C(${program.tag(type_)})"
     _ -> "UINT64_C(${program.tag(type_)})"
   }
 
@@ -268,6 +274,7 @@ export class Support {
       .Union -> { return if isMixed(type_) then "&inca_element_any" else "&inca_element_object" }
       _ -> { }
     }
+    if isSerial(type_) { return "&inca_element_serial" }
     if name := elements.get(type_.key) { return "&${name}" }
     name := "element${elements.size}"
     elements.set(type_.key, name)

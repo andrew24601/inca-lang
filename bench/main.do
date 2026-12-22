@@ -90,6 +90,9 @@ function join(parts: string[][]): string[] {
   return all
 }
 
+// The C file of the function that writes or reads one of the saved classes.
+function json(what: string, class_: string): string => "_x64_std_0prelude_1${what}_x60_saves_0save_1${class_}_x62_"
+
 function edits(g: Generated): Edit[] {
   return [
     Edit { name: "no change", apply: (b) => { }, expected: [] },
@@ -115,6 +118,11 @@ function edits(g: Generated): Edit[] {
     Edit { name: "use a generic with a new type", apply: (b) => { b.replace("features/f5.do", "+ effect.apply(5)", "+ effect.apply(5) + pick([\"a\", \"bc\"], 1).length") }, expected: ["features_0f5", "effects_0effect_1pick_x60_String_x62_"] },
     Edit { name: "change a generic function's body", apply: (b) => { b.replace("effects/effect.do", "items[index % items.length]", "items[(index + 1) % items.length]") }, expected: ["effects_0effect_1pick_x60_Int_x62_", "effects_0effect_1pick_x60_String_x62_"], checked: ["effects_0effect", "effects_0effect_1pick_x60_Int_x62_", "effects_0effect_1pick_x60_String_x62_"] },
     Edit { name: "add a method to an interface's class", apply: (b) => { b.replace("effects/e3.do", "  apply(", "  extra(): int => 1\n  apply(") }, expected: ["effects_0e3"] },
+    Edit { name: "add a field to a class kept as JSON", apply: (b) => { b.replace("saves/save.do", "name: string;", "name: string; level: int = 1;") }, expected: ["saves_0save", json("encodeObject", "Save"), json("decodeObject", "Save")] },
+    Edit { name: "change a default of one", apply: (b) => { b.replace("saves/save.do", "level: int = 1", "level: int = 2") }, expected: ["saves_0save"] },
+    Edit { name: "add a class to its interface", apply: (b) => {
+      b.replace("saves/save.do", "export struct Slot", "export class Shield implements Card { kind: \"shield\"; cost(): int => 4 }\nexport struct Slot")
+    }, expected: ["saves_0save", "saves_0save_1Card", json("encodeObject", "Card"), json("decodeVariant", "Card"), json("encodeObject", "Shield"), json("decodeObject", "Shield")], checked: ["saves_0save", json("encodeObject", "Card"), json("decodeVariant", "Card"), json("encodeObject", "Shield"), json("decodeObject", "Shield")] },
     Edit { name: "add a module and a call to it", apply: (b) => {
       b.write("features/extra.do", "export function extra(n: int): int => n * 2\n")
       b.write("features/f9.do", "import { extra } from \"./extra\"\n" + b.generated.files.get("features/f9.do")!)

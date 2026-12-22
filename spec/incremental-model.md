@@ -70,8 +70,10 @@ emitted, every question it asks about other declarations is recorded
 | `member` | naming a field, method or static |
 | `shape`, `required` | destructuring; constructing |
 | `variant`, `variants`, `texts` | naming a variant; an exhaustive `case`; `.value` |
+| `backings` | reading an enum from JSON |
 | `hashable`, `conforms` | map keys; use as an interface |
 | `implementors` | an exhaustive `case` over an interface |
+| `classes` | reading or writing an interface as JSON |
 | `fact` | emitting C; one for each recorded fact |
 
 Rules:
@@ -85,6 +87,9 @@ Rules:
   function bodies, which are read again only if it needs checking.
 - `implementors` and `fact` can only be answered once all types and layouts are
   known. Units for which one changed are then checked in a second pass.
+- Reading and writing JSON are generic functions, so each type has one unit for
+  each direction. Adding a field to a class checks its module and those two.
+  Defaults stay with the owner, so changing one checks only its module.
 - A reused unit also lists the generic instances it needs, since nothing else
   would ask for them.
 - If the program has an error, or something relied on turns out differently, no

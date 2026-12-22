@@ -13,13 +13,14 @@ import { caseSubject, check, checkAs, checkCondition, convert, globalType, opera
 import { Bindings, ClassInfo, EnumInfo, FunctionInfo, GlobalInfo, Module, Program, checkStructContainment, isCaller } from "./program"
 import { checkInitializers } from "./initializers"
 import { Body, LoopScope } from "./scope"
+import { builtInBody, classesOf, dependsOnClasses } from "./serial"
 import { Unit } from "./units"
 import {
   Assign, BlockValue, ForMap, MapCall, ProgramCall, Recast, ThisValue, CaseArmStep, CaseStep, CheckedDefault, CheckedFunction, CheckedGlobal, CheckedModule, Clause,
   Declare, Evaluate, FieldValue, ForArray, ForRange, GlobalValue, Group, Guard, If, IndexValue, Leave, Local, LocalValue,
   MakeResult, Node, NoneValue, Return, Step, Update, While,
 } from "./tree"
-import { Type, arrayOf, frozen, hasUnknown, mapOf, optional, presentType, setOf, simple, typeName } from "./types"
+import { Type, arrayOf, frozen, hasUnknown, isMixed, mapOf, optional, presentType, setOf, simple, typeName } from "./types"
 
 export function checkProgram(program: Program): CheckedModule[] {
   session := Session { program, isCurrent: (unit) => false }
@@ -55,6 +56,31 @@ export class Session {
 
   // Checking one instance can bring about others.
   private checkInstances(): none {
+    while true {
+      checkNewInstances()
+      // What was generated for an interface must know all of its classes.
+      let again_ = false
+      for function_ of closed {
+        now := classList(function_)
+        if known.get(function_.key)! == now { continue }
+        known.set(function_.key, now)
+        modules[at.get(function_.key)!] = again.get(function_.key)!(false)
+        again_ = true
+      }
+      if !again_ { return }
+    }
+  }
+
+  private closed: FunctionInfo[] = []
+  private known: Map<string, string> = {}
+
+  private classList(function_: FunctionInfo): string {
+    let text = ""
+    for class_ of classesOf(program, function_.bindings.get("T")!) { text += class_.key + " " }
+    return text
+  }
+
+  private checkNewInstances(): none {
     while classes < program.classInstances.length || functions < program.functionInstances.length {
       if classes < program.classInstances.length {
         class_ := program.classInstances[classes]
@@ -71,6 +97,7 @@ export class Session {
         function_ := program.functionInstances[functions]
         functions += 1
         file := function_.module.file
+        if dependsOnClasses(program, function_) { closed.push(function_); known.set(function_.key, classList(function_)) }
         add(Unit { key: function_.key, file }, (reused) => {
           checked := CheckedModule { path: function_.key, file, instance: true, native_: function_.declaration.native_, reused, unit: Unit { key: function_.key, file } }
           within(program, checked, (): none => { if !reused { checkFunction(program, function_, checked) } })
@@ -202,6 +229,10 @@ function checkFunction(program: Program, function_: FunctionInfo, checked: Check
   }
   checked.paramDefaults.set(function_.key, defaults)
   let steps: Step[] = []
+  if generated := builtInBody(body, function_, params) {
+    checked.functions.push(CheckedFunction { key: function_.key, self: none, params, result: function_.result, body: generated })
+    return
+  }
   case program.body(function_) {
     block: Block -> {
       completes := checkBlock(body, block, steps)
@@ -322,16 +353,20 @@ function declareLocal(
   // Checked before the name exists, so `x := x` means an outer x.
   let given: Type | none = if type_ := annotation then body.resolve(type_) else none
   if readonly_ {
-    // A literal without a type becomes a read-only collection.
+    // A literal is made read-only. Anything else is seen through a read-only
+    // view, which others may still change.
+    literal := case syntax { _: ArrayLiteral | ObjectLiteral -> true, _ -> false }
     unknown := simple(.Unknown)
-    if written := given { given = frozen(written) }
+    if written := given && literal { given = frozen(written) }
     else if _ := syntax as ArrayLiteral { given = arrayOf(unknown, true) }
     else if _ := syntax as ObjectLiteral { given = mapOf(unknown, unknown, true) }
   }
-  value := if type_ := given then (if hasUnknown(type_) then check(body, syntax, type_) else checkAs(body, syntax, type_)) else check(body, syntax)
+  checked := if type_ := given then (if hasUnknown(type_) then check(body, syntax, type_) else checkAs(body, syntax, type_)) else check(body, syntax)
+  viewed := if readonly_ then frozen(checked.type_) else checked.type_
+  value: Node := if viewed.is_(checked.type_) || isMixed(presentType(viewed)) then checked else Recast { type_: viewed, value: checked }
+  if readonly_ { if known := given && !hasUnknown(known) { given = value.type_ } }
   if name == "_" { steps.push(Evaluate { value }); return value.type_.kind != .Never }
   type_ := if known := given && !hasUnknown(known) then known else value.type_
-  if readonly_ && !type_.isUnknown() && !frozen(type_).is_(type_) { _ := body.mismatch(span, type_, frozen(type_)) }
   local := body.define(name, type_, mutable, span)
   steps.push(Declare { local, value })
   return value.type_.kind != .Never
@@ -365,7 +400,7 @@ function checkAssignment(body: Body, assignment: AssignmentExpression, steps: St
     if !target.type_.canBeAbsent() { body.error(assignment.span, "\"??=\" needs a target that can be absent"); return }
     if target.type_.kind != .Optional { _ := body.unsupported(assignment.span, "\"??=\" on a Result is"); return }
     value := checkAs(body, assignment.value, target.type_)
-    if target.type_.args[0].canBeAbsent() { _ := body.unsupported(assignment.span, "\"??=\" on nested absence is"); return }
+    if target.type_.absentTwice() { _ := body.unsupported(assignment.span, "\"??=\" on nested absence is"); return }
     present := body.hidden(presentType(target.type_))
     steps.push(If { clauses: [Clause { value: target, binding: present }], then_: [], else_: [Assign { target, value }] })
     return
@@ -421,6 +456,7 @@ function checkTarget(body: Body, syntax: Expression): Node {
     _ -> { return body.bad(syntax.span, "This cannot be assigned to") }
   }
   target := check(body, syntax)
+  if target.type_.isUnknown() { return target }
   case target {
     value: LocalValue -> { if !value.local.mutable { return body.bad(syntax.span, "\"${value.local.name}\" cannot be reassigned; declare it with \"let\"") } }
     value: GlobalValue -> { if !body.program.globals.get(value.key)!.mutable { return body.bad(syntax.span, "This module value cannot be reassigned") } }
@@ -437,7 +473,7 @@ function checkTarget(body: Body, syntax: Expression): Node {
       if !isPlace(value) { return body.bad(syntax.span, "This would change a temporary copy") }
     }
     value: IndexValue -> { if value.object.type_.readonly_ { return body.bad(syntax.span, "A readonly collection cannot be changed") } }
-    _ -> { if !target.type_.isUnknown() { return body.bad(syntax.span, "This cannot be assigned to") } }
+    _ -> { return body.bad(syntax.span, "This cannot be assigned to") }
   }
   return target
 }
@@ -458,7 +494,7 @@ function checkIf(body: Body, if_: IfStatement, branch: int, steps: Step[]): bool
     body.open()
     if name := if_.elseFailureName {
       subject := clauses[clauses.length - 1].value.type_
-      if clauses.length != 1 || subject.kind != .Result || subject.args[1].kind == .None || subject.args[0].canBeAbsent() {
+      if clauses.length != 1 || subject.kind != .Result || subject.args[1].kind == .None || subject.absentTwice() {
         body.error(last.span, "\"else ${name}\" needs a condition that is a single Result binding")
       } else { failure = body.define(name, subject.args[1], false, last.span) }
     }
@@ -479,7 +515,7 @@ function checkGuard(body: Body, binding: ImmutableBinding, else_: Block, steps: 
     if value.type_.kind != .Result || value.type_.args[1].kind == .None { body.error(else_.span, "There is no error to bind as \"${name}\"") }
     else {
       // A `none` success also reaches the else block, without an error.
-      error := if value.type_.args[0].canBeAbsent() then optional(value.type_.args[1]) else value.type_.args[1]
+      error := if value.type_.absentTwice() then optional(value.type_.args[1]) else value.type_.args[1]
       failure = body.define(name, error, false, else_.span)
     }
   }
@@ -493,13 +529,14 @@ function checkGuard(body: Body, binding: ImmutableBinding, else_: Block, steps: 
 
 function bindPresent(
   body: Body, value: Node, name: string, annotation: TypeAnnotation | none, failure: Local | none, else_: Step[], span: SourceSpan,
+  mutable: bool = false,
 ): Step {
   present := presentType(value.type_)
   if type_ := annotation {
     wanted := body.resolve(type_)
     if !wanted.is_(present) { _ := body.mismatch(span, present, wanted) }
   }
-  binding: Local | none := if name == "_" then none else body.define(name, present, false, span)
+  binding: Local | none := if name == "_" then none else body.define(name, present, mutable, span)
   return Guard { value, binding, failure, else_ }
 }
 
@@ -508,7 +545,10 @@ function checkTry(body: Body, try_: TryStatement, steps: Step[]): bool {
   let name = "_"
   let annotation: TypeAnnotation | none = none
   let syntax: Expression | none = none
+  let mutable = false
   case try_.binding {
+    value: LetDeclaration -> { name = value.name; annotation = value.type_; syntax = value.value; mutable = true }
+    value: ConstDeclaration -> { name = value.name; annotation = value.type_; syntax = value.value }
     value: ImmutableBinding -> { name = value.name; annotation = value.type_; syntax = value.value }
     value: ReadonlyDeclaration -> { name = value.name; annotation = value.type_; syntax = value.value }
     value: ExpressionStatement -> { syntax = value.expression }
@@ -517,10 +557,11 @@ function checkTry(body: Body, try_: TryStatement, steps: Step[]): bool {
   expression := syntax!
   if _ := expression as AssignmentExpression { _ := body.unsupported(try_.span, "\"try\" with an assignment is"); return true }
   value := check(body, expression)
-  if value.type_.isUnknown() { if name != "_" { _ := body.define(name, value.type_, false, try_.span) }; return true }
+  if value.type_.isUnknown() { if name != "_" { _ := body.define(name, value.type_, mutable, try_.span) }; return true }
   if value.type_.kind != .Result { body.error(try_.span, "\"try\" needs a Result, got ${typeName(value.type_)}"); return true }
+  if body.result.isUnknown() { return true }
   if body.result.kind != .Result { body.error(try_.span, "\"try\" needs the function to return a Result"); return true }
-  if value.type_.args[0].canBeAbsent() { _ := body.unsupported(try_.span, "\"try\" on a Result that can also be none is"); return true }
+  if value.type_.absentTwice() { _ := body.unsupported(try_.span, "\"try\" on a Result that can also be none is"); return true }
   error := value.type_.args[1]
   target := body.result.args[1]
   let failure: Local | none = none
@@ -532,7 +573,7 @@ function checkTry(body: Body, try_: TryStatement, steps: Step[]): bool {
   } else if target.kind != .None { _ := body.mismatch(try_.span, error, target) }
   else_: Step[] := [Return { value: MakeResult { type_: body.result, ok: false, value: payload } }]
   if value.type_.args[0].kind == .None && name != "_" { body.error(try_.span, "This Result holds no value to bind") }
-  steps.push(bindPresent(body, value, name, annotation, failure, else_, try_.span))
+  steps.push(bindPresent(body, value, name, annotation, failure, else_, try_.span, mutable))
   return true
 }
 

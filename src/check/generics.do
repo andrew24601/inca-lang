@@ -4,10 +4,10 @@ import {
   ArrayLiteral, ArrayType, AstFunctionType, CallArgument, CallExpression, FunctionDeclaration, Identifier, DotShorthand, Expression, LambdaExpression, NamedType, NoneLiteral,
   ObjectLiteral, SourceSpan, TupleLiteral, TypeAnnotation, UnionType, WeakType,
 } from "../syntax/ast"
-import { assignable, check, checkAs, convert, matchArguments, programCall, sameConstant } from "./expressions"
+import { assignable, check, checkAs, convert, matchArguments, memberOf, programCall, sameConstant } from "./expressions"
 import { AliasInfo, Bindings, ClassInfo, FunctionInfo, Module, callerFields, isCaller } from "./program"
 import { Body } from "./scope"
-import { Construct, Node, ProgramCall, ScalarLiteral, SetField, TextLiteral } from "./tree"
+import { BlockValue, Construct, Declare, LocalValue, Node, ProgramCall, ScalarLiteral, SetField, Step, TextLiteral } from "./tree"
 import { Type, hasUnknown, isTuple, presentType, simple, typeName, unionOf } from "./types"
 
 export class Inference {
@@ -58,7 +58,7 @@ export class Inference {
       if hasUnknown(type_) { open.push(member) } else { closed.push(type_) }
     }
     present := if actual.kind == .Optional then actual.args[0] else actual
-    arms := if present.kind == .Union then present.args else [present]
+    arms := if present.kind == .Union then present.arms() else [present]
     rest := arms.filter((arm): bool => arm.kind != .None && !closed.some(=> it.is_(arm)))
     if rest.length == 0 { return }
     if open.length == 1 { match(open[0], unionOf(rest)); return }
@@ -193,8 +193,21 @@ export function genericReference(body: Body, template: FunctionInfo, expected: T
 // `names` and `values` are the fields given, in source order.
 export function construct(
   body: Body, template: ClassInfo, typeArgs: TypeAnnotation[], names: string[], values: Expression[], expected: Type | none, span: SourceSpan,
+  spread: Expression | none = none,
 ): Node {
+  // `...source` is read before the other values, and gives every field that it
+  // has and they do not.
+  let source: Node | none = none
+  if syntax := spread {
+    given := check(body, syntax)
+    if given.type_.isUnknown() { return given }
+    if given.type_.kind != .Class && given.type_.kind != .Struct && given.type_.kind != .Interface {
+      return body.bad(syntax.span, "Only the fields of a class, struct or interface can be spread, got ${typeName(given.type_)}")
+    }
+    source = given
+  }
   if hasFactory(body, template) {
+    if source != none { return body.unsupported(span, "Spread into a class with its own constructor is") }
     let args: CallArgument[] = []
     for index of 0..<names.length { args.push(CallArgument { name: names[index], value: values[index], span: values[index].span }) }
     return callFactory(body, template, typeArgs, args, expected, span)
@@ -208,6 +221,7 @@ export function construct(
     args := explicitArguments(body, template.name, template.declaration.typeParams.length, typeArgs, span) else { return body.unknown() }
     class_ = body.program.instantiateClass(template, args, span, body.module)
   } else if type_ := expected && known := instanceOf(body, type_, template) { class_ = known }
+  else if given := source && known := instanceOf(body, given.type_, template) { class_ = known }
   else {
     inference := Inference { body, module: template.module, names: template.declaration.typeParams, found: {} }
     annotations := names.map<TypeAnnotation | none>((name): TypeAnnotation | none =>
@@ -221,6 +235,16 @@ export function construct(
   }
 
   let fields: SetField[] = []
+  let steps: Step[] = []
+  if given := source {
+    held := body.hidden(given.type_)
+    steps.push(Declare { local: held, value: given })
+    for field of class_.shape() {
+      if field.fixed || names.contains(field.name) || !hasField(body, given.type_, field.name) { continue }
+      value := memberOf(body, LocalValue { type_: given.type_, local: held }, field.name, none, spread!.span)
+      fields.push(SetField { name: field.name, value: convert(body, value, field.type_, spread!.span) })
+    }
+  }
   for index of 0..<names.length {
     name := names[index]
     value := values[index]
@@ -231,9 +255,16 @@ export function construct(
     if field.fixed && !sameConstant(node, check(body, field.default_!)) { body.error(value.span, "\"${name}\" always has its declared value") }
     fields.push(SetField { name, value: node })
   }
-  for name of class_.required() { if !names.contains(name) { body.error(span, "${class_.name} needs a value for \"${name}\"") } }
-  for name of callerFields(class_) { if !names.contains(name) { fields.push(SetField { name, value: sourceLocation(body, span) }) } }
-  return Construct { type_: class_.type_, fields }
+  for name of class_.required() { if !names.contains(name) && !fields.some(=> it.name == name) { body.error(span, "${class_.name} needs a value for \"${name}\"") } }
+  for name of callerFields(class_) { if !fields.some(=> it.name == name) { fields.push(SetField { name, value: sourceLocation(body, span) }) } }
+  made := Construct { type_: class_.type_, fields }
+  if steps.length == 0 { return made }
+  return BlockValue { type_: made.type_, steps, value: made }
+}
+
+function hasField(body: Body, type_: Type, name: string): bool {
+  if type_.kind == .Interface { return body.program.interfaces.get(type_.key)!.field(name) != none }
+  return body.program.classes.get(type_.key)!.field(name) != none
 }
 
 // ---- Constructors ----------------------------------------------------------

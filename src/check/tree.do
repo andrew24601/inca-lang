@@ -45,7 +45,9 @@ export class ArrayFind { type_: Type; array: Node; value: Node; contains: bool }
 export class CatchPanic { type_: Type; callback: Node; call: ValueCall }
 export class PanicCall { type_: Type; message: Node; line: int }
 
-export class SetField { name: string; value: Node }
+// With `whenHeld`, the value is a Result local: its success is the field's
+// value, and a failure means the field was not given.
+export class SetField { name: string; value: Node; whenHeld: bool = false }
 export class Construct { type_: Type; fields: SetField[] }
 export class MakeResult { type_: Type; ok: bool; value: Node | none }
 export class ArrayValue { type_: Type; elements: Node[] }

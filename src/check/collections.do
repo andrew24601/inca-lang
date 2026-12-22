@@ -203,7 +203,7 @@ function sharedType(body: Body, values: Expression[], hint: Type | none, span: S
   }
   type_ := known ?? common
   if type_.isUnknown() { return none }
-  if type_.kind == .Never { body.error(span, "Cannot tell what an empty collection holds; add a type annotation"); return none }
+  if type_.kind == .Never { _ := body.unclear(hint, span, "Cannot tell what an empty collection holds; add a type annotation"); return none }
   if type_.kind == .None { body.error(span, "A collection cannot hold only \"none\"; add a type annotation"); return none }
   for index of 0..<nodes.length { nodes[index] = convert(body, nodes[index], type_, values[index].span) }
   return Items { type_, nodes }
@@ -213,6 +213,7 @@ export function checkArray(body: Body, literal: ArrayLiteral, expected: Type | n
   let hint: Type | none = none
   let readonly_ = literal.readonly_
   if type_ := expected && (type_.kind == .Array || type_.kind == .Set) { hint = type_.args[0]; readonly_ = type_.readonly_ }
+  if type_ := expected && type_.isUnknown() { hint = type_ }
   items := sharedType(body, literal.elements, hint, literal.span) else { return body.unknown() }
   if type_ := expected && type_.kind == .Set { return finishMap(body, setOf(items.type_, readonly_), hint, items.nodes, [], literal.span) }
   return ArrayValue { type_: arrayOf(items.type_, readonly_), elements: items.nodes }

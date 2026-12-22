@@ -11,6 +11,7 @@ program imports is built, and it is rebuilt by the same rules.
 | `math` | `<tgmath.h>` |
 | `parse`, `blob`, `path` | Inca, with C for number and text conversion and for locations |
 | `time` | Inca, with C for clocks and time zones |
+| `json` | C, for parsing and formatting |
 | `fs`, `os` | Inca, with C for system calls |
 
 They have the API of doof's packages. Importing any other package reports that
@@ -18,7 +19,8 @@ it does not exist yet. The C parts are for macOS and Linux. Only macOS has been
 tested.
 
 `std/prelude.inca` declares `Stream<T>` and `SourceLocation`, which every module
-sees without an import. A module may declare its own things by those names.
+sees without an import. A module may declare its own things by those names. It
+also holds the generic functions behind generated JSON, which are private.
 
 ## Differences from doof's packages
 

@@ -3,7 +3,7 @@
 // question looked at: covering more only means extra checking.
 
 import {
-  ArrayType, AstFunctionType, BoolLiteral, CharLiteral, DoubleLiteral, Expression, FloatLiteral, FunctionDeclaration, Identifier, IntLiteral,
+  ArrayType, AstFunctionType, BoolLiteral, CallExpression, ConstructExpression, CharLiteral, DoubleLiteral, Expression, FloatLiteral, FunctionDeclaration, Identifier, IntLiteral,
   LongLiteral, MemberExpression, NamedType, StringLiteral, TypeAnnotation, TypeParameterConstraint, UnaryExpression, UnionType, WeakType,
 } from "../syntax/ast"
 import {
@@ -53,6 +53,18 @@ export function answer(program: Program, question: string): string | none {
       return text
     }
     "texts" -> { return if enum_ := program.enums.get(subject) then "${enum_.texts}" else "missing" }
+    "backings" -> {
+      enum_ := program.enums.get(subject) else { return "missing" }
+      let text = ""
+      for value of enum_.values { text += value + SEPARATOR }
+      return text
+    }
+    "classes" -> {
+      interface_ := program.interfaces.get(subject) else { return none }
+      let text = ""
+      for key of program.implementors(interface_.type_) { text += key + " " }
+      return text
+    }
     "hashable" -> {
       class_ := program.classes.get(subject) else { return none }
       return "${program.hashable(class_.type_)}"
@@ -160,8 +172,8 @@ function template(entity: Entity): string {
       names := declaration.typeParams
       let text = "${describeType(class_.type_)} ${list(names)} ${describeConstraints(declaration.typeParamConstraints, module, names)}"
       for field of declaration.fields {
-        value := if literal := field.defaultValue then (if field.type_ == none then describeValue(literal, module) else givenLater(literal)) else "required"
-        type_ := if annotation := field.type_ then describeAnnotation(annotation, module, names, []) else "fixed"
+        value := if literal := field.defaultValue then (if field.const_ then describeValue(literal, module) else givenLater(literal)) else "required"
+        type_ := if annotation := field.type_ then describeAnnotation(annotation, module, names, []) else if value := field.defaultValue then "like ${describeSource(value, module, names)}" else "untyped"
         text += "${list(field.names.cloneReadonly())} ${field.static_} ${field.let_} ${field.private_} ${field.readonly_} ${field.weak_} ${value} ${type_};"
       }
       for method of declaration.methods { text += describeSignature(method, module, names) + ";" }
@@ -255,6 +267,23 @@ function describeValue(value: Expression, module: Module): string => case value 
   unary: UnaryExpression -> unary.operator + describeValue(unary.operand, module)
   member_: MemberExpression -> (if name := member_.object as Identifier && entity := module.visible.get(name.name) then describeEntity(entity) else "?") + "." + member_.property
   _ -> "?"
+}
+
+// What gives a field of a generic class its type, when only a value is written.
+function describeSource(value: Expression, module: Module, names: readonly string[]): string => case value {
+  made: ConstructExpression -> describeAnnotation(NamedType { kind: "named-type", name: made.type_, typeArgs: made.typeArgs, span: made.span }, module, names, [])
+  call: CallExpression -> if name := call.callee as Identifier && entity := module.visible.get(name.name) then (
+    if _ := entity as ClassInfo then describeAnnotation(NamedType { kind: "named-type", name: name.name, typeArgs: call.typeArgs, span: call.span }, module, names, [])
+    else describeEntity(entity)) else "?"
+  unary: UnaryExpression -> describeSource(unary.operand, module, names)
+  _: StringLiteral -> "string"
+  _: IntLiteral -> "int"
+  _: LongLiteral -> "long"
+  _: DoubleLiteral -> "double"
+  _: FloatLiteral -> "float"
+  _: BoolLiteral -> "bool"
+  _: CharLiteral -> "char"
+  _ -> describeValue(value, module)
 }
 
 function describeDefault(value: Expression | none): string => if given := value then givenLater(given) else "required"

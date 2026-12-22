@@ -171,6 +171,9 @@ enum {
   INCA_ID_ARRAY, INCA_ID_MAP, INCA_ID_ANY,
   // Any class instance; its own header says which class.
   INCA_ID_OBJECT,
+  // What a SerialValue holds besides scalars.
+  INCA_ID_SERIAL_ARRAY, INCA_ID_SERIAL_BYTES, INCA_ID_SERIAL_OBJECT,
+  INCA_ID_SERIAL,
 };
 
 uint64_t inca_hash_bytes(const void *bytes, size_t size);
@@ -290,6 +293,48 @@ inca_string *inca_map_text(const inca_map *map);
 // For loops: the key and value in a slot, or NULL for a deleted entry.
 void *inca_map_key(const inca_map *map, int32_t slot);
 void *inca_map_value(const inca_map *map, int32_t slot);
+
+// ---- JSON-shaped values ----------------------------------------------------
+
+// A SerialValue; without a value it is none, JSON's null. The compiler's name
+// for this form comes first.
+typedef struct inca_optional_4inca_any_6 {
+  bool has;
+  inca_any value;
+} inca_serial;
+extern const inca_element inca_element_serial;
+
+// These take over what they are given.
+inca_serial inca_serial_text(inca_string *text);
+inca_serial inca_serial_array(inca_array *values);
+inca_serial inca_serial_object(inca_map *values);
+static inline inca_serial inca_serial_scalar(const inca_element *type, const void *value) { return (inca_serial){true, inca_any_of(type, value)}; }
+
+// Whether the value is a number that is a `type`: 'b'yte, 'i'nt and 'l'ong
+// take whole numbers in their range, and 'f'loat and 'd'ouble any number.
+bool inca_serial_holds(inca_any any, char type);
+// Only for values that hold such a number.
+int64_t inca_serial_long(inca_any any);
+double inca_serial_double(inca_any any);
+
+// What generated decoders accept. The first few mean that kind of JSON value
+// exactly. The rest are scalars of the language, which a lenient decoder also
+// reads from other kinds.
+enum {
+  INCA_JSON_NULL = 1, INCA_JSON_BOOLEAN = 2, INCA_JSON_NUMBER = 4, INCA_JSON_STRING = 8, INCA_JSON_ARRAY = 16, INCA_JSON_OBJECT = 32,
+  INCA_JSON_WHOLE = 64,
+  INCA_JSON_AS_BOOL = 128, INCA_JSON_AS_BYTE = 256, INCA_JSON_AS_INT = 512, INCA_JSON_AS_LONG = 1024, INCA_JSON_AS_REAL = 2048,
+  INCA_JSON_AS_CHAR = 4096, INCA_JSON_AS_STRING = 8192,
+};
+bool inca_json_fits(inca_serial json, int32_t kinds, bool lenient);
+// "null", "boolean", "number", "string", "array" or "object".
+inca_string *inca_json_kind(inca_serial json);
+// Read what fits.
+bool inca_json_bool(inca_serial json);
+int64_t inca_json_long(inca_serial json);
+double inca_json_real(inca_serial json);
+uint32_t inca_json_char(inca_serial json);
+inca_string *inca_json_string(inca_serial json);
 
 // Strings, arrays, maps and sets all have a `length`.
 #define INCA_LENGTH(value) ((value)->length)

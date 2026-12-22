@@ -9,10 +9,11 @@ These parse, and are reported as "not supported":
 
 - actors (`Actor<T>`, `retire`). There is no plan to add them.
 - `async`, `Promise<T>`
-- generated `toSerialObject` / `fromSerialValue`, and `.metadata`
+- `.metadata`
 - `<tag/>` calls, and `...Source` field inclusion
 - static interface members, static fields of generic
-  classes, defaults on interface methods, spread, and top-level statements
+  classes, defaults on interface methods, spread in map literals,
+  and top-level statements
 - `import class`
 - `as` on a `Result`
 - `Result.unwrapOr`
@@ -25,10 +26,27 @@ These parse, and are reported as "not supported":
 - Reference counting goes through `INCA_RETAIN` and `INCA_RELEASE`. Counts are
   not atomic today, and generated code must not assume that.
 
+## Generated JSON
+
+`toSerialObject`, `fromSerialValue`, `SerialValue` and `Serializable` work as in
+doof, with the same output and nearly always the same messages. The code for a
+type is generated only if the program uses it, in C files of its own.
+
+- Wrong JSON for an optional value inside an array, such as `(int | none)[]`,
+  is a `Failure`. Doof panics.
+- A tuple of the wrong size is reported as "Expected tuple of length N".
+- Generic classes can be read and written, and structs may be part of a union.
+- A type without a JSON form is reported at the field that causes it.
+- `parseJsonValue` refuses JSON nested more than 10,000 levels deep.
+
 ## Rules that keep edits local
 
 - Exported functions and methods state their return type. (Doof already
   treats an omitted one as `none`.)
+- A field may omit its type when its default is a literal, a construction, a
+  call of a function or static method that states its return type, or a module
+  value or field with a known type. Anything that would need checking, such as
+  `1 + 2`, needs a type.
 - An exported binding may omit its type only when its initializer is a literal
   or a construction.
 
@@ -53,7 +71,8 @@ These parse, and are reported as "not supported":
 ## Types
 
 - `readonly` fields and bindings make their collections read-only all the way
-  in, as in doof. Inca does not yet reject one that holds a class with `let`
+  in, as in doof. A local one may also view an existing mutable collection,
+  which others can still change. Inca does not yet reject one that holds a class with `let`
   fields, or change the arguments of a generic class.
 - A generic body is checked once for each set of type arguments it is used
   with, not on its own. An unused generic function is not checked, and an

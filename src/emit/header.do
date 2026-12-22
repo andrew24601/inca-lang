@@ -70,7 +70,8 @@ export function prototype(function_: FunctionDeclaration, names: string[] = []):
 }
 
 function emitCarrier(type_: ValueType, facts: Facts, written: Set<string>): string {
-  if written.has(type_.name) { return "" }
+  // The runtime library declares the form of SerialValue.
+  if written.has(type_.name) || type_.name == "inca_optional_4inca_any_6" { return "" }
   written.add(type_.name)
   let text = ""
   for item of [type_.value, type_.error] { if part := item { text += emitContents(part, facts, written) } }

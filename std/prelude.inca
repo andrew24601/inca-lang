@@ -13,3 +13,61 @@ export class SourceLocation {
   readonly line: int
   readonly functionName: string = "<module>"
 }
+
+// ---- Generated JSON ----
+//
+// The compiler writes the bodies marked "built in" for each type they are used
+// with, and replaces calls of `encoded` and `decoded` by what the type needs.
+// See src/check/serial.do.
+
+isolated function encoded<T>(value: T): SerialValue => panic("built in")
+isolated function decoded<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
+
+isolated function encodeObject<T>(value: T): SerialObject => panic("built in")
+isolated function encodeVariant<T>(value: T): SerialValue => panic("built in")
+isolated function encodeTuple<T>(value: T): SerialValue => panic("built in")
+
+isolated function encodeArray<T>(values: readonly T[]): SerialValue {
+  items: SerialValue[] := []
+  items.reserve(values.length)
+  for value of values { items.push(encoded(value)) }
+  return items.drainToReadonly()
+}
+
+isolated function encodeMap<T>(values: ReadonlyMap<string, T>): SerialValue {
+  items: Map<string, SerialValue> := {}
+  for key, value of values { items.set(key, encoded(value)) }
+  return items.drainToReadonly()
+}
+
+isolated function decodeObject<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
+isolated function decodeVariant<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
+isolated function decodeTuple<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
+isolated function decodeEnum<T>(json: SerialValue): Result<T, string> => panic("built in")
+
+isolated function decodeArray<T>(json: SerialValue, lenient: bool): Result<T[], string> {
+  items := json as readonly SerialValue[] else { return Failure("Expected array") }
+  values: T[] := []
+  values.reserve(items.length)
+  for item of items {
+    value := decoded<T>(item, lenient)
+    case value {
+      held: Success -> { values.push(held.value) }
+      problem: Failure -> { return Failure("[${values.length}]: ${problem.error}") }
+    }
+  }
+  return Success(values)
+}
+
+isolated function decodeMap<T>(json: SerialValue, lenient: bool): Result<Map<string, T>, string> {
+  items := json as SerialObject else { return Failure("Expected object") }
+  values: Map<string, T> := {}
+  for key, item of items {
+    value := decoded<T>(item, lenient)
+    case value {
+      held: Success -> { values.set(key, held.value) }
+      problem: Failure -> { return Failure(".${key}: ${problem.error}") }
+    }
+  }
+  return Success(values)
+}

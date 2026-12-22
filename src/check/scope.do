@@ -34,6 +34,12 @@ export class Body {
   error(span: SourceSpan, message: string): none { program.error(module, span, message) }
 
   // Reports a problem and stands in for the expression that has it.
+  // For what is unclear only because of an error reported before.
+  unclear(expected: Type | none, span: SourceSpan, message: string): Node {
+    if type_ := expected && type_.isUnknown() && program.diagnostics.length > 0 { return unknown() }
+    return bad(span, message)
+  }
+
   bad(span: SourceSpan, message: string): Node {
     error(span, message)
     return ScalarLiteral { type_: simple(.Unknown), text: "0" }

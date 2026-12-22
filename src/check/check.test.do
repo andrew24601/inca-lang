@@ -173,5 +173,52 @@ export function testReadonlyIsDeep(): none {
   Assert.equal(errors("readonly XS = [1, 2]\nfunction main(): none { XS.push(3) }"), "2: \"push\" needs a mutable array")
   Assert.equal(inMain("readonly xs = [1, 2]; xs.push(3)"), "1: \"push\" needs a mutable array")
   Assert.equal(inMain("readonly xs = [1, 2]; ys: readonly int[] := xs; readonly m = { \"a\": 1 }; println(m.size + ys[0])"), "")
-  Assert.equal(inMain("xs := [1]; readonly ys = xs"), "1: Expected readonly int[], got int[]")
+  Assert.equal(inMain("xs := [1]; readonly ys = xs; xs.push(2); zs: readonly int[] := ys; println(zs[1])"), "")
+  Assert.equal(inMain("xs := [1]; readonly ys = xs; ys.push(2)"), "1: \"push\" needs a mutable array")
+}
+
+export function testFieldsTypedByTheirValue(): none {
+  source := "enum Kind { One, Two }\nclass Pool { let size: int = 0; let kind = Kind.One; static start(): Pool => Pool {} }\nfunction make(): Pool => Pool {}\nreadonly LIMIT = 5\n"
+  Assert.equal(errors(source + "class A { let a = Pool {}; let b = make(); let c = LIMIT; let d = make().size; let e = Pool.start(); let f = -1 }\nfunction main(): none { a := A {}; a.a.size = a.b.size + a.c + a.d + a.e.size + a.f; a.c = 6; a.a.kind = .Two }"), "")
+  Assert.equal(errors("class A { let a = 1 + 2 }\nfunction main(): none {}"), "1: Field \"a\" needs a type")
+  Assert.equal(errors("class A { kind: \"a\" }\nfunction main(): none { a := A { kind: \"b\" } }"), "2: \"kind\" always has its declared value")
+  Assert.equal(errors("class A { let kind = \"a\" }\nfunction main(): none { a := A { kind: \"b\" } }"), "")
+}
+
+export function testSpread(): none {
+  source := "class P { x: int; y: int; private hidden: int = 0 }\nclass Q { x: int; y: string }\n"
+  Assert.equal(errors(source + "function main(): none { p := P { x: 1, y: 2 }; q := P { ...p, y: 3 }; r := Q { ...p, y: \"a\" } }"), "")
+  Assert.equal(errors(source + "function main(): none { p := P { x: 1, y: 2 }; r := Q { ...p } }"), "3: Expected string, got int")
+  Assert.equal(errors("class A { x: int }\nclass B { x: int; y: int }\nfunction main(): none { a := A { x: 1 }; b := B { ...a } }"), "3: B needs a value for \"y\"")
+  Assert.equal(inMain("xs := [1]; ys: Result<int, string> := Success(1)"), "")
+  Assert.equal(errors(source + "function main(): none { r := Q { ...5, y: \"a\" } }"), "3: Only the fields of a class, struct or interface can be spread, got int")
+}
+
+export function testSerialValues(): none {
+  Assert.equal(inMain("v: SerialValue := { a: [1, \"x\", none, 2.5, { b: true }] }; o: SerialObject := { c: v }; println(v == none)"), "")
+  Assert.equal(inMain("xs := [1]; v: SerialValue := xs"), "1: Expected SerialValue, got int[]")
+  Assert.equal(inMain("v: SerialValue := 1; println(v == 1)"), "1: \"==\" cannot be applied to SerialValue and int")
+  Assert.equal(inMain("v: SerialValue := 1; case v { none -> { }, _: bool -> { }, _: double -> { }, _: string -> { } }"), "1: case does not cover readonly SerialValue[], readonly byte[], ReadonlyMap<string, SerialValue>")
+  Assert.equal(inMain("v: SerialValue := 1; n: int := (v as int)!; s: string := v"), "1: Expected string, got SerialValue")
+}
+
+// Enough of the real prelude to generate JSON for objects.
+readonly SERIAL_PRELUDE = `function encodeObject<T>(value: T): SerialObject => panic("")
+function encodeVariant<T>(value: T): SerialValue => panic("")
+function decodeObject<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("")
+function decodeVariant<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("")
+`
+function jsonErrors(source: string): string =>
+  errorsIn([SourceFile { path: "/@std/prelude.inca", source: SERIAL_PRELUDE }, SourceFile { path: "/main.inca", source }])
+
+export function testGeneratedJson(): none {
+  Assert.equal(jsonErrors("class A { n: int; next: A | none = none }\nfunction main(): none { a := A.fromSerialValue({ n: 1 })!; o := a.toSerialObject() }"), "")
+  Assert.equal(jsonErrors("class A { run: (): int }\nfunction main(): none { o := (A { run: => 1 }).toSerialObject() }"), "1: \"A\" is written as JSON, but its field \"run\" cannot be: (): int has no JSON form")
+  Assert.equal(jsonErrors("class A { m: Map<int, int> }\nfunction main(): none { a := A.fromSerialValue(none) }"), "1: \"A\" is read from JSON, but its field \"m\" cannot be: JSON objects have string keys, not int")
+  Assert.equal(jsonErrors("class A { e: int | double = 1 }\nfunction main(): none { a := A.fromSerialValue(none) }"), "1: \"A\" is read from JSON, but its field \"e\" cannot be: int and double cannot be told apart")
+  Assert.equal(jsonErrors("class A { x: int; static constructor(x: int): A => A { x } }\nfunction main(): none { o := A(1).toSerialObject() }"), "2: A cannot be written as JSON: A has its own constructor")
+  Assert.equal(jsonErrors("class A { toSerialObject(): int => 1 }\nfunction main(): none { }"), "1: \"toSerialObject\" is a name for generated code")
+  Assert.equal(jsonErrors("function f<T: Serializable>(value: T): none { }\nfunction main(): none { f(1) }"), "2: int cannot be T, which must be Serializable: only classes and interfaces are JSON objects")
+  classes := "interface I { f(): int }\nclass A implements I { f(): int => 1 }\nclass B implements I { f(): int => 1 }\n"
+  Assert.equal(jsonErrors(classes + "function main(): none { i := I.fromSerialValue(none) }"), "2: I is read from JSON, so its classes each need a field with the same name and a different fixed string, such as kind: \"A\"")
 }

@@ -1,0 +1,20 @@
+// JSON text to and from SerialValue.
+
+// Adds a message to `problems` if the text is not JSON.
+import isolated function parse(text: string, problems: string[]): SerialValue from "text.h" as inca_json_parse
+
+// `null` stands for numbers that JSON has no way to write.
+export import isolated function formatJsonValue(value: SerialValue): string from "text.h" as inca_json_format
+
+export isolated function parseJsonValue(text: string): Result<SerialValue, string> {
+  problems: string[] := []
+  value := parse(text, problems)
+  if problems.length > 0 { return Failure(problems[0]) }
+  return Success(value)
+}
+
+export isolated function parseJsonObject(text: string): Result<SerialObject, string> {
+  try result := parseJsonValue(text)
+  object := result as SerialObject else { return Failure("Parsed value is not a JSON object") }
+  return Success(object)
+}

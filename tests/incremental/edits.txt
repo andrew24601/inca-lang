@@ -73,3 +73,40 @@ parts/makers.do ~ place: SourceLocation = @caller ~ place: SourceLocation
 users/placed.do ~ export function placed ~ \nexport function placed
 users/library.do ~ abs(-3) ~ abs(-3L)
 users/library.do ~ floor(1.5) ~ floor(1.5f)
+parts/copies.do ~ Base { left: int = 1; ~ Base { left: int = 1; far: int = 9;
+parts/copies.do ~ Base { left: int = 1; ~ Base { 
+parts/copies.do ~ far: int = 30 ~ far: int = 30; more: int = 40
+parts/copies.do ~ right: int = 20 ~ right: long = 20L
+parts/copies.do ~ fresh(): Pool => Pool { size: 5 } ~ fresh(): Base => Base {}
+parts/copies.do ~ let size: int = 3 ~ let size: long = 3L
+parts/copies.do ~ DEPTH = 6 ~ DEPTH = "deep"
+parts/copies.do ~ let pool = Pool {}; let count ~ let pool = Base {}; let count
+parts/copies.do ~ let count = 1 ~ let count = "one"
+parts/copies.do ~ readonly items: int[] ~ items: int[]
+parts/copies.do ~ static start(): Pool => Pool { size: 4 } ~ static start(): string => "s"
+parts/saved.do ~ Low = 1, High = 2 ~ Low = 1, High = 3
+parts/saved.do ~ Low = 1, High = 2 ~ Low = 1, Mid = 5, High = 2
+parts/saved.do ~ Low = 1, High = 2 ~ Low = "low", High = "high"
+parts/saved.do ~ title: string; ~ title: string; let pages: int = 3;
+parts/saved.do ~ title: string; ~ title: string | none = none;
+parts/saved.do ~ title: string; ~ let title: string = "none";
+parts/saved.do ~ title: string; ~ private code: int = 5; title: string;
+parts/saved.do ~ version = 1 ~ version = "one"
+parts/saved.do ~ kind: "bird" ~ kind: "eagle"
+parts/saved.do ~ kind: "bird"; ~ kind: "bird"; sort: "x";
+parts/saved.do ~ kind: "horse"; ~ sort: "y"; kind: "horse";
+parts/saved.do ~ kind: "horse" ~ kind: "bird"
+parts/saved.do ~ across: int; ~ across: long;
+parts/saved.do ~ down: int = 2 ~ down: int
+parts/saved.do ~ down: int = 2 ~ down: int = 4
+parts/saved.do ~ export struct Spot ~ export class Spot
+parts/saved.do ~ either: int | string = 0 ~ either: string | bool = true
+parts/saved.do ~ either: int | string = 0 ~ either: int | string | Spot = 1
+parts/saved.do ~ either: int | string = 0 ~ either: int | double = 1
+parts/saved.do ~ marks: Map<string, int> ~ marks: Map<string, int | none>
+parts/saved.do ~ marks: Map<string, int> ~ marks: Map<int, int>
+parts/saved.do ~ interface Beast { legs(): int } ~ interface Beast { kind: string; legs(): int }
+parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved { kind: "cow"; count: int = 1; legs(): int => 4 }
+parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved { count: int = 1; legs(): int => 4 }
+parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved { count: int = 2; more: int = 3 }
+parts/saved.do ~ name: string; legs(): int => 2 ~ name: string; run: (): int; legs(): int => 2

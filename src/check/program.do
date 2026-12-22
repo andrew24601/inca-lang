@@ -1,17 +1,18 @@
 // Modules, names and declared types for a whole program.
 
 import {
-  Identifier, ClassDeclaration, EnumDeclaration, ExportList, Expression, FunctionDeclaration, ImportDeclaration, ImmutableBinding,
+  CallExpression, ConstructExpression, Identifier, ClassDeclaration, EnumDeclaration, ExportList, Expression, FunctionDeclaration, ImportDeclaration, ImmutableBinding,
   InterfaceDeclaration, LetDeclaration, Program as Syntax, ReadonlyDeclaration, ConstDeclaration, SourceSpan, TypeAliasDeclaration,
   TypeAnnotation, NamedType, ArrayType, UnionType, StringLiteral, CallerExpression, IntLiteral, UnaryExpression,
   AstFunctionType, Block, WeakType, TypeParameterConstraint, MemberExpression, BoolLiteral, CharLiteral, LongLiteral, DoubleLiteral, FloatLiteral,
 } from "../syntax/ast"
+import { unfit } from "./serial"
 import { Recorder, Unit } from "./units"
 import { declarationsOnly } from "../syntax/stub"
 import { ModuleResolver, STANDARD, locate } from "../syntax/resolver"
 import { Diagnostic, SemanticLocation, SemanticSpan, SourceFile } from "../syntax/semantic"
 import { Parser } from "../syntax/parser"
-import { Type, arrayOf, describeType, functionOf, keyList, mapOf, nominal, optional, primitive, resultOf, setOf, simple, typeName, unionOf, weakOf, frozen } from "./types"
+import { Type, arrayOf, describeType, functionOf, keyList, mapOf, nominal, optional, primitive, resultOf, setOf, simple, typeName, unionOf, weakOf, frozen, isSerial, isSerialUnion, isTuple } from "./types"
 
 // Used in descriptions and in the record kept between builds, so it must not
 // occur in a module's path.
@@ -149,6 +150,12 @@ export class EnumInfo {
   names(): string[] {
     log.ask(file, "variants" + SEPARATOR + type_.key)
     return declaration.variants.map((variant): string => variant.name)
+  }
+
+  // The backing value of each variant.
+  backings(): string[] {
+    log.ask(file, "backings" + SEPARATOR + type_.key)
+    return values
   }
 
   hasTexts(): bool {
@@ -372,7 +379,7 @@ export class Program {
   // Whether values can be map keys: equality must be exact and never change.
   hashable(type_: Type): bool => case type_.kind {
     .Bool | .Byte | .Int | .Long | .Char | .String | .Enum | .Class | .Interface | .Unknown -> true
-    .Union | .Optional -> type_.args.every(=> hashable(it))
+    .Union | .Optional -> !isSerialUnion(type_) && type_.args.every(=> hashable(it))
     .Struct -> structHashable(classes.get(type_.key)!)
     _ -> false
   }
@@ -464,8 +471,15 @@ export class Program {
     defer((): none => {
       for index of 0..<constraints.length {
         annotation := constraints[index].type_ else { continue }
-        if named := annotation as NamedType && (named.name == "Serializable" || named.name == "Reflectable") {
-          _ := unsupported(owner, named.span, "${named.name} is")
+        if named := annotation as NamedType && named.name == "Reflectable" {
+          _ := unsupported(owner, named.span, "Reflectable is")
+          continue
+        }
+        if named := annotation as NamedType && named.name == "Serializable" {
+          type_ := bindings.get(names[index]) else { continue }
+          object := type_.kind == .Class || type_.kind == .Struct && !isTuple(type_) || type_.kind == .Interface
+          problem := if object || type_.isUnknown() then unfit(this, type_, true) else "only classes and interfaces are JSON objects"
+          if problem != "" { error(module, span, "${typeName(type_)} cannot be ${names[index]}, which must be Serializable: ${problem}") }
           continue
         }
         given := bindings.get(names[index]) else { continue }
@@ -477,7 +491,7 @@ export class Program {
 
   private meets(given: Type, wanted: Type): bool {
     if given.is_(wanted) || given.isUnknown() || wanted.isUnknown() || sameForm(given, wanted) { return true }
-    if wanted.kind == .Union { return wanted.args.some(=> meets(given, it)) }
+    if wanted.kind == .Union { return wanted.arms().some(=> meets(given, it)) }
     return wanted.kind == .Interface && given.kind == .Struct && conforms(given, wanted)
   }
 
@@ -874,7 +888,7 @@ function declareClass(program: Program, class_: ClassInfo): none {
   for field of class_.declaration.fields {
     let type_ = simple(.Unknown)
     if annotation := field.type_ { type_ = program.resolveType(annotation, module, class_.bindings) }
-    else if value := field.defaultValue && fixed := literalType(program, module, value) { type_ = fixed }
+    else if value := field.defaultValue && known := valueType(program, module, class_, value) { type_ = known }
     else if !field.static_ { program.error(module, field.span, "Field \"${field.names[0]}\" needs a type"); continue }
     if type_.kind == .None || type_.kind == .Never || type_.kind == .Range { program.error(module, field.span, "A field cannot have this type") }
     if field.readonly_ { type_ = frozen(type_) }
@@ -890,7 +904,7 @@ function declareClass(program: Program, class_: ClassInfo): none {
         continue
       }
       class_.fields.push(FieldInfo {
-        name, type_, mutable: field.let_, private_: field.private_, readonly_: field.readonly_, default_: field.defaultValue, fixed: field.type_ == none,
+        name, type_, mutable: field.let_, private_: field.private_, readonly_: field.readonly_, default_: field.defaultValue, fixed: field.const_,
       })
     }
   }
@@ -898,6 +912,7 @@ function declareClass(program: Program, class_: ClassInfo): none {
     if class_.method(method.name) != none || class_.field(method.name) != none {
       program.error(module, method.span, "Member \"${method.name}\" is already declared")
     }
+    if ["toSerialObject", "fromSerialValue"].contains(method.name) { program.error(module, method.span, "\"${method.name}\" is a name for generated code") }
     info := declareFunction(program, module, method, class_, class_.bindings)
     if !info.generic { resolveSignature(program, info) }
     class_.methods.push(info)
@@ -926,7 +941,64 @@ function checkImplements(program: Program, class_: ClassInfo): none {
   }
 }
 
-// The type of a field declared by its value alone, such as `kind: "Loaded"`.
+// The type of a field declared by its value alone, such as `let pool = Pool {}`.
+// It comes from other declarations, never from checking code.
+function valueType(program: Program, module: Module, class_: ClassInfo, value: Expression, depth: int = 0): Type | none {
+  if literal := literalType(program, module, value) { return literal }
+  if depth > 16 { return none }
+  case value {
+    made: ConstructExpression -> { return madeType(program, module, class_, made.type_, made.typeArgs, made.span) }
+    call: CallExpression -> {
+      if made := call.callee as MemberExpression {
+        // A static method, such as `Deck.start()`.
+        name := made.object as Identifier else { return none }
+        entity := module.visible.get(name.name) else { return none }
+        owner := entity as ClassInfo else { return none }
+        if owner.declaration.typeParams.length > 0 || class_.args.length > 0 { return none }
+        method := owner.declaration.methods.find((method): bool => method.static_ && method.name == made.property) else { return none }
+        result := method.returnType else { return none }
+        return if method.typeParams.length > 0 then none else program.resolveType(result, owner.module, {})
+      }
+      name := call.callee as Identifier else { return none }
+      entity := module.visible.get(name.name) else { return none }
+      case entity {
+        _: ClassInfo -> { return madeType(program, module, class_, name.name, call.typeArgs, call.span) }
+        function_: FunctionInfo -> {
+          result := function_.declaration.returnType else { return none }
+          return if function_.generic then none else program.resolveType(result, function_.module, {})
+        }
+        _ -> { return none }
+      }
+    }
+    _ -> { }
+  }
+  // The facts about a generic class say what it was written with, and these
+  // depend on more than that.
+  if class_.args.length > 0 { return none }
+  case value {
+    name: Identifier -> {
+      entity := module.visible.get(name.name) else { return none }
+      global := entity as GlobalInfo else { return none }
+      type_ := if written := global.annotation then program.resolveType(written, global.module, {}) else valueType(program, global.module, class_, global.value, depth + 1)
+      known := type_ else { return none }
+      return if global.frozen then frozen(known) else known
+    }
+    member: MemberExpression -> {
+      object := valueType(program, module, class_, member.object, depth + 1) else { return none }
+      owner := program.classes.get(object.key) else { return none }
+      if owner.args.length > 0 { return none }
+      field := owner.declaration.fields.find((field): bool => !field.static_ && field.names.contains(member.property)) else { return none }
+      if annotation := field.type_ { return program.resolveType(annotation, owner.module, {}) }
+      given := field.defaultValue else { return none }
+      return valueType(program, owner.module, owner, given, depth + 1)
+    }
+    _ -> { return none }
+  }
+}
+
+function madeType(program: Program, module: Module, class_: ClassInfo, name: string, typeArgs: TypeAnnotation[], span: SourceSpan): Type =>
+  program.resolveType(NamedType { kind: "named-type", name, typeArgs, span }, module, class_.bindings)
+
 function literalType(program: Program, module: Module, value: Expression): Type | none {
   case value {
     _: StringLiteral -> { return simple(.String) }
@@ -950,7 +1022,7 @@ function literalType(program: Program, module: Module, value: Expression): Type 
 // What C code can be given and can return.
 function crosses(type_: Type): bool => case type_.kind {
   .Unknown | .Bool | .Byte | .Int | .Long | .Float | .Double | .Char | .String | .Array | .Map | .Set | .Function | .Enum -> true
-  .Optional -> case type_.args[0].kind { .String | .Array | .Map | .Set -> true, _ -> false }
+  .Optional -> isSerial(type_) || case type_.args[0].kind { .String | .Array | .Map | .Set -> true, _ -> false }
   _ -> false
 }
 
