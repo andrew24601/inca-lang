@@ -24,15 +24,15 @@ parts/shapes.do ~ static HEIGHT = 5 ~ static HEIGHT = 5.5
 parts/shapes.do ~ static HEIGHT = 5 ~ static HEIGHT = "tall"
 parts/shapes.do ~ interface Tagged { tag(): int } ~ interface Tagged { tag(): int; more(): int }
 parts/shapes.do ~ interface Sized { size(): int } ~ interface Sized { size(): long }
-parts/nodes.do ~ export class First { ~ export class Third { tag(): int => 3 }\nexport class First {
-parts/nodes.do ~ export class First { ~ export class Fourth<T> { tag(): int => 4 }\nexport class First {
-parts/nodes.do ~ Second { tag(): int => 2 } ~ Second { tag(): int => 2; more(): int => 1 }
+parts/nodes.do ~ export class First implements Tagged { ~ export class Third implements Tagged { tag(): int => 3 }\nexport class First implements Tagged {
+parts/nodes.do ~ export class First implements Tagged { ~ export class Fourth<T> implements Tagged { tag(): int => 4 }\nexport class First implements Tagged {
+parts/nodes.do ~ Second implements Tagged { tag(): int => 2 } ~ Second implements Tagged { tag(): int => 2; more(): int => 1 }
 parts/boxes.do ~ top(): T ~ private top(): T
 parts/boxes.do ~ push(item: T) ~ push(item: T, times: int = 1)
 parts/boxes.do ~ let label: string = "box" ~ let label: string = "crate"; let depth: int = 0
 parts/boxes.do ~ let label: string = "box" ~ private let label: string = "box"
 parts/boxes.do ~ boxed(): Box<int> => Box { value: items.length } ~ boxed(): Box<long> => Box { value: long(items.length) }
-parts/boxes.do ~ class Constant<T> { value: T; ~ class Constant<T> { tag(): int => 5; value: T;
+parts/boxes.do ~ class Constant<T> implements Reader<T> { value: T; ~ class Constant<T> implements Reader<T> { tag(): int => 5; value: T;
 parts/boxes.do ~ Box<T> => Box { value } ~ Box<T> => Box<T> { value, label: "w" }
 parts/kinds.do ~ Fast = "fast", Slow = "slow" ~ Fast, Slow
 parts/kinds.do ~ Red, Green, Blue ~ Red, Extra, Green, Blue
@@ -106,8 +106,8 @@ parts/saved.do ~ either: int | string = 0 ~ either: int | double = 1
 parts/saved.do ~ marks: Map<string, int> ~ marks: Map<string, int | none>
 parts/saved.do ~ marks: Map<string, int> ~ marks: Map<int, int>
 parts/saved.do ~ interface Beast { legs(): int } ~ interface Beast { kind: string; legs(): int }
-parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved { kind: "cow"; count: int = 1; legs(): int => 4 }
-parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved { count: int = 1; legs(): int => 4 }
+parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved implements Beast { kind: "cow"; count: int = 1; legs(): int => 4 }
+parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved implements Beast { count: int = 1; legs(): int => 4 }
 parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved { count: int = 2; more: int = 3 }
 parts/saved.do ~ name: string; legs(): int => 2 ~ name: string; run: (): int; legs(): int => 2
 parts/events.do ~ note: string = "" ~ note: string | none = none
@@ -132,3 +132,10 @@ parts/alone.do ~ change: isolated (x: int) ~ change: (x: int)
 users/alone.do ~ shown.post(3); ~ println("3");
 users/alone.do ~ block := async { shown.post(3) ~ let block = async { shown.post(3)
 users/alone.do ~ (n: int): none => println("${n}") ~ (n: int[]): none => println("${n}")
+parts/shapes.do ~ Circle implements Shape, Named, Sized ~ Circle implements Shape, Sized
+parts/shapes.do ~ Circle implements Shape, Named, Sized ~ Circle implements Shape, Named
+parts/shapes.do ~ Square implements Shape ~ Square implements Shape, Sized
+parts/nodes.do ~ Second implements Tagged ~ Second
+parts/boxes.do ~ Constant<T> implements Reader<T> ~ Constant<T>
+parts/boxes.do ~ Stack<T> { ~ Stack<T> implements Reader<int> { get(): int => 1;
+parts/saved.do ~ Horse implements Beast ~ Horse

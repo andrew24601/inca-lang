@@ -71,7 +71,7 @@ emitted, every question it asks about other declarations is recorded
 | `shape`, `required` | destructuring; constructing |
 | `variant`, `variants`, `texts` | naming a variant; an exhaustive `case`; `.value` |
 | `backings` | reading an enum from JSON |
-| `hashable`, `conforms` | map keys; use as an interface |
+| `hashable`, `conforms` | map keys; use as an interface, which the class must name |
 | `implementors` | an exhaustive `case` over an interface |
 | `classes` | reading or writing an interface as JSON |
 | `fact` | emitting C; one for each recorded fact |

@@ -90,5 +90,5 @@ export function cast(body: Body, value: Node, target: Type, span: SourceSpan): N
     }
   }
   if from.kind == .Result { return body.unsupported(span, "\"as\" on a Result is") }
-  return body.bad(span, "${typeName(from)} is never ${typeName(target)}")
+  return body.bad(span, "${typeName(from)} is never ${typeName(target)}${body.program.undeclared(target, from)}")
 }

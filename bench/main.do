@@ -109,8 +109,8 @@ function edits(g: Generated): Edit[] {
     Edit { name: "add a parameter with a default", apply: (b) => { b.replace("features/f${TARGET}.do", "seed: int)", "seed: int, extra: int = 2)") }, expected: join([["features_0f${TARGET}"], g.leafCallers]) },
     Edit { name: "grow a struct within its spare room", apply: (b) => { b.replace("shared.do", "  let y: int = 0\n", "  let y: int = 0\n  let z: int = 0\n") }, expected: ["shared"] },
     Edit { name: "grow a struct beyond it", apply: (b) => { b.replace("shared.do", "  let y: int = 0\n", "  let y: int = 0\n  let a: long = 0L\n  let b: long = 0L\n  let c: long = 0L\n") }, expected: join([["shared", "main"], g.states, g.cellUsers]) },
-    Edit { name: "add a class that fits an interface", apply: (b) => {
-      b.write("effects/extra.do", "export class Extra { name: string; let power: int = 9; apply(amount: int): int => amount + power }\n")
+    Edit { name: "add a class that implements an interface", apply: (b) => {
+      b.write("effects/extra.do", "import { Effect } from \"./effect\"\nexport class Extra implements Effect { name: string; let power: int = 9; apply(amount: int): int => amount + power }\n")
       for file of ["effects/list.do", "effects/report.do"] { b.replace(file, "import { Effect0 }", "import { Extra } from \"./extra\"\nimport { Effect0 }") }
       b.replace("effects/list.do", "  Effect0 {", "  Extra { name: \"extra\" },\n  Effect0 {")
       b.replace("effects/report.do", "  effect: Effect0 ->", "  _: Extra -> \"extra\"\n  effect: Effect0 ->")

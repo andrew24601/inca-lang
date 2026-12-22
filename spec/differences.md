@@ -294,6 +294,22 @@ resources in `dist`, or for the target `macos-app` a signed and archived bundle.
 - There are no `ios-app` or `wasm` packages, `embeddedLibraries`, or patterns
   such as `*.png` in `resources`. The `DOOF_MACOS_...` variables are not read.
 
+## Interfaces
+
+A class is an interface only if it says so, as in `class Circle implements Shape`.
+Doof accepts any class with the right members. Here an unrelated class that
+happens to have them is no part of an exhaustive `case`, and a missing member
+is reported at the class. Code that names its interfaces works in both.
+
+- An imported C++ class names them after its C++ name. Doof cannot read that:
+
+      import class Shop from "shop.hpp" as store::Shop implements Counted { count(): int }
+
+- A struct names the interfaces of the bounds it meets (`T: Shape`), but is
+  still not a value of them. Doof accepts no `implements` on a struct.
+- A value of one interface is not one of another, even if that has fewer
+  members. `as` and `case` find out whether its class implements both.
+
 ## Unchanged on purpose
 
 Interfaces stay closed-world: a `case` that names every implementor is

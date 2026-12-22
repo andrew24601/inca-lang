@@ -81,16 +81,43 @@ export function testModuleValuesAreLiterals(): none {
   Assert.equal(errors("A := 2\nB := A * 3\nfunction main(): none {}"), "")
 }
 
+export function testImplementsIsRequired(): none {
+  begin := "interface I { f(): int }\n"
+  plain := begin + "class A { f(): int => 1 }\n"
+  hint := "; A has its members, but does not say \"implements I\""
+  Assert.equal(errors(plain + "function main(): none { a: I := A {} }"), "3: Expected I, got A${hint}")
+  Assert.equal(errors(plain + "function main(): none { a: I | none := A {} }"), "3: Expected I | none, got A${hint}")
+  Assert.equal(errors(plain + "function g<T: I>(x: T): int => x.f()\nfunction main(): none { _ := g(A {}) }"), "4: A cannot be T, which must be I${hint}")
+  Assert.equal(errors(plain + "function g(i: I): bool => case i { _: A -> true, _ -> false }\nfunction main(): none {}"), "3: I is never A${hint}")
+  // A class that merely looks alike is no part of an exhaustive case.
+  Assert.equal(errors(plain + "class B implements I { f(): int => 2 }\nfunction g(i: I): int => case i { _: B -> 1 }\nfunction main(): none {}"), "")
+  // Structs name the bounds that they meet.
+  Assert.equal(errors(begin + "struct S implements I { f(): int => 1 }\nstruct T { f(): int => 1 }\nfunction g<X: I>(x: X): int => x.f()\nfunction main(): none { _ := g(S {}); _ := g(T {}) }"),
+    "5: T cannot be X, which must be I; T has its members, but does not say \"implements I\"")
+  // One interface becomes another only by asking.
+  both := begin + "interface J { f(): int }\nclass A implements I, J { f(): int => 1 }\n"
+  Assert.equal(errors(both + "function g(i: I): J => i\nfunction main(): none {}"), "4: Expected J, got I")
+  Assert.equal(errors(both + "function g(i: I): Result<J, string> => i as J\nfunction main(): none {}"), "")
+  // Each instance has the interface with its own arguments.
+  generic := "interface R<T> { get(): T }\nclass C<T> implements R<T> { v: T; get(): T => v }\n"
+  Assert.equal(errors(generic + "function main(): none { r: R<int> := C<int> { v: 1 } }"), "")
+  Assert.equal(errors(generic + "function main(): none { r: R<string> := C<int> { v: 1 } }"), "3: Expected R<string>, got C<int>")
+  Assert.equal(errors("interface R<T> { get(): T }\nclass C<T> implements R<T> { v: T }\nfunction main(): none { c := C<int> { v: 1 } }"), "2: C<int> does not implement R<int>: has no method \"get\"")
+  Assert.equal(errors(begin + "class A implements A { f(): int => 1 }\nfunction main(): none {}"), "2: A is not an interface")
+  Assert.equal(errors(begin + "import class S from \"s.hpp\" as n::S implements I { f(): int }\nfunction g(s: S): I => s\nfunction main(): none {}"), "")
+  Assert.equal(errors(begin + "import class S from \"s.hpp\" as n::S implements I { g(): int }\nfunction main(): none {}"), "2: S does not implement I: has no method \"f\"")
+}
+
 export function testInterfaces(): none {
   i := "interface I { name: string; let n: int; f(x: int): int }\n"
   Assert.equal(errors(i + "class A implements I { name: string; n: int; f(x: int): int => x }\nfunction main(): none {}"), "2: A does not implement I: field \"n\" must be declared with \"let\"")
   Assert.equal(errors(i + "class A { name: string }\nfunction main(): none { a: I := A(\"\") }"), "3: Expected I, got A")
-  two := "interface N { f(): int }\nclass A { f(): int => 1 }\nclass B { f(): int => 2 }\n"
+  two := "interface N { f(): int }\nclass A implements N { f(): int => 1 }\nclass B implements N { f(): int => 2 }\n"
   Assert.equal(errors(two + "function g(n: N): int => case n { _: A -> 1 }\nfunction main(): none {}"), "4: case does not cover B")
   Assert.equal(errors(two + "function g(n: N): int => case n { _: A -> 1, _: B -> 2 }\nfunction main(): none {}"), "")
   Assert.equal(errors("interface I { f(x: int = 1): int }\nfunction main(): none {}"), "1: Defaults on interface methods are not supported yet")
   // An instance found while checking counts as an implementor too.
-  Assert.equal(errors(two + "class C<T> { f(): int => 3 }\nfunction g(n: N): int => case n { _: A -> 1, _: B -> 2 }\nfunction main(): none { println(C<int> {}.f()) }"), "5: case does not cover C<int>")
+  Assert.equal(errors(two + "class C<T> implements N { f(): int => 3 }\nfunction g(n: N): int => case n { _: A -> 1, _: B -> 2 }\nfunction main(): none { println(C<int> {}.f()) }"), "5: case does not cover C<int>")
 }
 
 export function testUnions(): none {
@@ -336,7 +363,7 @@ export function testAsyncArguments(): none {
   Assert.equal(source("class A { f: (): int }", "A", "A { f: (): int => 1 }"), begin + "\"A\" (line 3), whose field \"f\" is not an isolated function")
   Assert.equal(source("class A { f: isolated (): int }", "A", "A { f: (): int => 1 }"), "")
   Assert.equal(source("class A { n: int }; class B { weak a: A }", "B", "B { a: A { n: 1 } }"), begin + "\"B\" (line 3), whose field \"a\" is a weak reference")
-  Assert.equal(source("interface I { go(): int }; class A { go(): int => 1 }; class B { let n: int = 0; go(): int => 1 }", "I", "A { }"),
+  Assert.equal(source("interface I { go(): int }; class A implements I { go(): int => 1 }; class B implements I { let n: int = 0; go(): int => 1 }", "I", "A { }"),
     begin + "\"I\" (line 3), which may be a \"B\", whose field \"n\" can change")
   Assert.equal(source("let n = 0; class A { destructor { n += 1 } }", "A", "A { }"), begin + "\"A\" (line 3), where the destructor of \"A\" uses the module value \"n\", which can change")
 }

@@ -24,7 +24,7 @@ export interface RandomSource {
 }
 
 // Secure, unseeded randomness from the platform, as `randomInt` uses.
-export class SecureRandom {
+export class SecureRandom implements RandomSource {
   nextInt(bound: int): int {
     checkBound(bound)
     return randomInt(bound)
@@ -37,7 +37,7 @@ export class SecureRandom {
 // `state` is the generator's whole state. Save it to resume the sequence
 // later with `SeededRandom { state: saved }`; a fresh generator's state is its
 // seed, and any long is a valid seed.
-export class SeededRandom {
+export class SeededRandom implements RandomSource {
   let state: long
 
   static seeded(seed: long): SeededRandom => SeededRandom { state: seed }
@@ -79,7 +79,7 @@ export class SeededRandom {
 //
 //   values := ScriptedRandom.values([0, 3, 1])   // what nextInt returns
 //   dice := ScriptedRandom.rolls([6, 6, 1])      // die faces, for rollDie
-export class ScriptedRandom {
+export class ScriptedRandom implements RandomSource {
   private queued: int[] = []
   private let next = 0
   // Whether the script holds die faces (1-based) rather than nextInt values.

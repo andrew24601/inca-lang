@@ -132,10 +132,9 @@ function started<T>(call: (): T): Promise<T> {
   return Promise<T> { outcome, work }
 }
 
-// What is posted to a handler, whatever its type. An interface without members
-// would fit every class of the program, and change with each of them.
-interface Letter { isLetter(): bool }
-class LetterOf<T> implements Letter { value: T; isLetter(): bool => true }
+// What is posted to a handler, whatever its type.
+interface Letter { }
+class LetterOf<T> implements Letter { value: T }
 
 // A function of the main thread that any thread may post values to. It holds no
 // reference to the function, which only the main thread may touch. The checker

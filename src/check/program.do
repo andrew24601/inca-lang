@@ -70,6 +70,8 @@ export class ClassInfo {
   // answer matters. These lists are for resolving declarations.
   let fields: FieldInfo[] = []
   let methods: FunctionInfo[] = []
+  // The interfaces after "implements".
+  interfaces: Type[] = []
   log: Recorder
 
   field(name: string): FieldInfo | none { ask("member", name); return fields.find(=> it.name == name) }
@@ -492,7 +494,7 @@ export class Program {
         }
         given := bindings.get(names[index]) else { continue }
         wanted := resolveType(annotation, owner, bindings)
-        if !meets(given, wanted) { error(module, span, "${typeName(given)} cannot be ${names[index]}, which must be ${typeName(wanted)}") }
+        if !meets(given, wanted) { error(module, span, "${typeName(given)} cannot be ${names[index]}, which must be ${typeName(wanted)}${undeclared(given, wanted)}") }
       }
     })
   }
@@ -570,7 +572,9 @@ export class Program {
     return target.kind == .Interface && conforms(from, target)
   }
 
-  // Matches a class or another interface against an interface's members.
+  // Whether a class or struct names the interface and has its members. One
+  // interface is never another: a class behind the first need not name the
+  // second, whose dispatch would then not know it.
   conforms(from: Type, target: Type): bool {
     fact := "${from.key} ${target.key}"
     if unit := log.unit { unit.questions.add("conforms" + SEPARATOR + from.key + SEPARATOR + target.key) }
@@ -578,17 +582,33 @@ export class Program {
     paused := log.pause()
     // Members can refer back to the same question; assume yes meanwhile.
     conformity.set(fact, true)
-    answer := mismatch(from, target) == ""
+    answer := declares(from, target) && mismatch(from, target) == ""
     conformity.set(fact, answer)
     log.resume(paused)
     return answer
   }
 
-  // The first member that does not match, or "".
+  private declares(from: Type, target: Type): bool {
+    class_ := classes.get(from.key) else { return false }
+    return class_.interfaces.some((it): bool => it.is_(target))
+  }
+
+  // What to add to an error about a class that is not the interface it was
+  // used as, if naming the interface is all that it lacks. Otherwise "".
+  undeclared(from: Type, target: Type): string {
+    if from.kind == .Optional { return undeclared(from.args[0], target) }
+    if target.kind == .Optional { return undeclared(from, target.args[0]) }
+    if target.kind != .Interface || from.kind != .Class && from.kind != .Struct { return "" }
+    if declares(from, target) || mismatch(from, target) != "" { return "" }
+    return "; ${typeName(from)} has its members, but does not say \"implements ${typeName(target)}\""
+  }
+
+  // The first member that a class lacks, or "".
   mismatch(from: Type, target: Type): string {
+    class_ := classes.get(from.key)!
     wanted := interfaces.get(target.key)!
     for field of wanted.fields {
-      found := memberField(from, field.name) else { return "has no field \"${field.name}\"" }
+      found := class_.field(field.name) else { return "has no field \"${field.name}\"" }
       same := if field.mutable then found.type_.is_(field.type_) else sameForm(found.type_, field.type_)
       if !same { return "field \"${field.name}\" is ${typeName(found.type_)}, not ${typeName(field.type_)}" }
       if found.private_ { return "field \"${field.name}\" is private" }
@@ -596,7 +616,7 @@ export class Program {
       if field.readonly_ && !found.readonly_ { return "field \"${field.name}\" must be readonly" }
     }
     for method of wanted.methods {
-      found := memberMethod(from, method.name) else { return "has no method \"${method.name}\"" }
+      found := class_.method(method.name) else { return "has no method \"${method.name}\"" }
       let same = found.params.length == method.params.length && !found.static_ && !found.private_ && sameForm(found.result, method.result)
       if same { for index of 0..<method.params.length { if !found.params[index].type_.is_(method.params[index].type_) { same = false } } }
       if !same { return "method \"${method.name}\" has a different signature" }
@@ -604,12 +624,7 @@ export class Program {
     return ""
   }
 
-  private memberField(from: Type, name: string): FieldInfo | none =>
-    if class_ := classes.get(from.key) then class_.field(name) else interfaces.get(from.key)!.field(name)
-  private memberMethod(from: Type, name: string): FunctionInfo | none =>
-    if class_ := classes.get(from.key) then class_.method(name) else interfaces.get(from.key)!.method(name)
-
-  // Every class that has the interface's members, in a stable order.
+  // Every class that implements the interface, in a stable order.
   implementors(interface_: Type): string[] {
     if unit := log.unit { unit.questions.add("implementors" + SEPARATOR + interface_.key) }
     paused := log.pause()
@@ -651,7 +666,6 @@ export function loadProgram(resolver: ModuleResolver, entry: string): Program {
   if known := resolver.find(STANDARD + "prelude.inca") { program.prelude = loadModule(program, known) }
   program.entry = loadModule(program, source)
   for module of program.modules { resolveImports(program, module) }
-  // Interfaces first, so that classes can be matched against them.
   for module of program.modules { declareMembers(program, module) }
   program.membersReady = true
   let index = 0
@@ -661,7 +675,6 @@ export function loadProgram(resolver: ModuleResolver, entry: string): Program {
     declareClass(program, class_)
     index += 1
   }
-  for _, class_ of program.classes { checkImplements(program, class_) }
   return program
 }
 
@@ -951,6 +964,17 @@ function declareClass(program: Program, class_: ClassInfo): none {
   if class_.declared { return }
   class_.declared = true
   module := class_.module
+  for wanted of class_.declaration.implements_ {
+    target := program.resolveType(wanted, module, class_.bindings)
+    if target.isUnknown() { continue }
+    if target.kind != .Interface { program.error(module, wanted.span, "${typeName(target)} is not an interface"); continue }
+    class_.interfaces.push(target)
+    // Once every declaration is known. Instances can come at any time.
+    program.defer((): none => {
+      problem := program.mismatch(class_.type_, target)
+      if problem != "" { program.error(module, wanted.span, "${typeName(class_.type_)} does not implement ${typeName(target)}: ${problem}") }
+    })
+  }
   for field of class_.declaration.fields {
     let type_ = simple(.Unknown)
     if annotation := field.type_ { type_ = program.resolveType(annotation, module, class_.bindings) }
@@ -995,16 +1019,6 @@ function declareClass(program: Program, class_: ClassInfo): none {
 export function isCaller(value: Expression | none): bool {
   given := value else { return false }
   return case given { _: CallerExpression -> true, _ -> false }
-}
-
-function checkImplements(program: Program, class_: ClassInfo): none {
-  for wanted of class_.declaration.implements_ {
-    target := program.resolveType(wanted, class_.module, class_.bindings)
-    if target.isUnknown() { continue }
-    if target.kind != .Interface { program.error(class_.module, wanted.span, "${typeName(target)} is not an interface"); continue }
-    problem := program.mismatch(class_.type_, target)
-    if problem != "" { program.error(class_.module, wanted.span, "${typeName(class_.type_)} does not implement ${typeName(target)}: ${problem}") }
-  }
 }
 
 // The type of a field declared by its value alone, such as `let pool = Pool {}`.

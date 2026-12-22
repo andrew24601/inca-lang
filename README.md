@@ -112,6 +112,9 @@ working directory. Run `inca` alone for every option. Output goes to
 The compiler is written in the part of the language that Doof and Inca share,
 so either can build it.
 
+All work goes onto `main`. Work begun on another branch is merged into it as
+soon as it is done and `scripts/test.sh` passes.
+
 ```sh
 scripts/test.sh                  # every check; needs doof and Clang
 scripts/self-host.sh --release   # Inca builds itself twice; the C must match

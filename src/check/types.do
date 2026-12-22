@@ -8,7 +8,7 @@ export enum Kind {
   None, Never,
   Bool, Byte, Int, Long, Float, Double, Char, String,
   Class, Struct, Enum,
-  // A pointer to any class that has the interface's members.
+  // A pointer to any class that implements the interface.
   Interface,
   // Two or more alternatives; absence is always an Optional around it.
   Union,

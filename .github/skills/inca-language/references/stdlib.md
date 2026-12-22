@@ -149,7 +149,7 @@ Nesting deeper than 10,000 levels is refused.
 ## std/random
 
 `random(): double`, `randomInt(n | range)` (secure).
-`RandomSource` interface (`nextInt(bound)`): `SecureRandom`,
+`RandomSource` interface (`nextInt(bound)`; your own sources say `implements RandomSource`): `SecureRandom`,
 `SeededRandom.seeded(seed: long)` (`nextLong`, `nextInt`, `nextDouble`, `split`),
 `ScriptedRandom.values([...])` / `.rolls([...])` for tests.
 Helpers: `rollDie`, `rollDice`, `chance(source, num, den)`, `shuffle(items, source)`, `pick(items, source)`.

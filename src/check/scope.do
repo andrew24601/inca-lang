@@ -98,5 +98,5 @@ export class Body {
   }
 
   mismatch(span: SourceSpan, actual: Type, expected: Type): Node =>
-    bad(span, "Expected ${typeName(expected)}, got ${typeName(actual)}")
+    bad(span, "Expected ${typeName(expected)}, got ${typeName(actual)}${program.undeclared(actual, expected)}")
 }

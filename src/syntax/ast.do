@@ -636,7 +636,7 @@ export class InterfaceDeclaration {
   fields: InterfaceField[]
   methods: FunctionDeclaration[]
   // Static members form a contract for type-parameter bounds (`T.zero()`); they
-  // never take part in structural instance matching.
+  // are no part of what a class must have to implement it.
   staticFields: InterfaceField[] = []
   staticMethods: FunctionDeclaration[] = []
   exported: bool

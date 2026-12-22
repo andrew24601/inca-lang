@@ -51,6 +51,8 @@ in `.hpp`. The compiler writes one C++ file per importing module to convert
 arguments and results; only that file includes the headers. A program with no
 C++ imports needs no C++ compiler.
 
+- An imported class can implement interfaces:
+  `import class Shop from "shop.hpp" as store::Shop implements Counted { ... }`.
 - `doof_runtime.hpp` is a small stand-in for Doof's runtime: `Result`,
   `Success`, `Failure`, `callback`, `panic`. C++ code cannot use more of it.
 - Numbers, `bool`, `char`, strings, imported classes, arrays of those, and

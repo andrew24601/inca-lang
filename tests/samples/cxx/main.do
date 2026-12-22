@@ -2,6 +2,7 @@
 import { Item, Shop, joined, openCount, reversed, shout, sum } from "./native"
 
 interface Named { name(): string }
+class Label implements Named { item: Item; name(): string => item.name() }
 class Shelf { item: Item; let spare: Item | none = none }
 
 function describe(named: Named): string => "<${named.name()}>"
@@ -15,7 +16,7 @@ function visit(): none {
   shop.add(Item.create("pear", 3))
   apple.setPrice(9)
   println("${shop.owner()} ${log}${shop.names()} ${shop.total((name, price) => price * 2 + name.length)}")
-  for item of shop.items() { println("${item.name()} ${item.price()} ${describe(item)}") }
+  for item of shop.items() { println("${item.name()} ${item.price()} ${describe(Label { item })}") }
   shelf := Shelf { item: apple }
   println(shelf.spare?.name() ?? "empty")
   shelf.spare = Item.create("plum", 1)

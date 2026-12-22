@@ -29,7 +29,7 @@ added later, when the other edits took up to 0.02 s longer than shown.
 | Add a defaulted parameter, with 5 callers | 6 | 6 | 0.29 s |
 | Grow a struct within its spare room | 1 | 1 | 0.27 s |
 | Grow a struct beyond it, with 214 holders | 215 | 215 | 0.76 s |
-| Add a class that fits an interface | 3 | 5 | 0.33 s |
+| Add a class that implements an interface | 3 | 5 | 0.33 s |
 | Use a generic function with a new type | 2 | 2 | 0.28 s |
 | Change a generic function's body, with 2 instances | 3 | 2 | 0.28 s |
 | Add a method to a class behind an interface | 1 | 1 | 0.28 s |

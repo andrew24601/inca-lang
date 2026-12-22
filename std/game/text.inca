@@ -45,7 +45,7 @@ export interface BitmapFontMetrics {
   kerning(first: int, second: int): int
 }
 
-export class BitmapFontData {
+export class BitmapFontData implements BitmapFontMetrics {
   readonly lineHeight: int
   readonly base: int
   readonly scaleWidth: int
@@ -71,7 +71,7 @@ export class BitmapFontData {
   }
 }
 
-export class BitmapFont {
+export class BitmapFont implements BitmapFontMetrics {
   readonly lineHeight: int
   readonly base: int
   readonly scaleWidth: int

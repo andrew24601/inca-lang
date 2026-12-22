@@ -15,7 +15,7 @@ class Holder {
 
 struct Base { left: int; right: int = 2; noisy: Noisy | none = none }
 struct Wide { left: int = 10; right: int = 20; far: int = 30; noisy: Noisy | none = none }
-class Card { name: string; rank: int; kind: "card" }
+class Card implements Named { name: string; rank: int; kind: "card" }
 class Box<T> { value: T; label: string = "box" }
 
 function base(): Base { println("base read"); return Base { left: 7, noisy: Noisy { name: "shared" } } }

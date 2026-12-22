@@ -4,7 +4,7 @@ struct Point { x: int; y: int }
 
 interface Positioned { at: Point; move(by: Point): Point }
 
-class Pin {
+class Pin implements Positioned {
   let at: Point
   move(by: Point): Point {
     at = Point { x: at.x + by.x, y: at.y + by.y }

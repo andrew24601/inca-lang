@@ -9,7 +9,7 @@ export interface Shape {
 export interface Named { name: string }
 export interface Sized { size(): int }
 export interface Tagged { tag(): int }
-export class Circle {
+export class Circle implements Shape, Named, Sized {
   id: Id
   name: string
   let scale: int = 1
@@ -19,7 +19,7 @@ export class Circle {
   area(): int => radius * radius * scale
   at(): Point => Point { x: radius, y: id }
 }
-export class Square {
+export class Square implements Shape {
   id: Id
   let scale: int = 1
   side: int = 3

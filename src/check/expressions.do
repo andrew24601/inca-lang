@@ -1053,7 +1053,7 @@ export class Patterns {
       tests.push(PatternTest { kind: .Is, type_ })
       return body.define(pattern.name, type_, false, pattern.span)
     }
-    if !type_.isUnknown() { body.error(pattern.span, "${typeName(subject)} is never ${typeName(type_)}") }
+    if !type_.isUnknown() { body.error(pattern.span, "${typeName(subject)} is never ${typeName(type_)}${body.program.undeclared(type_, subject)}") }
     return none
   }
 

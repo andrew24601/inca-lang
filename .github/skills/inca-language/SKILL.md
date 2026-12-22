@@ -63,6 +63,8 @@ Exit status: 0 success, 1 compile/test failure, 2 bad usage. Errors print as
 - Plain `if x != none` does not narrow; bind instead: `if v := maybe { ... }`.
 - Integer division is `\`; `/` needs a floating operand. Dividing by zero with
   `\` or `%` panics. Integer overflow wraps.
+- A class must say `implements I` to be used as an `I`; matching members are not
+  enough (unlike Doof).
 - Classes are reference counted; break cycles with `weak`.
 - Operands and arguments are evaluated strictly left to right.
 

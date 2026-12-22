@@ -197,7 +197,9 @@ export function pick<T>(items: T[], index: int): T => items[index % items.length
   let list = ""
   let arms = ""
   for e of 0..<EFFECTS {
-    files.set("effects/e${e}.do", `export class Effect${e} {
+    files.set("effects/e${e}.do", `import { Effect } from "./effect"
+
+export class Effect${e} implements Effect {
   name: string
   let power: int = ${e}
   let uses: int = 0

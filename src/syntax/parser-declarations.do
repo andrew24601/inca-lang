@@ -208,6 +208,15 @@ function parseParameters(parser: Parser): Parameter[] {
   return params
 }
 
+function parseImplements(parser: Parser): NamedType[] {
+  let implements_: NamedType[] = []
+  if parser.match(TokenType.Implements) {
+    implements_.push(parser.parseNamedType())
+    while parser.match(TokenType.Comma) { implements_.push(parser.parseNamedType()) }
+  }
+  return implements_
+}
+
 export function parseClass(parser: Parser, exported: bool, private_: bool): Statement {
   start := parser.location()
   struct_ := parser.check(TokenType.Struct)
@@ -216,11 +225,7 @@ export function parseClass(parser: Parser, exported: bool, private_: bool): Stat
   description := parseDescription(parser)
   parsedTypeParams := parseTypeParameters(parser)
   typeParams := parsedTypeParams.names
-  let implements_: NamedType[] = []
-  if parser.match(TokenType.Implements) {
-    implements_.push(parser.parseNamedType())
-    while parser.match(TokenType.Comma) { implements_.push(parser.parseNamedType()) }
-  }
+  implements_ := parseImplements(parser)
   parser.expect(TokenType.LeftBrace)
 
   let fields: ClassField[] = []
@@ -538,6 +543,7 @@ function parseNativeClass(parser: Parser, exported: bool, isolated_: bool, start
   parser.expect(TokenType.Class)
   name := parser.text(parser.expect(TokenType.Identifier))
   binding := parseNativeBinding(parser)
+  implements_ := parseImplements(parser)
   parser.expect(TokenType.LeftBrace)
   let fields: ClassField[] = []
   let methods: FunctionDeclaration[] = []
@@ -552,7 +558,7 @@ function parseNativeClass(parser: Parser, exported: bool, isolated_: bool, start
   }
   parser.expect(TokenType.RightBrace)
   return ClassDeclaration {
-    kind: "class-declaration", name, typeParams: [], implements_: [], fields, methods,
+    kind: "class-declaration", name, typeParams: [], implements_, fields, methods,
     exported, private_: false, native_: true, nativeIsolated: isolated_, nativeHeader: binding.header, nativeCppName: binding.cppName,
     span: parser.span(start),
   }

@@ -8,7 +8,7 @@ export interface Shape {
 
 export interface Named { name: string }
 
-export class Circle implements Shape {
+export class Circle implements Shape, Named {
   name: string
   radius: double
   let scale: double = 1.0
@@ -17,7 +17,7 @@ export class Circle implements Shape {
   describe(prefix: string): string => "${prefix}circle ${name}"
 }
 
-export class Square {
+export class Square implements Shape, Named {
   name: string
   side: double
   let scale: double = 2.0
@@ -28,4 +28,4 @@ export class Square {
   }
 }
 
-export class Label { name: string }
+export class Label implements Named { name: string }

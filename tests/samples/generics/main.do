@@ -9,7 +9,7 @@ type Handler<T> = (value: T): string
 interface Reader<V> { read(): V }
 interface Sized { size(): int }
 class Constant<T> implements Reader<T> { value: T; read(): T => value }
-class Words { text: string; read(): string => text; size(): int => text.length }
+class Words implements Reader<string>, Sized { text: string; read(): string => text; size(): int => text.length }
 
 function identity<T>(value: T): T => value
 function readOne<T: Reader<int>>(reader: T): int => reader.read()

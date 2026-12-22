@@ -24,5 +24,11 @@ echo '// changed' >>shop.hpp
 expect "the C++ header" native_1bridge
 echo '// changed' >>native.do
 expect "a comment beside the imports"
+perl -0pi -e 's/import class Item (from "shop.hpp" as shop::Item) /import class Item $1 implements Named /; s/^/import { Named } from ".\/named"\n/' native.do
+echo 'export interface Named { name(): string }' >named.do
+perl -0pi -e 's/interface Named \{.*?\n/import { Named } from ".\/named"\n/; s/class Label .*?\n//; s/Label \{ item \}/item/' main.do
+"$root/build/inca" build main.do -o out >log 2>&1 || { echo "FAILED: a C++ class behind an interface"; cat log; exit 1; }
+out/dev/program >implementing
+cmp -s said implementing || { echo "FAILED: a C++ class behind an interface prints something else"; diff said implementing; exit 1; }
 if cmp -s before said; then echo "FAILED: the edit did not reach the program"; exit 1; fi
 echo "passed: edits around C++"
