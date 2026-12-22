@@ -99,8 +99,10 @@ function isSetTypeName(name: string): bool { return name == "Set" || name == "Re
 
 function parsePrimaryType(parser: Parser): TypeAnnotation {
   start := parser.location()
+  isolated_ := parser.match(TokenType.Isolated)
+  if isolated_ && !parser.check(TokenType.LeftParen) { parser.fail("Expected a function type after isolated") }
   if parser.check(TokenType.LeftParen) {
-    if parser.peek(1).kind != TokenType.RightParen && !(parser.peek(1).kind == TokenType.Identifier && parser.peek(2).kind == TokenType.Colon) {
+    if !isolated_ && parser.peek(1).kind != TokenType.RightParen && !(parser.peek(1).kind == TokenType.Identifier && parser.peek(2).kind == TokenType.Colon) {
       parser.advance()
       inner := parseTypeAnnotation(parser)
       parser.expect(TokenType.RightParen)
@@ -119,7 +121,7 @@ function parsePrimaryType(parser: Parser): TypeAnnotation {
     parser.expect(TokenType.RightParen)
     parser.expect(TokenType.Colon)
     returnType := parseTypeAnnotation(parser)
-    return AstFunctionType { kind: "function-type", params, returnType, span: parser.span(start) }
+    return AstFunctionType { kind: "function-type", isolated_, params, returnType, span: parser.span(start) }
   }
   kind := parser.current().kind
   if kind != TokenType.Identifier && kind != TokenType.None && kind != TokenType.Void && kind != TokenType.Null {

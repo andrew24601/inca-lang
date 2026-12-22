@@ -94,13 +94,109 @@ static void test_weak(void) {
   target->next = NULL;
   inca_weak *first = inca_weak_of(target), *second = inca_weak_of(target);
   node *held = inca_weak_get(first);
-  CHECK(held == target && inca_weak_alive(second));
+  CHECK(held == target && first == second);
   inca_release(held);
   inca_release(target);
-  CHECK(!inca_weak_alive(first) && inca_weak_get(second) == NULL);
+  CHECK(inca_weak_get(first) == NULL && inca_weak_get(second) == NULL);
   inca_release(first);
   inca_release(second);
-  CHECK(inca_weak_alive(NULL) && inca_weak_get(NULL) == NULL);
+  CHECK(inca_weak_get(NULL) == NULL);
+}
+
+// Work that fights over one object: its count, and weak references to it.
+typedef struct { inca_function function; node *shared; inca_weak *watch; int depth; int64_t *sum; int64_t result; } job;
+static void drop_job(void *p) { job *j = p; __atomic_store_n(j->sum, j->result, __ATOMIC_RELAXED); inca_release(j->shared); inca_release(j->watch); }
+static const inca_type job_type = {"job", drop_job};
+static int64_t start_job(node *shared, inca_weak *watch, int depth, int64_t *sum);
+static void run_job(job *j) {
+  for (int i = 0; i < 300; i++) {
+    inca_weak *weak = j->shared ? inca_weak_of(j->shared) : NULL;
+    node *held = inca_weak_get(j->watch);
+    if (held) { inca_retain(held); inca_release(held); j->result++; }
+    inca_release(held);
+    inca_release(weak);
+    node *mine = inca_new(&node_type, sizeof(node));
+    weak = inca_weak_of(mine);
+    inca_release(mine);
+    inca_release(weak);
+  }
+  if (!j->depth) return;
+  // Waits for work of its own, which has to run even if every thread waits.
+  int64_t sums[3], works[3];
+  for (int i = 0; i < 3; i++) works[i] = start_job(j->shared, j->watch, j->depth - 1, &sums[i]);
+  for (int i = 2; i >= 0; i--) { inca_work_finish(works[i]); inca_work_forget(works[i]); j->result += sums[i]; }
+}
+static int64_t start_job(node *shared, inca_weak *watch, int depth, int64_t *sum) {
+  job *j = inca_new(&job_type, sizeof(job));
+  j->function.call = (void (*)(void))run_job;
+  j->shared = shared; j->watch = watch; j->depth = depth; j->sum = sum;
+  inca_retain(shared); inca_retain(watch);
+  int64_t work = inca_work_start(&j->function);
+  inca_release(j);
+  return work;
+}
+static void test_threads(void) {
+  node *shared = inca_new(&node_type, sizeof(node));
+  inca_weak *watch = inca_weak_of(shared);
+  static int64_t sums[12];
+  int64_t works[12];
+  for (int i = 0; i < 12; i++) works[i] = start_job(shared, watch, 3, &sums[i]);
+  for (int i = 0; i < 12; i++) {
+    inca_work_finish(works[i]);
+    inca_work_forget(works[i]);
+    CHECK(sums[i] == 300 * 40);
+  }
+  inca_release(shared);
+  CHECK(inca_weak_get(watch) == NULL);
+  inca_release(watch);
+  // The last reference goes away while others look for the object.
+  for (int round = 0; round < 200; round++) {
+    node *brief = inca_new(&node_type, sizeof(node));
+    inca_weak *weak = inca_weak_of(brief);
+    for (int i = 0; i < 4; i++) works[i] = start_job(i ? NULL : brief, weak, 0, &sums[i]);
+    inca_release(brief);
+    inca_release(weak);
+    // Forgetting work that has not run yet must not stop it.
+    inca_work_forget(works[2]);
+    for (int i = 0; i < 4; i++) { if (i != 2) { inca_work_finish(works[i]); inca_work_forget(works[i]); } }
+  }
+}
+
+// Work posts to the main thread, which also learns when the work is over.
+typedef struct { inca_function function; int64_t handler; inca_object *object; } poster;
+static void drop_poster(void *p) { poster *j = p; inca_main_drop(j->handler); inca_release(j->object); }
+static const inca_type poster_type = {"poster", drop_poster};
+static void run_poster(poster *j) { for (int i = 0; i < 100; i++) inca_main_post(j->handler, j->object); }
+static int received, completed;
+static void receive(inca_function *f, void *object) { (void)f; CHECK(object); received++; }
+static void complete(inca_function *f) { (void)f; completed++; }
+static void drop_nothing(void *p) { (void)p; }
+static const inca_type plain_type = {"plain", drop_nothing};
+static inca_function *plain(void (*call)(void)) {
+  inca_function *f = inca_new(&plain_type, sizeof *f);
+  f->call = call;
+  return f;
+}
+static void test_main_calls(void) {
+  CHECK(!inca_main_wait(-1) && !inca_main_expects() && inca_main_run() == 0);
+  inca_function *then = plain((void (*)(void))complete);
+  for (int i = 0; i < 40; i++) {
+    inca_function *function = plain((void (*)(void))receive);
+    poster *j = inca_new(&poster_type, sizeof *j);
+    j->function.call = (void (*)(void))run_poster;
+    j->handler = inca_main_keep(function);
+    j->object = inca_new(&node_type, sizeof(node));
+    inca_release(function);
+    int64_t work = inca_work_start(&j->function);
+    inca_release(j);
+    if (i % 3 == 0) inca_work_finish(work);
+    // The last ones are left for inca_work_quit.
+    inca_work_then(work, then);
+    inca_work_forget(work);
+    if (i == 29) while (inca_main_expects()) { CHECK(inca_main_wait(-1)); inca_main_run(); }
+    if (i == 29) CHECK(received == 3000 && completed == 30);
+  }
+  inca_release(then);
 }
 
 static void test_any(void) {
@@ -181,7 +277,12 @@ int main(void) {
     head = n;
   }
   inca_release(head);
-  CHECK(inca_live_objects == 0);
+  test_threads();
+  test_main_calls();
+  inca_work_quit(0);
+  CHECK(completed == 40 && received == 4000);
+  setenv("INCA_CHECK_LEAKS", "1", 1);
+  CHECK(inca_finish(0) == 0);
   puts("runtime ok");
   return 0;
 }

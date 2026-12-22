@@ -11,18 +11,18 @@
 
 import { parseInt } from "std/parse"
 import { AstLocation, SourceSpan } from "../syntax/ast"
-import { ASYNC, CALLS, MAKES, OMITS, TOUCHES, defaultKey, destructorKey } from "./effects"
+import { ASYNC, BETWEEN, CALLS, CROSSES, FUNCTION, MAKES, OMITS, REFUSES, TOUCHES, defaultKey, destructorKey } from "./effects"
 import { ClassInfo, FunctionInfo, GlobalInfo, Program, SEPARATOR } from "./program"
 import { CheckedModule } from "./tree"
-import { Type } from "./types"
+import { Type, crossingProblem } from "./types"
 
 export function checkIsolation(program: Program, modules: CheckedModule[]): none {
   lines: Map<string, string> := {}
-  asyncs: AsyncCall[] := []
+  apart: Apart[] := []
   for module of modules {
     for line of module.effects ?? noLines() {
       cut := line.indexOf(SEPARATOR)
-      if line.startsWith(ASYNC) { asyncs.push(AsyncCall { file: module.file, at: line.substring(1, cut), uses: line.substring(cut + 1) }) }
+      if line.startsWith(ASYNC) || line.startsWith(FUNCTION) { apart.push(Apart { file: module.file, async_: line.startsWith(ASYNC), at: line.substring(1, cut), uses: line.substring(cut + 1) }) }
       else { lines.set(line.substring(0, cut), line.substring(cut + 1)) }
     }
   }
@@ -33,16 +33,18 @@ export function checkIsolation(program: Program, modules: CheckedModule[]): none
     problem := judge.problem(uses)
     if problem != "" { program.error(function_.module, function_.declaration.span, "\"${functionTitle(function_)}\" is not isolated: it ${problem}") }
   }
-  for call of asyncs {
-    problem := judge.problem(call.uses)
-    if problem != "" { program.errorAt(call.file, call.span(), "This \"async\" call is not isolated: it ${problem}") }
+  for item of apart {
+    problem := judge.problem(item.uses)
+    if problem != "" { program.errorAt(item.file, item.span(), "This ${if item.async_ then "\"async\" work" else "function"} is not isolated: it ${problem}") }
   }
 }
 
 function noLines(): readonly string[] => []
 
-class AsyncCall {
+// An `async` call, or a function whose type is isolated.
+class Apart {
   file: string
+  async_: bool
   // Line and column.
   at: string
   uses: string
@@ -100,12 +102,24 @@ class Judge {
             if field.default_ == none || given.contains(field.name) { continue }
             visit(defaultKey(class_.type_.key, field.name), "${current.path}makes a \"${class_.name}\"${where_}, where the default of \"${field.name}\" ")
           }
+        } else if kind == REFUSES { return current.path + subject.replace(BETWEEN, where_) }
+        else if kind == CROSSES {
+          cut := subject.indexOf(BETWEEN)
+          label := "${current.path}${subject.substring(0, cut)}${where_}"
+          type_ := typeNamed(subject.substring(cut + BETWEEN.length)) else { continue }
+          within: string[] := []
+          problem := crossing(type_, "", within)
+          if problem != "" { return label + problem }
+          // Whichever thread lets go of it last destroys it.
+          for key of within { visit(destructorKey(key), "${label}, where the destructor of \"${titleOf(key)}\" ") }
         } else if kind == CALLS {
           called := program.functions.get(subject) else { continue }
           for target of targets(called) {
             declaration := target.declaration
             if declaration.isolated_ { continue }
             path := "${current.path}calls \"${functionTitle(target)}\"${where_}, which "
+            // What the prelude imports this way is behind "onMain" and "onComplete".
+            if declaration.native_ && target.module.file == (program.prelude?.file ?? "") { return current.path + "only the main thread may use" }
             if declaration.native_ { return path + "is imported without \"isolated\"" }
             visit(target.key, path)
           }
@@ -126,6 +140,39 @@ class Judge {
       if method := program.functions.get("${class_}.${called.name}") { found.push(method) }
     }
     return found
+  }
+
+  private typeNamed(key: string): Type | none {
+    if class_ := program.classes.get(key) { return class_.type_ }
+    if interface_ := program.interfaces.get(key) { return interface_.type_ }
+    return none
+  }
+
+  private titleOf(key: string): string => if class_ := program.classes.get(key) then class_.name else key
+
+  // Why two threads may not use a value of a named type at once, or "".
+  // `within` collects the types this depends on.
+  private crossing(type_: Type, trail: string, within: string[]): string {
+    if within.contains(type_.key) { return "" }
+    within.push(type_.key)
+    if type_.kind == .Interface {
+      for key of program.implementors(type_) {
+        problem := crossing(program.classes.get(key)!.type_, trail, within)
+        if problem != "" { return "${if trail == "" then ", which" else ", whose field \"${trail}\""} may be a \"${titleOf(key)}\"${problem}" }
+      }
+      return ""
+    }
+    class_ := program.classes.get(type_.key)!
+    if class_.declaration.native_ {
+      return if class_.declaration.nativeIsolated then "" else (if trail == "" then ", which " else ", whose field \"${trail}\" ") + "is imported without \"isolated\""
+    }
+    for field of class_.fields {
+      path := if trail == "" then field.name else "${trail}.${field.name}"
+      if field.mutable { return ", whose field \"${path}\" can change" }
+      problem := crossingProblem(field.type_, path, (inner, at) => crossing(inner, at, within))
+      if problem != "" { return problem }
+    }
+    return ""
   }
 
   // Whether nothing in a value of this type can change. `within` holds the

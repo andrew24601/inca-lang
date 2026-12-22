@@ -37,6 +37,8 @@ export class UnionType {
 
 export class AstFunctionType {
   kind: string
+  // `isolated (x: int): int`: may be passed to another thread and run there.
+  isolated_: bool = false
   params: FunctionTypeParam[]
   returnType: TypeAnnotation
   span: SourceSpan

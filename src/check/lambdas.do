@@ -9,6 +9,8 @@ import { Body } from "./scope"
 import { Capture, Evaluate, LambdaNode, Local, LocalValue, Node, ProgramCall, Return, Step, ValueCall } from "./tree"
 import { Type, functionOf, hasUnknown, simple, typeName } from "./types"
 
+readonly PROMISE = "@std/prelude:Promise<"
+
 export function checkLambda(body: Body, lambda: LambdaExpression, signature: Type | none): Node {
   inner := Body {
     program: body.program, module: body.module, class_: body.class_, hasThis: body.hasThis, result: simple(.Unknown), scopes: [{}],
@@ -71,8 +73,9 @@ export function checkLambda(body: Body, lambda: LambdaExpression, signature: Typ
     }
   }
   if inner.result.isUnknown() { return body.unknown() }
+  wanted := signature?.isIsolated() ?? false
   return LambdaNode {
-    type_: functionOf(params.map<Type>((param): Type => param.type_), inner.result, names), params,
+    type_: functionOf(params.map<Type>((param): Type => param.type_), inner.result, names, wanted), params, isolated_: if wanted then lambda.span else none,
     captures: inner.captures.map<Capture>((local): Capture => Capture { local }),
     this_: if inner.usesThis then body.class_!.type_ else none, body: steps,
   }
@@ -103,10 +106,52 @@ export function functionValue(body: Body, given: FunctionInfo, receiver: Node | 
   call := ProgramCall { type_: function_.result, key: function_.key, receiver: target, args, line: span.start.line }
   let step: Step = Return { value: call }
   if function_.result.kind == .None || function_.result.kind == .Never { step = Evaluate { value: call } }
+  wanted := expected?.isIsolated() ?? false
   return LambdaNode {
-    type_: functionOf(params.map<Type>((param): Type => param.type_), function_.result, function_.params.map((param): string => param.name)),
+    type_: functionOf(params.map<Type>((param): Type => param.type_), function_.result, function_.params.map((param): string => param.name), wanted),
+    isolated_: if wanted then span else none,
     params, captures, this_: none, body: [step],
   }
+}
+
+// The function that an `async` block becomes.
+export function asyncBlock(body: Body, block: Block, expected: Type | none): Node {
+  inner := Body {
+    program: body.program, module: body.module, class_: body.class_, hasThis: body.hasThis, result: simple(.Unknown), scopes: [{}],
+    bindings: body.bindings, outer: body, inferring: true, asyncBlock: true,
+  }
+  if type_ := expected && type_.key.startsWith(PROMISE) && class_ := body.program.classes.get(type_.key) {
+    inner.result = class_.args[0]
+    inner.inferring = false
+  }
+  let steps: Step[] = []
+  completes := checkBlock(inner, block, steps)
+  // Without any "yield", the promise only tells that the work is over.
+  if inner.inferring { inner.result = simple(if completes then .None else .Never) }
+  else if completes && inner.result.kind != .None && !inner.result.isUnknown() { return body.bad(block.span, "This async block can end without yielding a value") }
+  if inner.result.isUnknown() { return body.unknown() }
+  return LambdaNode {
+    type_: functionOf([], inner.result, []), params: [], captures: inner.captures.map<Capture>((local): Capture => Capture { local }),
+    this_: if inner.usesThis then body.class_!.type_ else none, body: steps,
+  }
+}
+
+// A function that makes a call whose receiver and arguments are worked out now.
+// What was omitted is left to the call.
+export function laterCall(body: Body, call: ProgramCall): Node {
+  let captures: Capture[] = []
+  held := (value: Node | none): Node | none => {
+    given := value else { return none }
+    local := body.hidden(given.type_)
+    captures.push(Capture { local, value: given })
+    return LocalValue { type_: local.type_, local }
+  }
+  receiver := held(call.receiver)
+  args := call.args.map<Node | none>((argument): Node | none => held(argument))
+  later := ProgramCall { type_: call.type_, key: call.key, receiver, args, line: call.line }
+  let step: Step = Return { value: later }
+  if call.type_.kind == .None || call.type_.kind == .Never { step = Evaluate { value: later } }
+  return LambdaNode { type_: functionOf([], call.type_, []), params: [], captures, this_: none, body: [step] }
 }
 
 export function callValue(body: Body, callee: Node, call: CallExpression): Node {

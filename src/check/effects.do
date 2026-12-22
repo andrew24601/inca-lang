@@ -5,6 +5,7 @@
 // A unit's lines are saved with it, so that a later build can judge functions
 // that it did not check. Nothing generated depends on them.
 
+import { SourceSpan } from "../syntax/ast"
 import { SEPARATOR } from "./program"
 import {
   CheckedDefault, CheckedModule, Clause, Construct, Declare, LambdaNode, Node, PatternTest, ProgramCall, Step,
@@ -14,6 +15,7 @@ import {
   PayloadValue, RangeBound, RangeValue, ReadWeak, Recast, Return, RuntimeCall, ScalarLiteral, ShortCircuit, TextLiteral, ThisValue, ToText,
   UnaryNode, Unwrap, Update, ValueCall, While, Widen,
 } from "./tree"
+import { Type, crossingProblem, typeName } from "./types"
 
 // Kinds of use, which begin a use's text. The line in the source comes next.
 export readonly CALLS = "c"
@@ -23,8 +25,19 @@ export readonly MAKES = "n"
 // A default that the callee's module supplies.
 export readonly OMITS = "d"
 
-// Begins the key of an `async` call, which has the rest of its position.
+// These describe a value that goes to another thread. Then, after BETWEEN,
+// comes the class it is or holds, or what is wrong with it.
+export readonly CROSSES = "x"
+export readonly REFUSES = "r"
+export readonly BETWEEN = " ~ "
+
+// Begin the key of an `async` call and of a function with an isolated type.
+// The rest is its position.
 export readonly ASYNC = "!"
+export readonly FUNCTION = "?"
+
+// Begins the key of every kind of `MainHandler`.
+readonly HANDLER = "@std/prelude:MainHandler<"
 
 export function defaultKey(owner: string, name: string): string => "${owner}#${name}"
 export function destructorKey(class_: string): string => class_ + ".~"
@@ -33,7 +46,8 @@ export function destructorKey(class_: string): string => class_ + ".~"
 // its uses.
 export function effectsOf(module: CheckedModule): string[] {
   lines: string[] := []
-  asyncs: Collector[] := []
+  // What is judged apart from the function it is in.
+  apart: Collector[] := []
   finish := (key: string, collector: Collector): none => {
     if collector.uses.size == 0 { return }
     let line = key
@@ -41,12 +55,12 @@ export function effectsOf(module: CheckedModule): string[] {
     lines.push(line)
   }
   collectValue := (key: string, value: Node): none => {
-    collector := Collector { asyncs }
+    collector := Collector { apart }
     collector.node(value)
     finish(key, collector)
   }
   collectSteps := (key: string, steps: Step[]): none => {
-    collector := Collector { asyncs }
+    collector := Collector { apart }
     collector.steps(steps)
     finish(key, collector)
   }
@@ -59,7 +73,7 @@ export function effectsOf(module: CheckedModule): string[] {
   for owner, steps of module.destructors { collectSteps(destructorKey(owner), steps) }
   // Reading a module value can lead to the functions in it.
   for global of module.globals { collectValue(global.key, global.value) }
-  for collector of asyncs { finish(collector.key, collector) }
+  for collector of apart { finish(collector.key, collector) }
   return lines
 }
 
@@ -67,8 +81,7 @@ class Collector {
   key: string = ""
   // Every use once, with the line it is first at, or 0.
   uses: Map<string, int> = {}
-  // What runs on its own, found on the way.
-  asyncs: Collector[]
+  apart: Collector[]
 
   private use(what: string, line: int): none { if !uses.has(what) { uses.set(what, line) } }
 
@@ -80,13 +93,40 @@ class Collector {
 
   private call(value: ProgramCall): none {
     use(CALLS + value.key, value.line)
+    // The main thread gets it, and whoever posted it may keep it.
+    if value.key.startsWith(HANDLER) && value.key.endsWith(".post") && posted := value.args[0] {
+      crosses(posted.type_, "posts a \"${typeName(posted.type_)}\"", value.line)
+    }
     for index of 0..<value.args.length { if value.args[index] == none { use(OMITS + defaultKey(value.key, "${index}"), value.line) } }
   }
 
-  // The caller works out the arguments of an `async` call. A function among
-  // them stays the caller's: the work may pass it on, but not run it.
-  private started(value: Node): none {
-    if call_ := value as ProgramCall { call(call_) } else { node(value) }
+  private begin(marker: string, span: SourceSpan): Collector {
+    inner := Collector { key: "${marker}${span.start.line}:${span.start.column}", apart }
+    apart.push(inner)
+    return inner
+  }
+
+  private crosses(type_: Type, label: string, line: int): none {
+    problem := crossingProblem(type_, "", (class_, trail) => {
+      use("${CROSSES}${label}${BETWEEN}${class_.key}", line)
+      return ""
+    })
+    if problem != "" { use("${REFUSES}${label}${BETWEEN}${problem}", line) }
+  }
+
+  // What a function takes along to another thread. An `async` call takes its
+  // arguments, which the caller has worked out. A block or lambda takes what it
+  // uses from around it.
+  private takes(function_: LambdaNode, span: SourceSpan, call_: bool): none {
+    line := span.start.line
+    for capture of function_.captures {
+      local := capture.local
+      label := if capture.value == none then "captures \"${local.name}\""
+        else "${if call_ then "passes" else "belongs to"} a \"${typeName(local.type_)}\""
+      if local.mutable { use("${REFUSES}${label}${BETWEEN}, which can be assigned", line) } else { crosses(local.type_, label, line) }
+    }
+    if this_ := function_.this_ { crosses(this_, "captures \"this\"", line) }
+    steps(function_.body)
   }
 
   node(value: Node): none {
@@ -99,14 +139,14 @@ class Collector {
       n: RangeValue -> { node(n.start); node(n.end) }
       n: RangeBound -> { node(n.range) }
       n: ProgramCall -> {
-        if span := n.async_ {
-          inner := Collector { key: "${ASYNC}${span.start.line}:${span.start.column}", asyncs }
-          for argument of n.args { if given := argument { inner.started(given) } }
-          asyncs.push(inner)
-        }
         call(n)
         maybe(n.receiver)
-        for argument of n.args { maybe(if n.async_ == none then argument else calledWith(argument)) }
+        for argument of n.args {
+          if span := n.async_ && given := argument && work := given as LambdaNode {
+            begin(ASYNC, span).takes(work, span, true)
+            for capture of work.captures { maybe(capture.value) }
+          } else { maybe(argument) }
+        }
       }
       n: RuntimeCall -> { nodes(n.args) }
       n: ArrayPush -> { node(n.array); node(n.value) }
@@ -144,22 +184,15 @@ class Collector {
       n: ReadWeak -> { node(n.value) }
       n: BlockValue -> { steps(n.steps); node(n.value) }
       // Whoever makes a function answers for what it does.
-      n: LambdaNode -> { for capture of n.captures { maybe(capture.value) }; steps(n.body) }
+      n: LambdaNode -> {
+        for capture of n.captures { maybe(capture.value) }
+        if span := n.isolated_ { begin(FUNCTION, span).takes(n, span, false) } else { steps(n.body) }
+      }
       n: ValueCall -> { node(n.callee); nodes(n.args) }
       n: MapValue -> { nodes(n.keys); nodes(n.values) }
       n: MapCall -> { node(n.map); nodes(n.args) }
       n: ArraySort -> { node(n.array); node(n.compare) }
     }
-  }
-
-  // The parts of an `async` call that run before it: all but the call.
-  private calledWith(value: Node | none): Node | none {
-    given := value else { return none }
-    call_ := given as ProgramCall else { return none }
-    let before: Node[] = []
-    if receiver := call_.receiver { before.push(receiver) }
-    for argument of call_.args { if item := argument { before.push(item) } }
-    return ArrayValue { type_: call_.type_, elements: before }
   }
 
   private step(value: Step): none {

@@ -1,0 +1,10 @@
+shout: AB
+twice: abab
+add: ab!cd
+plain AB plain abab
+ab!cd
+[10, 20, 30] [x!]
+done with shout
+done with twice
+done with add
+exit 0

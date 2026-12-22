@@ -1,14 +1,33 @@
-// Inca runtime library. Single threaded; see spec/differences.md.
+// Inca runtime library.
+//
+// Threads never share an object that can change, which the compiler checks. So
+// only reference counts, weak references and the work queue need care here.
 
 #include "inca.h"
 
 #include <ctype.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
 
 // ---- Objects ---------------------------------------------------------------
 
-int64_t inca_live_objects = 0;
+// What a thread keeps to itself.
+static _Thread_local struct {
+  // Objects made here, less those destroyed here.
+  int64_t objects;
+  int drop_depth;
+  // Dropping a long linked list recurses once per node. Past MAX_DROP_DEPTH,
+  // objects wait on a list (threaded through `refs`) and the outermost call
+  // frees them.
+  inca_object *waiting;
+  inca_catcher *catching;
+  // Whether this is a thread of the pool.
+  bool pooled;
+} own;
+enum { MAX_DROP_DEPTH = 500 };
 
 static void *checked_alloc(void *memory) {
   if (!memory) {
@@ -22,17 +41,13 @@ void *inca_new(const inca_type *type, size_t size) {
   inca_object *object = checked_alloc(calloc(1, size));
   object->type = type;
   object->refs = 1;
-  inca_live_objects++;
+  own.objects++;
   return object;
 }
 
-// Dropping a long linked list recurses once per node. Past this depth, objects
-// wait on a list (threaded through `refs`) and the outermost call frees them.
-enum { MAX_DROP_DEPTH = 500 };
-static int drop_depth = 0;
-static inca_object *waiting = NULL;
-
-// Weak references by the object they watch.
+// Weak references by the object they watch. `guard` protects these, and the
+// `target` and `next` of every weak reference.
+static pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
 static inca_weak **watchers = NULL;
 static size_t watcher_buckets = 0, watcher_count = 0;
 
@@ -44,7 +59,7 @@ static void unwatch(inca_weak *weak) {
   inca_weak **link = watcher_bucket(weak->target);
   while (*link != weak) link = &(*link)->next;
   *link = weak->next;
-  weak->target->refs &= ~INCA_WATCHED;
+  __atomic_fetch_and(&weak->target->refs, ~INCA_WATCHED, __ATOMIC_RELAXED);
   weak->target = NULL;
   if (--watcher_count == 0) {
     free(watchers);
@@ -55,7 +70,9 @@ static void unwatch(inca_weak *weak) {
 
 static void drop_weak(void *object) {
   inca_weak *weak = object;
+  pthread_mutex_lock(&guard);
   if (weak->target) unwatch(weak);
+  pthread_mutex_unlock(&guard);
 }
 static const inca_type weak_type = {"weak", drop_weak};
 
@@ -65,13 +82,33 @@ static inca_weak *watcher_of(const inca_object *target) {
   return weak;
 }
 
-inca_weak *inca_weak_of(void *pointer) {
-  inca_object *target = pointer;
-  if (!target) return NULL;
-  if (target->refs & INCA_WATCHED) {
+// Another thread may be about to destroy the object. If its count is already
+// zero, it is too late to keep it.
+static bool keep(inca_object *object) {
+  uint64_t refs = __atomic_load_n(&object->refs, __ATOMIC_RELAXED);
+  while (!(refs & INCA_IMMORTAL)) {
+    if (!(refs & INCA_COUNT)) return false;
+    if (__atomic_compare_exchange_n(&object->refs, &refs, refs + 1, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return true;
+  }
+  return true;
+}
+
+void *inca_weak_get(const inca_weak *weak) {
+  if (!weak) return NULL;
+  pthread_mutex_lock(&guard);
+  inca_object *target = weak->target;
+  if (target && !keep(target)) target = NULL;
+  pthread_mutex_unlock(&guard);
+  return target;
+}
+
+static bool watched(const inca_object *object) { return __atomic_load_n(&object->refs, __ATOMIC_RELAXED) & INCA_WATCHED; }
+
+static inca_weak *weak_of(inca_object *target) {
+  if (watched(target)) {
     inca_weak *weak = watcher_of(target);
-    inca_retain(weak);
-    return weak;
+    if (keep(&weak->object)) return weak;
+    unwatch(weak);
   }
   if (watcher_count >= watcher_buckets) {
     size_t old_buckets = watcher_buckets;
@@ -94,57 +131,71 @@ inca_weak *inca_weak_of(void *pointer) {
   weak->next = *bucket;
   *bucket = weak;
   watcher_count++;
-  target->refs |= INCA_WATCHED;
+  __atomic_fetch_or(&target->refs, INCA_WATCHED, __ATOMIC_RELAXED);
   return weak;
+}
+
+inca_weak *inca_weak_of(void *target) {
+  if (!target) return NULL;
+  pthread_mutex_lock(&guard);
+  inca_weak *weak = weak_of(target);
+  pthread_mutex_unlock(&guard);
+  return weak;
+}
+
+static void lose(inca_object *object) {
+  pthread_mutex_lock(&guard);
+  if (watched(object)) unwatch(watcher_of(object));
+  pthread_mutex_unlock(&guard);
 }
 
 // A destructor may lend the object out, but the count must come back to this.
 #define DYING ((uint64_t)1 << 32)
 
+// Only this thread has the object now, apart from what a destructor lends out.
 static void destroy_now(inca_object *object) {
   if (object->type->drop) {
-    object->refs = DYING;
+    __atomic_store_n(&object->refs, DYING, __ATOMIC_RELAXED);
     object->type->drop(object);
-    if ((object->refs & INCA_COUNT) != DYING) inca_panic("<runtime>", 0, "A destructor kept its object alive");
-    if (object->refs & INCA_WATCHED) unwatch(watcher_of(object));
+    if ((__atomic_load_n(&object->refs, __ATOMIC_ACQUIRE) & INCA_COUNT) != DYING) inca_panic("<runtime>", 0, "A destructor kept its object alive");
+    if (watched(object)) lose(object);
   }
-  inca_live_objects--;
+  own.objects--;
   free(object);
 }
 
 void inca_destroy(inca_object *object) {
   // Gone for weak references from this moment, even if freed later.
-  if (object->refs & INCA_WATCHED) unwatch(watcher_of(object));
-  if (drop_depth >= MAX_DROP_DEPTH) {
-    object->refs = (uint64_t)(uintptr_t)waiting;
-    waiting = object;
+  if (watched(object)) lose(object);
+  if (own.drop_depth >= MAX_DROP_DEPTH) {
+    object->refs = (uint64_t)(uintptr_t)own.waiting;
+    own.waiting = object;
     return;
   }
-  drop_depth++;
+  own.drop_depth++;
   destroy_now(object);
-  if (drop_depth == 1) {
-    while (waiting) {
-      inca_object *next = waiting;
-      waiting = (inca_object *)(uintptr_t)next->refs;
+  if (own.drop_depth == 1) {
+    while (own.waiting) {
+      inca_object *next = own.waiting;
+      own.waiting = (inca_object *)(uintptr_t)next->refs;
       destroy_now(next);
     }
   }
-  drop_depth--;
+  own.drop_depth--;
 }
 
-static _Thread_local inca_catcher *catching;
 // Something was abandoned by a caught panic, so not everything can be freed.
 static bool abandoned;
 
 void inca_catch(inca_catcher *catcher) {
-  catcher->outer = catching;
-  catcher->drop_depth = drop_depth;
-  catching = catcher;
+  catcher->outer = own.catching;
+  catcher->drop_depth = own.drop_depth;
+  own.catching = catcher;
 }
-void inca_uncatch(inca_catcher *catcher) { catching = catcher->outer; }
+void inca_uncatch(inca_catcher *catcher) { own.catching = catcher->outer; }
 
 static _Noreturn void stop(const char *file, int32_t line, const char *prefix, const char *message, int64_t length) {
-  inca_catcher *catcher = catching;
+  inca_catcher *catcher = own.catching;
   if (catcher) {
     int64_t before = (int64_t)strlen(prefix);
     char *text = checked_alloc(malloc((size_t)(before + length) + 1));
@@ -152,9 +203,9 @@ static _Noreturn void stop(const char *file, int32_t line, const char *prefix, c
     memcpy(text + before, message, (size_t)length);
     catcher->message = inca_text_sized(text, before + length);
     free(text);
-    drop_depth = catcher->drop_depth;
-    catching = catcher->outer;
-    abandoned = true;
+    own.drop_depth = catcher->drop_depth;
+    own.catching = catcher->outer;
+    __atomic_store_n(&abandoned, true, __ATOMIC_RELAXED);
     longjmp(catcher->jump, 1);
   }
   fflush(stdout);
@@ -203,7 +254,7 @@ inca_string *inca_append(inca_string *target, const inca_string *more) {
   int64_t added = more->length;
   // Also correct for `s += s`: with one owner, `more` is `target` itself.
   bool itself = target == more;
-  if (target->object.refs != 1 || length > target->capacity) {
+  if (__atomic_load_n(&target->object.refs, __ATOMIC_ACQUIRE) != 1 || length > target->capacity) {
     int64_t capacity = length > target->capacity * 2 ? length : target->capacity * 2;
     inca_string *grown = inca_new(&inca_string_type, sizeof(inca_string) + (size_t)capacity + 1);
     grown->capacity = capacity;
@@ -393,8 +444,11 @@ inca_string *inca_text_char(uint32_t c) {
 }
 
 void inca_println(const inca_string *text) {
+  // One line at a time, whichever thread it comes from.
+  flockfile(stdout);
   fwrite(text->bytes, 1, (size_t)text->length, stdout);
-  putchar('\n');
+  putchar_unlocked('\n');
+  funlockfile(stdout);
 }
 
 // ---- Arrays ----------------------------------------------------------------
@@ -1034,6 +1088,357 @@ bool inca_double_fits(double value, char target) {
   return inca_long_fits((int64_t)value, target);
 }
 
+// ---- Work on other threads --------------------------------------------------
+//
+// Only the code that started some work can wait for it, so waits never form a
+// circle. Work that nobody has begun is run by whoever waits for it, so a wait
+// never depends on another thread becoming free.
+
+typedef struct work {
+  struct work *next;
+  inca_function *function;
+  // What the main thread calls afterwards, or NULL.
+  inca_function *then;
+  // Not in the queue any more; has run; nobody will ask about it.
+  bool begun, done, forgotten;
+} work;
+
+typedef struct handler {
+  struct handler *next;
+  inca_function *function;
+  // The one from inca_main_keep, and one for each call that waits.
+  int refs;
+} handler;
+
+// A call that waits for the main thread: of a handler, or else after work.
+typedef struct call {
+  struct call *next;
+  handler *handler;
+  inca_object *object;
+  inca_function *then;
+} call;
+
+static pthread_mutex_t queue_guard = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t added = PTHREAD_COND_INITIALIZER, finished = PTHREAD_COND_INITIALIZER;
+static work *first, **last = &first;
+static int queued, threads, idle, running;
+static bool quitting;
+static pthread_cond_t arrived = PTHREAD_COND_INITIALIZER;
+static call *first_call, **last_call = &first_call;
+// How often `then` is still to be called.
+static int expected;
+// Handlers let go of elsewhere, whose functions the main thread must release.
+static handler *unused_handlers;
+static void (*notify_host)(void);
+// Objects counted by threads other than the main one.
+static int64_t objects_elsewhere;
+
+// Called with the queue locked.
+static void add_call(call *item) {
+  bool alone = !first_call;
+  *last_call = item;
+  last_call = &item->next;
+  pthread_cond_signal(&arrived);
+  if (alone && notify_host) notify_host();
+}
+
+static void add_then(inca_function *function) {
+  call *item = checked_alloc(calloc(1, sizeof *item));
+  item->then = function;
+  add_call(item);
+}
+
+// Called with the queue locked, as it is afterwards.
+static void run(work *item) {
+  item->begun = true;
+  running++;
+  pthread_mutex_unlock(&queue_guard);
+  // A panic ends the program, as it would on another thread, even where the
+  // code that waits would catch one of its own.
+  inca_catcher *catching = own.catching;
+  own.catching = NULL;
+  ((void (*)(inca_function *))item->function->call)(item->function);
+  own.catching = catching;
+  // Before the result is handed over, so that nothing here still uses it.
+  inca_release_present(item->function);
+  pthread_mutex_lock(&queue_guard);
+  running--;
+  item->done = true;
+  if (item->then) add_then(item->then);
+  // The main thread may be waiting for a call that will never come.
+  if (!running && !queued) pthread_cond_signal(&arrived);
+  if (item->forgotten) free(item);
+  else pthread_cond_broadcast(&finished);
+}
+
+static work *take_first(void) {
+  work *item = first;
+  first = item->next;
+  if (!first) last = &first;
+  queued--;
+  return item;
+}
+
+static void *serve(void *unused) {
+  (void)unused;
+  own.pooled = true;
+  pthread_mutex_lock(&queue_guard);
+  while (true) {
+    while (!first && !quitting) {
+      idle++;
+      pthread_cond_wait(&added, &queue_guard);
+      idle--;
+    }
+    if (quitting) break;
+    run(take_first());
+    objects_elsewhere += own.objects;
+    own.objects = 0;
+  }
+  threads--;
+  pthread_cond_broadcast(&finished);
+  pthread_mutex_unlock(&queue_guard);
+  return NULL;
+}
+
+static int most_threads(void) {
+  static int most;
+  if (!most) {
+    const char *given = getenv("INCA_THREADS");
+    most = given ? atoi(given) : (int)sysconf(_SC_NPROCESSORS_ONLN);
+    if (most < 1) most = 1;
+  }
+  return most;
+}
+
+int64_t inca_work_start(inca_function *function) {
+  work *item = checked_alloc(calloc(1, sizeof *item));
+  item->function = function;
+  inca_retain_present(function);
+  pthread_mutex_lock(&queue_guard);
+  *last = item;
+  last = &item->next;
+  queued++;
+  if (idle > 0) pthread_cond_signal(&added);
+  if (queued > idle && threads < most_threads() && !quitting) {
+    // As much stack as the main thread has, since the same code runs on both.
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, (size_t)8 << 20);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    pthread_t thread;
+    // Without a thread, the work runs when somebody waits for it.
+    if (pthread_create(&thread, &attributes, serve, NULL) == 0) threads++;
+    pthread_attr_destroy(&attributes);
+  }
+  pthread_mutex_unlock(&queue_guard);
+  return (int64_t)(intptr_t)item;
+}
+
+void inca_work_finish(int64_t handle) {
+  work *item = (work *)(intptr_t)handle;
+  pthread_mutex_lock(&queue_guard);
+  if (!item->begun) {
+    work **link = &first;
+    while (*link != item) link = &(*link)->next;
+    *link = item->next;
+    if (!*link) last = link;
+    queued--;
+    run(item);
+  }
+  while (!item->done) pthread_cond_wait(&finished, &queue_guard);
+  pthread_mutex_unlock(&queue_guard);
+}
+
+void inca_work_forget(int64_t handle) {
+  work *item = (work *)(intptr_t)handle;
+  pthread_mutex_lock(&queue_guard);
+  if (item->done) free(item);
+  else item->forgotten = true;
+  pthread_mutex_unlock(&queue_guard);
+}
+
+void inca_work_then(int64_t handle, inca_function *function) {
+  work *item = (work *)(intptr_t)handle;
+  inca_retain_present(function);
+  pthread_mutex_lock(&queue_guard);
+  expected++;
+  if (item->done) add_then(function);
+  else item->then = function;
+  pthread_mutex_unlock(&queue_guard);
+}
+
+// ---- Calls on the main thread ---
+
+int64_t inca_main_keep(inca_function *function) {
+  handler *item = checked_alloc(calloc(1, sizeof *item));
+  item->function = function;
+  item->refs = 1;
+  inca_retain_present(function);
+  return (int64_t)(intptr_t)item;
+}
+
+void inca_main_post(int64_t handle, void *object) {
+  handler *target = (handler *)(intptr_t)handle;
+  call *item = checked_alloc(calloc(1, sizeof *item));
+  item->handler = target;
+  item->object = object;
+  pthread_mutex_lock(&queue_guard);
+  bool accepted = !quitting;
+  if (accepted) {
+    inca_retain_present(object);
+    target->refs++;
+    add_call(item);
+  }
+  pthread_mutex_unlock(&queue_guard);
+  if (!accepted) free(item);
+}
+
+void inca_main_drop(int64_t handle) {
+  handler *item = (handler *)(intptr_t)handle;
+  pthread_mutex_lock(&queue_guard);
+  bool unused = --item->refs == 0;
+  if (unused && own.pooled) {
+    item->next = unused_handlers;
+    unused_handlers = item;
+  }
+  pthread_mutex_unlock(&queue_guard);
+  if (unused && !own.pooled) {
+    inca_release_present(item->function);
+    free(item);
+  }
+}
+
+static void drop_unused_handlers(void) {
+  pthread_mutex_lock(&queue_guard);
+  handler *item = unused_handlers;
+  unused_handlers = NULL;
+  pthread_mutex_unlock(&queue_guard);
+  while (item) {
+    handler *next = item->next;
+    inca_release_present(item->function);
+    free(item);
+    item = next;
+  }
+}
+
+static void finish_call(call *item, bool wanted) {
+  if (item->then) {
+    if (wanted) ((void (*)(inca_function *))item->then->call)(item->then);
+    inca_release_present(item->then);
+    pthread_mutex_lock(&queue_guard);
+    expected--;
+    pthread_mutex_unlock(&queue_guard);
+  } else {
+    inca_function *function = item->handler->function;
+    if (wanted) ((void (*)(inca_function *, void *))function->call)(function, item->object);
+    inca_release_present(item->object);
+    inca_main_drop((int64_t)(intptr_t)item->handler);
+  }
+  free(item);
+}
+
+// Called with the queue locked and a call waiting.
+static call *take_call(void) {
+  call *item = first_call;
+  first_call = item->next;
+  if (!first_call) last_call = &first_call;
+  return item;
+}
+
+int32_t inca_main_run(void) {
+  // A call may make this run again, so each is taken when its turn comes.
+  // Those that are added meanwhile are left for the next time.
+  pthread_mutex_lock(&queue_guard);
+  int32_t count = 0, most = 0;
+  for (call *item = first_call; item; item = item->next) most++;
+  while (count < most && first_call) {
+    call *item = take_call();
+    pthread_mutex_unlock(&queue_guard);
+    finish_call(item, true);
+    count++;
+    pthread_mutex_lock(&queue_guard);
+  }
+  // The host was told of the first call to wait, and that one is done.
+  if (count && first_call && notify_host) notify_host();
+  pthread_mutex_unlock(&queue_guard);
+  drop_unused_handlers();
+  return count;
+}
+
+bool inca_main_expects(void) {
+  pthread_mutex_lock(&queue_guard);
+  bool result = first_call || expected;
+  pthread_mutex_unlock(&queue_guard);
+  return result;
+}
+
+bool inca_main_wait(int64_t nanos) {
+  bool possible = true;
+  pthread_mutex_lock(&queue_guard);
+  // No thread could be made, so nobody else will do it.
+  if (!first_call && first && !threads) run(take_first());
+  if (nanos < 0) {
+    while (!first_call && (running || queued)) pthread_cond_wait(&arrived, &queue_guard);
+    possible = first_call;
+  } else if (nanos > 0 && !first_call) {
+    // Callers look at the time again, so a wait may end early.
+    const int64_t second = 1000000000, longest = 3600 * second;
+    if (nanos > longest) nanos = longest;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    nanos += until.tv_nsec;
+    until.tv_sec += nanos / second;
+    until.tv_nsec = nanos % second;
+    pthread_cond_timedwait(&arrived, &queue_guard, &until);
+  }
+  pthread_mutex_unlock(&queue_guard);
+  return possible;
+}
+
+void inca_main_notify(void (*notify)(void)) {
+  pthread_mutex_lock(&queue_guard);
+  notify_host = notify;
+  if (notify && first_call) notify();
+  pthread_mutex_unlock(&queue_guard);
+}
+
+void inca_work_quit(int status) {
+  pthread_mutex_lock(&queue_guard);
+  while (expected) {
+    if (first_call) {
+      call *item = take_call();
+      pthread_mutex_unlock(&queue_guard);
+      finish_call(item, true);
+    } else {
+      pthread_mutex_unlock(&queue_guard);
+      inca_main_wait(-1);
+    }
+    pthread_mutex_lock(&queue_guard);
+  }
+  quitting = true;
+  pthread_cond_broadcast(&added);
+  work *dropped = first;
+  first = NULL;
+  last = &first;
+  if (running) {
+    // What the work uses must stay as it is, so nothing is cleaned up.
+    fflush(stdout);
+    _exit(status);
+  }
+  while (threads) pthread_cond_wait(&finished, &queue_guard);
+  pthread_mutex_unlock(&queue_guard);
+  while (dropped) {
+    work *item = dropped;
+    dropped = item->next;
+    inca_release_present(item->function);
+    // A promise may still be held by a module value.
+    item->begun = item->done = true;
+    if (item->forgotten) free(item);
+  }
+  while (first_call) finish_call(take_call(), false);
+  drop_unused_handlers();
+}
+
 // ---- Program entry ---------------------------------------------------------
 
 inca_array *inca_arguments(int count, char **values) {
@@ -1045,8 +1450,8 @@ inca_array *inca_arguments(int count, char **values) {
 int inca_finish(int status) {
   fflush(stdout);
   const char *check = getenv("INCA_CHECK_LEAKS");
-  if (check && *check && !abandoned && inca_live_objects != 0) {
-    fprintf(stderr, "leak: %lld objects still alive\n", (long long)inca_live_objects);
+  if (check && *check && !abandoned && own.objects + objects_elsewhere != 0) {
+    fprintf(stderr, "leak: %lld objects still alive\n", (long long)(own.objects + objects_elsewhere));
     return 86;
   }
   return status;

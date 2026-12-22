@@ -35,7 +35,7 @@ export class RangeBound { type_: Type; range: Node; upper: bool }
 
 // A call to a function in the program. An argument of `none` was omitted, and
 // the callee's module supplies it. `async_` is where an `async` is that this
-// call hands its argument to.
+// call starts, and its argument the function to run.
 export class ProgramCall { type_: Type; key: string; receiver: Node | none; args: (Node | none)[]; line: int; let async_: SourceSpan | none = none }
 // A call to the runtime library, by C name.
 export class RuntimeCall { type_: Type; name: string; args: Node[]; located: bool = false; line: int = 0 }
@@ -90,7 +90,8 @@ export class BlockValue { type_: Type; steps: Step[]; value: Node }
 // `value` is evaluated when the lambda is made; without one, the enclosing
 // function's local is copied, or shared if it can change.
 export class Capture { local: Local; value: Node | none = none }
-export class LambdaNode { type_: Type; params: Local[]; captures: Capture[]; this_: Type | none; body: Step[] }
+// `isolated_` is where it is written, if its type is an isolated one.
+export class LambdaNode { type_: Type; params: Local[]; captures: Capture[]; this_: Type | none; body: Step[]; isolated_: SourceSpan | none = none }
 export class ValueCall { type_: Type; callee: Node; args: Node[] }
 
 // A set is a map whose keys have no values.

@@ -21,6 +21,8 @@ export class Body {
   // Not known yet while a lambda's result is being inferred.
   let result: Type
   let inferring: bool = false
+  // An `async` block, which ends with `yield` instead of `return`.
+  asyncBlock: bool = false
   bindings: Bindings = {}
   // The body a lambda is written in, and what the lambda uses from it.
   outer: Body | none = none

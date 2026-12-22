@@ -8,7 +8,9 @@ may not exist under both names.
 These parse, and are reported as "not supported":
 
 - actors (`Actor<T>`, `retire`). There is no plan to add them.
-- `async` before a block, and `Promise.onComplete`
+- `post`, `tryPost` and `dispatch` on a function, and `takeFirstCompleted`.
+  See "Calls on the main thread".
+- `yield` outside an `async` block
 - `.metadata`
 - `<tag/>` calls, and `...Source` field inclusion
 - static interface members, static fields of generic
@@ -17,17 +19,54 @@ These parse, and are reported as "not supported":
 - `as` on a `Result`
 - `Result.unwrapOr`
 
-Threads are likely to return, without actors. Until then:
+## Threads
 
-- `async f()` calls `f` at once, on the same thread, and gives a `Promise` that
-  already has its result. A panic in `f` is therefore not turned into a
-  `Failure`. As in doof, `get` gives the result once.
-- Function values have no owner yet. In doof one belongs to the domain that
-  made it, and calling it from another panics. With no threads, `async` work
-  can call the functions it is given.
-- Reference counting goes through `INCA_RETAIN` and `INCA_RELEASE`, or
-  their `_PRESENT` forms where the type has no `none`. Counts are
-  not atomic today, and generated code must not assume that.
+`async f(x)` works out `x`, then runs `f` on a pool with a thread for each
+processor, and gives a `Promise` at once. Doof's scheduler limits, actor
+mailboxes and deadlock detection have no counterpart:
+
+- `Promise.get` runs the work itself if no thread has begun it, and otherwise
+  waits. Promises stay with the code that started the work, so waits cannot form
+  a circle, however deeply work starts other work.
+- As in doof, `get` gives the result once, and a panic in the work ends the
+  program. That is so even when the waiting code is inside `catchPanic`.
+- Work goes on if its promise is dropped. It does not keep the program alive,
+  unless it has an `onComplete`: when `main` returns, other work that has not
+  begun is dropped. If some is still
+  running, the program ends without running the destructors of module values.
+- The environment variable `INCA_THREADS` sets the number of threads.
+- An `async` block may do without `yield`. It then gives a `Promise<none>`. In
+  doof it must yield.
+
+### Calls on the main thread
+
+`promise.onComplete(f)` works as in doof: `f` is called once, on the main
+thread, from its event loop or after `main` has returned.
+
+For anything else that work tells the main thread, there is a type of its own.
+In doof any function can be posted to, from anywhere.
+
+```
+progress := onMain((percent: int): none => println("${percent}%"))
+work := async { progress.post(50); yield compute() }
+```
+
+- `onMain(f)` gives a `MainHandler<T>`, where `T` is what `f` takes. `async` work
+  may be given one, though not `f` itself.
+- `post` returns at once and gives nothing back. Work can therefore never wait
+  for the main thread, which may be waiting for that work.
+- What isolated code posts must be fixed all the way down, like what `async`
+  work is given, because the poster can keep it.
+- Only the main thread can call `onMain` and `onComplete`. The compiler checks
+  this, as part of `isolated`.
+- As in doof, what was posted is delivered in order by `runMainEventLoop` or
+  `drainMainEventLoop`. After `main` returns, that goes on only until every
+  `onComplete` has been called. Anything still waiting then is dropped.
+
+Reference counts are atomic, and generated code changes them only through
+`INCA_RETAIN` and `INCA_RELEASE`, or their `_PRESENT` forms where the type has
+no `none`. Weak references are guarded by a lock. Nothing else in the runtime is
+shared, because threads only share objects that do not change.
 
 ## Isolated functions
 
@@ -48,10 +87,34 @@ function may have shared state if it guards it, as time-zone conversion does.
 
 - Naming a function in isolated code counts as calling it, as in
   `items.map(touch)`. Doof checks only lambdas and direct calls there.
-- A function that is received, as a parameter or in a field, may be called, and
-  nothing checks what it does. Its type does not say whether it is isolated.
-- `async` arguments are not checked yet. Doof refuses those that can change,
-  such as `int[]`.
+- `async` needs a block, or a call to a function by name.
+
+### What `async` work may be given
+
+No object that can change may be reachable from two threads. So the arguments
+of an `async` call, and the object whose method it calls, must be fixed all the
+way down: no `let` fields, no arrays, maps or sets that are not `readonly`, no
+weak references, and no promises. The classes in them need isolated
+destructors, because either thread may be the last to let go. This is judged
+over the whole program, like `isolated`, and never causes a recompile.
+
+The same goes for what an `async` block uses from around it, including `this`.
+It cannot use a `let` variable of the function it is in.
+
+The result has no such rule. The work is over by then, so whoever takes the
+result is its only owner.
+
+### Isolated function types
+
+`isolated (x: int): int` is the type of a function that may go to another
+thread and run there. Doof has no such type. There a function belongs to the
+domain that made it, and calling it from another panics.
+
+- A lambda or named function becomes one where that type is expected. It must
+  then be isolated, and capture only values that `async` work may be given.
+- It can be used as a plain function, but not the reverse.
+- A plain function never goes to another thread, so any function that code can
+  call is safe for it to call.
 
 ## Generated JSON
 
@@ -166,6 +229,8 @@ else. A program without such imports needs no C++ compiler.
 - The `doof.json` nearest to the module names its `sourceFiles`, `frameworks`,
   `linkLibraries`, and in `extraCopyPaths` the headers to watch. Entries under
   `macos` are added. Other keys of `native`, such as `pkgConfig`, are ignored.
+  Its frameworks and libraries also count for a module that imports only C,
+  whose code is found beside the header and is not listed.
 - If `doof.json` names the file being built as its `entry`, its `resources`
   appear beside the program as links, not copies.
 

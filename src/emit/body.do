@@ -394,7 +394,10 @@ export class BodyEmitter {
       n: ReadWeak -> {
         weak_ := pin(emit(n.value), false)
         if type_.kind == .Optional { return save(type_, "inca_weak_get(${weak_.code})") }
-        return save(type_, "{.ok = inca_weak_alive(${weak_.code}), .value = inca_weak_get(${weak_.code})}")
+        // Asked once, since the object can go at any moment.
+        found := fresh("found")
+        write("void *${found} = inca_weak_get(${weak_.code});")
+        return save(type_, "{.ok = !${weak_.code} || ${found}, .value = ${found}}")
       }
       n: BlockValue -> {
         slot := openSlot(type_)

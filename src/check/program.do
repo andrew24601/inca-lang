@@ -12,7 +12,7 @@ import { declarationsOnly } from "../syntax/stub"
 import { ModuleResolver, STANDARD, locate } from "../syntax/resolver"
 import { Diagnostic, SemanticLocation, SemanticSpan, SourceFile } from "../syntax/semantic"
 import { Parser } from "../syntax/parser"
-import { Type, arrayOf, describeType, functionOf, keyList, mapOf, nominal, optional, primitive, resultOf, setOf, simple, typeName, unionOf, weakOf, frozen, isSerial, isSerialUnion, isTuple } from "./types"
+import { ISOLATED, Type, arrayOf, describeType, functionOf, keyList, mapOf, nominal, optional, primitive, resultOf, setOf, simple, typeName, unionOf, weakOf, frozen, isSerial, isSerialUnion, isTuple } from "./types"
 
 // Used in descriptions and in the record kept between builds, so it must not
 // occur in a module's path.
@@ -284,7 +284,7 @@ export class Program {
       function_: AstFunctionType -> {
         return functionOf(
           function_.params.map<Type>((param): Type => resolveType(param.type_, module, bindings)),
-          resolveType(function_.returnType, module, bindings), function_.params.map<string>((param): string => param.name),
+          resolveType(function_.returnType, module, bindings), function_.params.map<string>((param): string => param.name), function_.isolated_,
         )
       }
       held: WeakType -> {
@@ -547,6 +547,7 @@ export class Program {
   // Whether values of one type can be used as another through a pointer alone.
   sameForm(from: Type, target: Type): bool {
     if from.is_(target) { return true }
+    if from.isIsolated() && from.key == ISOLATED + target.key { return true }
     if target.kind == .Optional && (target.args[0].isObject()) {
       return if from.kind == .Optional then sameForm(from.args[0], target.args[0]) else sameForm(from, target.args[0])
     }
@@ -1068,7 +1069,8 @@ function checkNative(program: Program, info: FunctionInfo): none {
   declaration := info.declaration
   if info.result.kind != .None && !crosses(info.result) { program.error(info.module, declaration.span, "C cannot return a ${typeName(info.result)}") }
   for param of info.params {
-    if !crosses(param.type_) { program.error(info.module, declaration.span, "\"${param.name}\" cannot be passed to C as a ${typeName(param.type_)}") }
+    // C can hold an object behind an interface, but not look inside.
+    if param.type_.kind != .Interface && !crosses(param.type_) { program.error(info.module, declaration.span, "\"${param.name}\" cannot be passed to C as a ${typeName(param.type_)}") }
     if param.default_ != none { _ := program.unsupported(info.module, declaration.span, "Defaults on imported functions are") }
   }
 }

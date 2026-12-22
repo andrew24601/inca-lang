@@ -75,6 +75,16 @@ export function emitNative(
   return outputs
 }
 
+// Whether it imports from a C header of its own package.
+export function importsC(module: Module): bool {
+  for _, entity of module.own {
+    function_ := entity as FunctionInfo else { continue }
+    header := function_.declaration.nativeHeader
+    if function_.declaration.native_ && header != "" && !header.startsWith("<") { return true }
+  }
+  return false
+}
+
 export function importsCxx(module: Module): bool {
   for _, entity of module.own {
     case entity {

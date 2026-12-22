@@ -13,7 +13,7 @@ import {
 import { conditionClauses } from "../syntax/ast-walk"
 import { arrayCall, checkArray, checkMapLiteral, mapCall } from "./collections"
 import { callFactory, checkTuple, construct, genericCall, hasFactory, sourceLocation } from "./generics"
-import { callValue, checkLambda, functionValue } from "./lambdas"
+import { asyncBlock, callValue, checkLambda, functionValue, laterCall } from "./lambdas"
 import { checkCast, mayHold, overArms } from "./unions"
 import { AliasInfo, ClassInfo, EnumInfo, FunctionInfo, GlobalInfo, Program, isCaller } from "./program"
 import { Body } from "./scope"
@@ -102,6 +102,13 @@ export function joined(body: Body, a: Type, b: Type, span: SourceSpan): Type {
   return simple(.Unknown)
 }
 
+function asyncCall(body: Body, syntax: Expression, span: SourceSpan): Node {
+  value := check(body, syntax)
+  if value.type_.isUnknown() { return value }
+  call := value as ProgramCall else { return body.bad(span, "\"async\" needs a block, or a call to a function by name, so that what it runs is known") }
+  return laterCall(body, call)
+}
+
 export function check(body: Body, syntax: Expression, expected: Type | none = none): Node {
   // Hints look through absence: `x: int | none := 1` checks 1 against int.
   hint: Type | none := if type_ := expected && !type_.isUnknown() then presentHint(type_) else none
@@ -143,15 +150,14 @@ export function check(body: Body, syntax: Expression, expected: Type | none = no
     binding: BindingCondition -> { return body.bad(binding.span, "A binding must be a top-level \"&&\" operand of a condition") }
     assignment: AssignmentExpression -> { return body.bad(assignment.span, "An assignment cannot be used as a value") }
     async_: AsyncExpression -> {
-      value := case async_.expression {
-        expression: Expression -> check(body, expression)
-        _ -> body.unsupported(async_.span, "An async block is")
+      work := case async_.expression {
+        block: Block -> asyncBlock(body, block, hint)
+        expression: Expression -> asyncCall(body, expression, async_.span)
+        _ -> body.unknown()
       }
-      if value.type_.isUnknown() { return value }
-      if value.type_.kind == .None { return body.unsupported(async_.span, "\"async\" with a function that returns nothing is") }
-      if _ := value as ValueCall { return body.bad(async_.span, "\"async\" needs a call to a function by name, so that what it runs is known") }
-      made := helper(body, "settled", value.type_, [value], async_.span)
-      if call := made as ProgramCall { call.async_ = async_.span }
+      if work.type_.isUnknown() { return work }
+      made := helper(body, "started", work.type_.result(), [work], async_.span)
+      if start := made as ProgramCall { start.async_ = async_.span }
       return made
     }
     _: CallerExpression -> { return body.bad(syntax.span, "\"@caller\" can only be the default of a parameter or field") }
@@ -680,6 +686,9 @@ function methodCall(body: Body, object: Node, name: string, call: CallExpression
     return IsAbsent { type_: simple(.Bool), value: object, negated: name == "isSuccess" }
   }
   if type_.canBeAbsent() { return body.bad(call.span, "${typeName(type_)} may be absent; use \"?.\", \"!.\" or bind it first") }
+  if type_.kind == .Function && (name == "post" || name == "tryPost" || name == "dispatch") {
+    return body.bad(call.span, "A function has no \"${name}\"; give it to \"onMain\", and post to the handler that this returns")
+  }
   return body.bad(call.span, "${typeName(type_)} has no method \"${name}\"")
 }
 

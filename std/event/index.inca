@@ -1,16 +1,20 @@
-// Timers, and the loop that runs them.
+// The main thread's event loop: timers, and what other threads have for it.
 //
-// Everything happens on the thread that calls runMainEventLoop or
-// drainMainEventLoop: a timer is an entry in a list, not a thread of its own.
-// So the loop knows of every event that can still come, and simply sleeps
-// until the next one.
+// A timer is an entry in a list, not a thread of its own. The results of
+// `Promise.onComplete` and what is posted to a `MainHandler` wait in the
+// runtime. So the loop knows of everything that can still come, and simply
+// sleeps until then.
 
 import { Duration } from "std/time"
 
 import function _now(): long from "../time/clock.h" as inca_time_monotonic
-import function _sleep(nanos: long): none from "../time/clock.h" as inca_time_sleep
+import function _runPosted(): int from "<inca.h>" as inca_main_run
+import function _expectsPosted(): bool from "<inca.h>" as inca_main_expects
+import function _waitForPosted(nanos: long): bool from "<inca.h>" as inca_main_wait
 import function _wakeAfter(nanos: long, wake: (): none): none from "wake.h" as inca_event_wake_after
 import function _wakeNever(): none from "wake.h" as inca_event_wake_never
+import function _wakeWhenPosted(wake: (): none): none from "wake.h" as inca_event_wake_when_posted
+import function _ignorePosted(): none from "wake.h" as inca_event_ignore_posted
 
 readonly NEVER = 9223372036854775807L
 
@@ -90,25 +94,26 @@ export function retainMainEventLoop(): MainEventLoopHold {
   return MainEventLoopHold {}
 }
 
-// Runs handlers as they come due, and sleeps in between. Returns once no hold
-// and no timer with `keepsAlive` is left.
+// Runs handlers as they come due, and sleeps in between. Returns once no hold,
+// no timer with `keepsAlive` and no `Promise.onComplete` is left, and nothing
+// that was posted waits.
 export function runMainEventLoop(): none {
   while true {
     _ := drainMainEventLoop()
-    if holds == 0 && !waiting.some((timer): bool => timer.keepsAlive) { return }
-    due := nextDue() else { panic("The event loop would wait forever: it is held, and no timer is left to release it") }
-    _sleep(due - _now())
+    if holds == 0 && !_expectsPosted() && !waiting.some((timer): bool => timer.keepsAlive) { return }
+    if due := nextDue() { _ := _waitForPosted(max0(due - _now())) }
+    else if !_waitForPosted(-1L) && holds > 0 { panic("The event loop would wait forever: it is held, and no timer or work is left to release it") }
   }
 }
 
-// Runs the handlers that are due now, without waiting, and returns how many.
-// Timers that these start wait for the next call, even without a delay.
+// Runs the handlers that are due now and what was posted, without waiting, and
+// returns how many there were. What these start or post waits for the next call.
 export function drainMainEventLoop(): int {
   now := _now()
   ready := waiting.filter((timer): bool => timer.due <= now)
   // Sorting keeps the order in which timers with the same time were started.
   ready.sort((a, b): int => if a.due < b.due then -1 else if a.due > b.due then 1 else 0)
-  let count = 0
+  let count = _runPosted()
   for timer of ready {
     // An earlier handler may have cancelled it, or run it from a loop of its own.
     if !waiting.contains(timer) { continue }
@@ -128,15 +133,17 @@ export function drainMainEventLoop(): int {
 }
 
 // For a program whose main thread runs the operating system's event loop.
-// `handler` is called there when a timer comes due, and should see to it that
-// drainMainEventLoop is called. Only macOS has such a loop to call it from.
+// `handler` is called there when a timer comes due or something is posted, and
+// should see to it that drainMainEventLoop is called. Only macOS has such a loop to call it from.
 export function setMainEventWakeHandler(handler: (): none): none {
   hostWake = handler
+  _wakeWhenPosted(callHost)
   wakeHost()
 }
 
 export function clearMainEventWakeHandler(): none {
   hostWake = none
+  _ignorePosted()
   _wakeNever()
 }
 

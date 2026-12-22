@@ -23,6 +23,7 @@ export enum Kind {
 
 // `SerialValue` is a union with this key, or none.
 readonly SERIAL = "SerialValue"
+export readonly ISOLATED = "isolated"
 
 export class Type {
   kind: Kind
@@ -37,6 +38,8 @@ export class Type {
 
   is_(other: Type): bool => kind == other.kind && key == other.key
   isUnknown(): bool => kind == .Unknown
+  // An isolated function type is its plain one with this before the key.
+  isIsolated(): bool => kind == .Function && key.startsWith(ISOLATED)
   isInteger(): bool => kind == .Byte || kind == .Int || kind == .Long
   isFloating(): bool => kind == .Float || kind == .Double
   isNumeric(): bool => isInteger() || isFloating()
@@ -129,10 +132,29 @@ export function frozen(type_: Type): Type => case type_.kind {
 
 export function weakOf(target: Type): Type => if target.isUnknown() then target else Type { kind: .Weak, key: "weak(${target.key})", args: [target] }
 
-export function functionOf(params: Type[], result: Type, names: string[]): Type {
+export function functionOf(params: Type[], result: Type, names: string[], isolated_: bool = false): Type {
   args := params.cloneMutable()
   args.push(result)
-  return Type { kind: .Function, key: "(${keyList(params)}):${result.key}", args, names }
+  return Type { kind: .Function, key: "${if isolated_ then ISOLATED else ""}(${keyList(params)}):${result.key}", args, names }
+}
+
+// Why a value of this type may not be used by two threads at once, as text to
+// follow a description of it, or "". `trail` names the field it is in.
+// `named` decides about classes, structs and interfaces.
+export function crossingProblem(type_: Type, trail: string, named: (type_: Type, trail: string): string): string {
+  subject := if trail == "" then ", which " else ", whose field \"${trail}\" "
+  case type_.kind {
+    .Array | .Map | .Set -> { if !type_.readonly_ { return subject + "can change" } }
+    .Function -> { return if type_.isIsolated() then "" else subject + "is not an isolated function" }
+    .Weak -> { return subject + "is a weak reference" }
+    .Class | .Struct | .Interface -> { return named(type_, trail) }
+    _ -> { }
+  }
+  for arg of type_.args {
+    problem := crossingProblem(arg, trail, named)
+    if problem != "" { return problem }
+  }
+  return ""
 }
 
 // A type as text that `parseType` reads back. Unlike the key, it includes the
@@ -236,7 +258,7 @@ export function typeName(type_: Type): string => case type_.kind {
   .Unknown -> "unknown"
   .Class | .Struct | .Enum | .Interface -> withoutPaths(type_.key)
   .Union -> if isSerialUnion(type_) then SERIAL else joinNames(type_.args, " | ")
-  .Function -> "(${joinNames(type_.args.slice(0, type_.args.length - 1), ", ")}): ${typeName(type_.result())}"
+  .Function -> "${if type_.isIsolated() then "isolated " else ""}(${joinNames(type_.args.slice(0, type_.args.length - 1), ", ")}): ${typeName(type_.result())}"
   .Map -> "${if type_.readonly_ then "ReadonlyMap" else "Map"}<${joinNames(type_.args, ", ")}>"
   .Set -> "${if type_.readonly_ then "ReadonlySet" else "Set"}<${typeName(type_.args[0])}>"
   .Weak -> "weak ${typeName(type_.args[0])}"

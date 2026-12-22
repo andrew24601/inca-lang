@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <pthread.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,6 +103,10 @@ static bool overridden(const char *entry, const inca_array *names) {
   return false;
 }
 
+// Held for reading while a program starts, and for writing until new pipes are
+// marked, since a program that started in between would keep them open.
+static pthread_rwlock_t marking = PTHREAD_RWLOCK_INITIALIZER;
+
 static char *text_at(const inca_array *texts, int32_t index) { return (char *)((inca_string *const *)texts->data)[index]->bytes; }
 
 static int start(
@@ -127,7 +132,11 @@ static int start(
     error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
     if (!error) error = posix_spawnattr_setpgroup(&attributes, 0);
   }
-  if (!error) error = posix_spawnp(id, command, &actions, &attributes, arguments, environment);
+  if (!error) {
+    pthread_rwlock_rdlock(&marking);
+    error = posix_spawnp(id, command, &actions, &attributes, arguments, environment);
+    pthread_rwlock_unlock(&marking);
+  }
   posix_spawnattr_destroy(&attributes);
   posix_spawn_file_actions_destroy(&actions);
   return error;
@@ -139,9 +148,13 @@ int64_t inca_process_spawn(
   int input[2] = {-1, -1}, output[2] = {-1, -1}, errors[2] = {-1, -1};
   bool captured = !(settings & INHERIT_OUTPUT), separate = captured && !(settings & MERGE_STDERR);
   process *made = NULL;
-  if ((captured && !open_pipe(output, "Failed to create stdout pipe")) ||
+  bool pipes = captured || settings & WITH_STDIN;
+  if (pipes) pthread_rwlock_wrlock(&marking);
+  bool opened = !((captured && !open_pipe(output, "Failed to create stdout pipe")) ||
       (separate && !open_pipe(errors, "Failed to create stderr pipe")) ||
-      (settings & WITH_STDIN && !open_pipe(input, "Failed to create stdin pipe"))) goto done;
+      (settings & WITH_STDIN && !open_pipe(input, "Failed to create stdin pipe")));
+  if (pipes) pthread_rwlock_unlock(&marking);
+  if (!opened) goto done;
 #if defined(__APPLE__)
   if (input[1] >= 0) fcntl(input[1], F_SETNOSIGPIPE, 1);
 #endif

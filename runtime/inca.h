@@ -33,28 +33,26 @@ _Static_assert(sizeof(inca_object) == 16, "object header size is part of every l
 
 void *inca_new(const inca_type *type, size_t size);
 void inca_destroy(inca_object *object);
-extern int64_t inca_live_objects;
 
-// These two accept NULL.
-static inline void inca_retain(const void *pointer) {
-  inca_object *object = (inca_object *)pointer;
-  if (object && !(object->refs & INCA_IMMORTAL)) object->refs++;
+// Threads share objects that do not change, but counting them does change
+// `refs`, so that is atomic. The builtins also work in C++, unlike _Atomic.
+// Letting go publishes what this thread did to the object, and whoever is last
+// sees all of it before destroying the object.
+static inline bool inca_is_immortal(const inca_object *object) {
+  return __atomic_load_n(&object->refs, __ATOMIC_RELAXED) & INCA_IMMORTAL;
 }
-
-static inline void inca_release(const void *pointer) {
-  inca_object *object = (inca_object *)pointer;
-  if (object && !(object->refs & INCA_IMMORTAL) && (--object->refs & INCA_COUNT) == 0) inca_destroy(object);
-}
-
 static inline void inca_retain_present(const void *pointer) {
   inca_object *object = (inca_object *)pointer;
-  if (!(object->refs & INCA_IMMORTAL)) object->refs++;
+  if (!inca_is_immortal(object)) __atomic_fetch_add(&object->refs, 1, __ATOMIC_RELAXED);
 }
-
 static inline void inca_release_present(const void *pointer) {
   inca_object *object = (inca_object *)pointer;
-  if (!(object->refs & INCA_IMMORTAL) && (--object->refs & INCA_COUNT) == 0) inca_destroy(object);
+  if (!inca_is_immortal(object) && (__atomic_sub_fetch(&object->refs, 1, __ATOMIC_ACQ_REL) & INCA_COUNT) == 0) inca_destroy(object);
 }
+
+// These two accept NULL.
+static inline void inca_retain(const void *pointer) { if (pointer) inca_retain_present(pointer); }
+static inline void inca_release(const void *pointer) { if (pointer) inca_release_present(pointer); }
 
 // Generated code must use these macros and never touch `refs` directly, so the
 // counting strategy can change without changing the emitter. The second pair is
@@ -75,14 +73,8 @@ typedef struct inca_weak {
 } inca_weak;
 
 inca_weak *inca_weak_of(void *target);
-// Whether reading gives what was stored, rather than an object that is gone.
-static inline bool inca_weak_alive(const inca_weak *weak) { return !weak || weak->target; }
 // An owned reference, or NULL when absent or gone.
-static inline void *inca_weak_get(const inca_weak *weak) {
-  if (!weak || !weak->target) return NULL;
-  inca_retain(weak->target);
-  return weak->target;
-}
+void *inca_weak_get(const inca_weak *weak);
 
 // ---- Strings ---------------------------------------------------------------
 
@@ -244,6 +236,34 @@ typedef struct inca_function {
   inca_object object;
   void (*call)(void);
 } inca_function;
+
+// ---- Work on other threads ---
+
+// Runs a function without parameters on another thread, soon.
+int64_t inca_work_start(inca_function *function);
+// Returns once it has run, and lets go of it at some later time.
+void inca_work_finish(int64_t work);
+void inca_work_forget(int64_t work);
+// Has the main thread call a function once the work has run.
+void inca_work_then(int64_t work, inca_function *function);
+// Called when main() has returned. Sees to every inca_work_then, drops work
+// that has not begun, and ends the program here if some is still running.
+void inca_work_quit(int status);
+
+// A function of the main thread, which takes one object. Any thread may post
+// objects for it, and let go of it. Only the main thread touches the function.
+int64_t inca_main_keep(inca_function *function);
+void inca_main_post(int64_t handler, void *object);
+void inca_main_drop(int64_t handler);
+// Makes the calls that wait now, and returns how many there were.
+int32_t inca_main_run(void);
+// Whether calls wait, or will once some work has run.
+bool inca_main_expects(void);
+// Returns when a call waits, or after a time at the latest. Without a time
+// (-1) it returns false if no work is left that could post one.
+bool inca_main_wait(int64_t nanos);
+// Called on any thread when the first call begins to wait.
+void inca_main_notify(void (*notify)(void));
 
 extern const inca_type inca_function_type;
 

@@ -122,3 +122,13 @@ parts/alone.do ~ => items.length ~ => items.length + limits[0]
 parts/alone.do ~ => items.length ~ => items.length + 1
 parts/alone.do ~ apply(to: int): int => to + by } ~ apply(to: int): int => to + by; destructor { _ := turn() } }
 users/alone.do ~ isolated function run ~ function run
+parts/alone.do ~ size: int = 2 ~ let size: int = 2
+parts/alone.do ~ size: int = 2 ~ size: int = 2; more: int[] = []
+parts/alone.do ~ string[] = [] } ~ string[] = []; destructor { _ := turn() } }
+parts/alone.do ~ tags: readonly string[] ~ tags: string[]
+parts/alone.do ~ extra(x: int): int => x + 3 ~ extra(x: int): int => x + turn()
+parts/alone.do ~ extra(x: int): int => x + 3 ~ extra(x: int): int => x + 4
+parts/alone.do ~ change: isolated (x: int) ~ change: (x: int)
+users/alone.do ~ shown.post(3); ~ println("3");
+users/alone.do ~ block := async { shown.post(3) ~ let block = async { shown.post(3)
+users/alone.do ~ (n: int): none => println("${n}") ~ (n: int[]): none => println("${n}")

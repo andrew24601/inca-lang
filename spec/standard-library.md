@@ -28,23 +28,24 @@ also holds the generic functions behind generated JSON, which are private.
 
 - `std/time` gets zoned dates before December 1901 right. Doof gives them an
   instant in 1970 on macOS.
-- `std/time` sets the `TZ` variable while it converts between zones, without a
-  lock. That has to change before programs can have threads.
+- `std/time` sets the `TZ` variable while it converts between zones, as doof
+  does. A lock keeps conversions apart, and reading the system's zone. Reading
+  `TZ` in another way, or starting a process, can still see the wrong value.
 - `std/path` does not look inside application bundles. `dataDirectory` and
   `cacheDirectory` need an identifier, and `resourcesDirectory` is the
   directory that holds the program.
 - `std/image` reads WebP images but cannot write them, as that needs libwebp.
 - `std/event` runs timers on the thread that calls `runMainEventLoop` or
-  `drainMainEventLoop`, without other threads.
+  `drainMainEventLoop`.
   - A timeout can be cancelled until its handler starts. In doof it is too late
     once its time has come.
   - A timer that a handler starts always waits for the next drain, even
     without a delay.
-  - `runMainEventLoop` panics if a hold is left but no timer, as nothing could
-    end the wait. In doof another thread could.
-  - The wake handler is called on the main thread when a timer comes due, and
-    only on macOS.
-  - `callback.post`, `tryPost` and `dispatch` do not exist yet.
+  - `runMainEventLoop` panics if a hold is left but no timer and no work on
+    another thread, as nothing could end the wait.
+  - The wake handler is called on the main thread when a timer comes due or
+    something is posted, and only on macOS.
+  - `onMain` takes the place of `callback.post`, `tryPost` and `dispatch`.
 - `std/os` keeps the pipes of one child process from reaching another, so
   a child sees the end of its input as soon as it is closed.
 - `File.readBytes` and similar calls hold at most 2 GB, the limit of an array.

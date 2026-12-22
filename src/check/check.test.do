@@ -225,14 +225,23 @@ export function testGeneratedJson(): none {
 
 // Enough of the real prelude for `async`.
 readonly PROMISE_PRELUDE = `export class Promise<T> { private result: Result<T, string>; get(): Result<T, string> => result }
-export function settled<T>(value: T): Promise<T> => Promise<T> { result: Success(value) }
+export function started<T>(call: (): T): Promise<T> => Promise<T> { result: Success(call()) }
 `
 function promiseErrors(source: string): string =>
   errorsIn([SourceFile { path: "/@std/prelude.inca", source: PROMISE_PRELUDE }, SourceFile { path: "/main.inca", source }])
 
 export function testAsync(): none {
   Assert.equal(promiseErrors("isolated function f(): int => 1\nfunction main(): none { p: Promise<int> := async f(); n := p.get()! + 1 }"), "")
-  Assert.equal(promiseErrors("function main(): none { p := async { return 1 } }"), "1: An async block is not supported yet")
+  Assert.equal(promiseErrors("isolated function f(): none { }\nfunction main(): none { p: Promise<none> := async f() }"), "")
+  Assert.equal(promiseErrors("function main(): none { p := async { return 1 } }"), "1: An async block ends with \"yield\", not \"return\"")
+  Assert.equal(promiseErrors("function main(): none { yield 1 }"), "1: \"yield\" is only supported in an async block")
+  Assert.equal(promiseErrors("function main(): none { p: Promise<int> := async { yield 1 } }"), "")
+  Assert.equal(promiseErrors("function main(): none { p: Promise<none> := async { x := 1 } }"), "")
+  Assert.equal(promiseErrors("function main(): none { p := async { if 1 == 2 { yield 1 } } }"), "1: This async block can end without yielding a value")
+  Assert.equal(promiseErrors("function main(): none { p := async { yield 1 yield \"s\" } }"), "1: Expected int, got string")
+  Assert.equal(promiseErrors("function main(): none { let i = 1\n p := async { yield i } }"), "2: This \"async\" work is not isolated: it captures \"i\" (line 2), which can be assigned")
+  Assert.equal(promiseErrors("class A { let n: int = 1\n f(): none { p := async { yield n } } }\nfunction main(): none { }"), "2: This \"async\" work is not isolated: it captures \"this\" (line 2), whose field \"n\" can change")
+  Assert.equal(errors("function f(n: int): none { }\nfunction main(): none { f.post(1) }"), "2: A function has no \"post\"; give it to \"onMain\", and post to the handler that this returns")
 }
 
 // What the checker says about a program that also has these.
@@ -278,14 +287,58 @@ export function testIsolatedConstruction(): none {
 
 export function testIsolatedAsync(): none {
   start := "let counter = 0\nfunction touch(x: int): int { counter += x; return counter }\nfunction quiet(x: int): int => x\nfunction run(f: (x: int): int): int => 1\n"
-  bad := "5: This \"async\" call is not isolated: it calls \"touch\" (line 5), which uses the module value \"counter\", which can change"
+  bad := "5: This \"async\" work is not isolated: it calls \"touch\" (line 5), which uses the module value \"counter\", which can change"
   Assert.equal(promiseErrors(start + "function main(): none { p := async quiet(1) }"), "")
   Assert.equal(promiseErrors(start + "function main(): none { p := async touch(1) }"), bad)
   // The caller works out arguments, and keeps its callbacks.
   Assert.equal(promiseErrors(start + "function main(): none { p := async quiet(touch(1)) }"), "")
-  Assert.equal(promiseErrors(start + "function main(): none { p := async run((x) => touch(x)) }"), "")
+  Assert.equal(promiseErrors(start + "function main(): none { p := async run((x) => touch(x)) }"),
+    "5: This \"async\" work is not isolated: it passes a \"(int): int\" (line 5), which is not an isolated function")
   Assert.isTrue(promiseErrors(start + "isolated function f(): int { p := async quiet(touch(1)); return 1 }\nfunction main(): none { }").startsWith("5: \"f\" is not isolated"))
-  Assert.isTrue(promiseErrors(start + "function main(): none { g := (): int => 1; p := async g() }").contains("needs a call to a function by name"))
+  Assert.isTrue(promiseErrors(start + "function main(): none { g := (): int => 1; p := async g() }").contains("needs a block, or a call to a function by name"))
+}
+
+export function testIsolatedFunctionTypes(): none {
+  take := "function take(f: isolated (x: int): int): int => f(1)\n"
+  Assert.equal(isolation(take + "function g(): int => take((x) => x) + take(quiet)"), "")
+  Assert.equal(isolation("${take}function g(): int => take((x) => touch(x))"),
+    "7: This function is not isolated: it calls \"touch\" (line 7), which uses the module value \"counter\", which can change")
+  Assert.isTrue(isolation(take + "function g(): int => take(touch)").contains("7: This function is not isolated: it calls \"touch\""))
+  // An isolated function can be used as a plain one, but not the reverse.
+  Assert.equal(isolation("function plain(f: (x: int): int): int => f(1)\nfunction g(f: isolated (x: int): int): int[] { h: (x: int): int := f; return [plain(f), h(1)].map(f) }"), "")
+  Assert.equal(isolation(take + "function g(f: (x: int): int): int => take(f)"), "7: Expected isolated (int): int, got (int): int")
+  // Whoever makes one that breaks the promise is told once.
+  Assert.equal(isolation(take + "isolated function g(): int => take((x) => touch(x))").split("; ").length, 1)
+  Assert.equal(isolation("class A { f: isolated (x: int): int = (x) => x + 1 }\nfunction g<T>(f: isolated (x: T): T, x: T): T => f(x)\nfunction h(): string => g((x) => x + \"a\", \"b\")"), "")
+}
+
+export function testCaptures(): none {
+  take := "function take(f: isolated (): int): int => f()\nclass Fixed { n: int }\nclass Open { let n: int; m(): int => n }\n"
+  begin := "9: This function is not isolated: it captures "
+  Assert.equal(isolation(take + "function g(a: Fixed, b: readonly int[]): int { n := 1; return take((): int => a.n + b[0] + n) }"), "")
+  Assert.equal(isolation(take + "function g(): int { let n = 1; n += 1; return take((): int => n) }"), begin + "\"n\" (line 9), which can be assigned")
+  Assert.equal(isolation(take + "function g(xs: int[]): int => take((): int => xs[0])"), begin + "\"xs\" (line 9), which can change")
+  Assert.equal(isolation(take + "function g(a: Open): int => take((): int => a.n)"), begin + "\"a\" (line 9), whose field \"n\" can change")
+  Assert.equal(isolation(take + "function g(f: (): int): int => take((): int => f())"), begin + "\"f\" (line 9), which is not an isolated function")
+  Assert.equal(isolation(take + "function g(a: Open): int => take(a.m)"), "9: This function is not isolated: it belongs to a \"Open\" (line 9), whose field \"n\" can change")
+  Assert.equal(isolation(take + "class B { let n: int; g(): int => take((): int => n) }"), begin + "\"this\" (line 9), whose field \"n\" can change")
+  // What it makes itself is its own, and functions in it may share that.
+  Assert.equal(isolation(take + "function g(): int => take((): int => { let n = 0; xs := [1]; xs.forEach((x) => { n += x }); return n })"), "")
+}
+
+export function testAsyncArguments(): none {
+  source := (types: string, param: string, argument: string): string => promiseErrors("${types}\nfunction f(x: ${param}): int => 1\nfunction main(): none { p := async f(${argument}) }")
+  begin := "3: This \"async\" work is not isolated: it passes a "
+  Assert.equal(source("class A { n: int; name: string = \"\"; next: A | none = none }", "A", "A { n: 1 }"), "")
+  Assert.equal(source("", "readonly int[]", "[1]"), "")
+  Assert.equal(source("", "int[]", "[1]"), begin + "\"int[]\" (line 3), which can change")
+  Assert.equal(source("class A { xs: int[] = [] }\nclass B { a: A }".replace("\n", ";"), "B", "B { a: A { } }"), begin + "\"B\" (line 3), whose field \"a.xs\" can change")
+  Assert.equal(source("class A { f: (): int }", "A", "A { f: (): int => 1 }"), begin + "\"A\" (line 3), whose field \"f\" is not an isolated function")
+  Assert.equal(source("class A { f: isolated (): int }", "A", "A { f: (): int => 1 }"), "")
+  Assert.equal(source("class A { n: int }; class B { weak a: A }", "B", "B { a: A { n: 1 } }"), begin + "\"B\" (line 3), whose field \"a\" is a weak reference")
+  Assert.equal(source("interface I { go(): int }; class A { go(): int => 1 }; class B { let n: int = 0; go(): int => 1 }", "I", "A { }"),
+    begin + "\"I\" (line 3), which may be a \"B\", whose field \"n\" can change")
+  Assert.equal(source("let n = 0; class A { destructor { n += 1 } }", "A", "A { }"), begin + "\"A\" (line 3), where the destructor of \"A\" uses the module value \"n\", which can change")
 }
 
 export function testTryKeepsAnAbsentSuccess(): none {

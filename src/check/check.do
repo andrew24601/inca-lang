@@ -5,7 +5,7 @@ import {
   ExpressionStatement, ForOfStatement, ForStatement, IfStatement, ImmutableBinding, IndexExpression,
   LetDeclaration, MemberExpression, ReadonlyDeclaration, ReturnStatement, SourceSpan, Statement, TryStatement,
   TypeAnnotation, WhileStatement, Identifier, ArrayLiteral, DestructuringStatement, FunctionDeclaration, LambdaExpression, NamedType,
-  ObjectLiteral, WithStatement,
+  ObjectLiteral, WithStatement, YieldStatement,
 } from "../syntax/ast"
 import { hasErrorDiagnostics } from "../syntax/diagnostics"
 import { checkLambda } from "./lambdas"
@@ -332,24 +332,14 @@ function checkStatement(body: Body, statement: Statement, steps: Step[]): bool {
       steps.push(Declare { local: body.define(function_.name, value.type_, false, function_.span), value })
       return true
     }
+    yield_: YieldStatement -> {
+      if !body.asyncBlock { body.error(yield_.span, "\"yield\" is only supported in an async block"); return false }
+      checkReturn(body, yield_.value, yield_.span, steps)
+      return false
+    }
     return_: ReturnStatement -> {
-      if syntax := return_.value && body.inferring {
-        // The first return decides a lambda's result.
-        value := check(body, syntax)
-        body.result = value.type_
-        body.inferring = false
-        steps.push(Return { value })
-        return false
-      }
-      expected := body.result
-      if syntax := return_.value {
-        if expected.kind == .Never { body.error(return_.span, "A function returning never cannot return") }
-        value := checkAs(body, syntax, expected)
-        steps.push(Return { value })
-      } else {
-        if expected.kind != .None { body.error(return_.span, "Expected a ${typeName(expected)} to return") }
-        steps.push(Return { value: none })
-      }
+      if body.asyncBlock { body.error(return_.span, "An async block ends with \"yield\", not \"return\"") }
+      else { checkReturn(body, return_.value, return_.span, steps) }
       return false
     }
     leave: BreakStatement -> { return checkLeave(body, leave.label, false, leave.span, steps) }
@@ -360,6 +350,26 @@ function checkStatement(body: Body, statement: Statement, steps: Step[]): bool {
       return true
     }
   }
+}
+
+function checkReturn(body: Body, given: Expression | none, span: SourceSpan, steps: Step[]): none {
+  if syntax := given && body.inferring {
+    // The first return decides a lambda's result.
+    value := check(body, syntax)
+    body.result = value.type_
+    body.inferring = false
+    steps.push(Return { value })
+    return
+  }
+  expected := body.result
+  if syntax := given {
+    if expected.kind == .Never { body.error(span, "A function returning never cannot return") }
+    value := checkAs(body, syntax, expected)
+    steps.push(Return { value })
+    return
+  }
+  if expected.kind != .None { body.error(span, "Expected a ${typeName(expected)} to return") }
+  steps.push(Return { value: none })
 }
 
 function declareLocal(

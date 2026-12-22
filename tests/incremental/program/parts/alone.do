@@ -9,3 +9,7 @@ export class Adding { by: int = 1; apply(to: int): int => to + by }
 export class Halving { let used: int = 0; apply(to: int): int => to \ 2 }
 export function each<T>(items: T[]): int => items.length
 export function turn(): int { turns += 1; return turns }
+export class Order { size: int = 2; tags: readonly string[] = [] }
+export class Wrapped { order: Order; marks: readonly int[] = [1] }
+export function plan(wrapped: Wrapped, change: isolated (x: int): int): int => change(wrapped.order.size)
+export function extra(x: int): int => x + 3

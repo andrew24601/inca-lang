@@ -72,7 +72,7 @@ export function environment(name: string): string {
 }
 
 // Runs a program with this one's own output, and returns its exit code.
-export function execute(command: string, args: string[], directory: string): int {
+export isolated function execute(command: string, args: string[], directory: string): int {
   result := run(command, args, ExecOptions { cwd: directory, inheritOutput: true, processGroupMode: .Inherited }) else error {
     println("Cannot run ${command}: ${error}")
     return 127

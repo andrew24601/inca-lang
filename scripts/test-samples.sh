@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs every sample under doof and under Inca, and compares output and exit
-# code. Inca runs use sanitizers and must leave no object alive.
+# code. Inca runs use sanitizers and must leave no object alive. The samples with
+# threads also run under the thread sanitizer.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
@@ -48,6 +49,23 @@ panic() {
   fi
 }
 
+threads() {
+  export INCA_CFLAGS="-g -fsanitize=thread" TSAN_OPTIONS=halt_on_error=1
+  for name in async completion posting; do
+    built=$work/threads-$name
+    "$compiler" build "tests/samples/$name/main.do" -o "$built" >"$built.log" 2>&1 || { cat "$built.log"; return 1; }
+    for count in 1 2 3 8 32; do
+      status=0
+      INCA_THREADS=$count "$built/dev/program" >"$built.out" 2>"$built.err" || status=$?
+      # The first run has one thread. Later ones must do the same.
+      [ "$count" = 1 ] && { cp "$built.out" "$built.expected"; first=$status; }
+      if [ "$status" != "$first" ] || [ -s "$built.err" ] || ! cmp "$built.expected" "$built.out"; then
+        echo "FAILED: $name with $count threads"; tail -40 "$built.err"; return 1; fi
+    done
+  done
+  echo "same output: async, completion and posting with 1 to 32 threads"
+}
+
 expect_doof() {
   # doof's answer only changes with the sample or with doof itself.
   key=$(cat "$(command -v doof)" tests/samples/"$name"/*.do $(find "tests/samples/$name" -mindepth 2 -name '*.do') | shasum | cut -c1-40)
@@ -63,7 +81,8 @@ expect_doof() {
 
 case "${1:-}" in
   "") ;;
+  --threads) threads; exit ;;
   *.do) panic "$(basename "$1" .do)"; exit ;;
   *) one "$1"; exit ;;
 esac
-{ ls tests/samples; ls tests/panics; } | INCA_SKIP_BUILD=1 xargs -P "${INCA_TEST_JOBS:-6}" -n 1 "$0"
+{ echo --threads; ls tests/samples; ls tests/panics; } | INCA_SKIP_BUILD=1 xargs -P "${INCA_TEST_JOBS:-6}" -n 1 "$0"

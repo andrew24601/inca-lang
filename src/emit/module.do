@@ -316,6 +316,7 @@ export function emitMain(program: Program, declarations: Declarations): string {
   } else { text += "  (void)count;\n  (void)values;\n" }
   text += if main.result == none then "  int status = 0;\n  ${globalName(key)}(${argument});\n" else "  int status = ${globalName(key)}(${argument});\n"
   if argument != "" { text += "  INCA_RELEASE_PRESENT(arguments);\n" }
+  text += "  inca_work_quit(status);\n"
   let index = program.modules.length - 1
   while index >= 0 {
     text += "  ${helperName(program.modules[index].path, "fini")}();\n"

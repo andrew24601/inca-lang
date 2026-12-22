@@ -74,18 +74,80 @@ isolated function decodeMap<T>(json: SerialValue, lenient: bool): Result<Map<str
 
 // ---- async ----
 
-// `async f(x)` calls `f` at once, on the same thread, and gives what it
-// returned as a promise. The checker replaces `async` by `settled`.
-export class Promise<T> {
-  private result: Result<T, string>
-  private let claimed: bool = false
+// Work that is waiting, running or done on another thread. See the runtime.
+import isolated function startWork(run: (): none): long from "<inca.h>" as inca_work_start
+import isolated function finishWork(work: long): none from "<inca.h>" as inca_work_finish
+import isolated function forgetWork(work: long): none from "<inca.h>" as inca_work_forget
+// Not isolated: these take functions that belong to the main thread.
+import function afterWork(work: long, call: (): none): none from "<inca.h>" as inca_work_then
+import function keepHandler(call: (letter: Letter): none): long from "<inca.h>" as inca_main_keep
+import isolated function postLetter(handler: long, letter: Letter): none from "<inca.h>" as inca_main_post
+import isolated function dropHandler(handler: long): none from "<inca.h>" as inca_main_drop
 
-  // There is one result, for one caller.
-  get(): Result<T, string> {
-    if claimed { panic("promise result already claimed") }
-    claimed = true
+// Where work leaves its result. Two threads hold this, but the second looks
+// only after `finishWork`.
+class Outcome<T> {
+  let value: Result<T, string> = Failure("not finished")
+
+  take(): Result<T, string> {
+    result := value
+    value = Failure("taken")
     return result
   }
 }
 
-function settled<T>(value: T): Promise<T> => Promise<T> { result: Success(value) }
+export class Promise<T> {
+  private outcome: Outcome<T>
+  private work: long
+  private let claimed: bool = false
+
+  // Waits for the result. There is one, for one caller.
+  get(): Result<T, string> {
+    claim()
+    finishWork(work)
+    return outcome.take()
+  }
+
+  // Has the main thread call `callback` with the result, from its event loop
+  // or after `main` has returned. Only the main thread can ask for this.
+  onComplete(callback: (result: Result<T, string>): none): none {
+    claim()
+    finished := outcome
+    afterWork(work, (): none => callback(finished.take()))
+  }
+
+  private claim(): none {
+    if claimed { panic("promise result already claimed") }
+    claimed = true
+  }
+
+  destructor { forgetWork(work) }
+}
+
+// The checker turns `async f(x)` into `started` with a function that holds the
+// value of `x` and calls `f`. It has checked that this may run elsewhere.
+function started<T>(call: (): T): Promise<T> {
+  outcome := Outcome<T> { }
+  work := startWork((): none => { outcome.value = Success(call()) })
+  return Promise<T> { outcome, work }
+}
+
+// What is posted to a handler, whatever its type. An interface without members
+// would fit every class of the program, and change with each of them.
+interface Letter { isLetter(): bool }
+class LetterOf<T> implements Letter { value: T; isLetter(): bool => true }
+
+// A function of the main thread that any thread may post values to. It holds no
+// reference to the function, which only the main thread may touch. The checker
+// sees to it that what isolated code posts cannot change.
+export class MainHandler<T> {
+  private handle: long
+
+  // Returns at once. The main thread calls the function from its event loop.
+  post(value: T): none { postLetter(handle, LetterOf<T> { value }) }
+
+  destructor { dropHandler(handle) }
+}
+
+export function onMain<T>(handler: (value: T): none): MainHandler<T> =>
+  MainHandler<T> { handle: keepHandler((letter: Letter): none => handler((letter as LetterOf<T>)!.value)) }

@@ -222,7 +222,7 @@ function describeAnnotation(annotation: TypeAnnotation, module: Module, names: r
       return text + ")"
     }
     function_: AstFunctionType -> {
-      let text = "("
+      let text = if function_.isolated_ then "isolated(" else "("
       for param of function_.params { text += "${param.name}:${describeAnnotation(param.type_, module, names, path)}," }
       return "${text}):${describeAnnotation(function_.returnType, module, names, path)}"
     }

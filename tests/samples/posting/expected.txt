@@ -1,0 +1,9 @@
+sum before 0
+sum 50500
+state gone
+[a, b]
+8
+got end
+result 7, [0, 1, 2, 3, 4]
+got a block without yield
+exit 0
