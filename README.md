@@ -1,0 +1,125 @@
+# Inca
+
+Inca is a statically typed language close to
+[Doof](https://github.com/doof-lang/doof-lang), compiled to plain C11. The aim
+is the smallest possible incremental rebuild: an edit recompiles only the C
+files whose meaning changed.
+
+> [!CAUTION]
+> Inca is experimental and largely AI generated. It is not recommended for
+> production use.
+
+```inca
+function main(arguments: string[]): none {
+  println("Hello, ${if arguments.length > 0 then arguments[0] else "Inca"}!")
+}
+```
+
+Programs are made of classes, structs, enums, interfaces, unions, generics,
+`Result` and `case`, as in Doof, and run on reference counting without a
+garbage collector. `async` work runs on real threads, and the compiler checks
+that threads share nothing that can change. C functions and C++ classes can be
+imported directly.
+
+## Why
+
+Building the compiler itself (16,700 lines, 80 C files, unoptimized):
+
+| Build | Doof | Inca |
+|---|---|---|
+| From nothing | 13.8 s | 0.5 s |
+| Change one message in a function | 3.0 s | 0.14 s |
+| Add a field to a class used throughout | 7.1 s | 0.14 s |
+
+On a 2,134-file game, a body edit or a new field in a class that 715 files name
+rebuilds in about half a second, compiling one C file. See
+[spec/README.md](spec/README.md) and [bench/README.md](bench/README.md).
+
+## Getting started
+
+Inca is released for macOS on Apple silicon. Programs need Clang or another C11
+compiler (`xcode-select --install`); a C++ compiler only if they import C++.
+
+Install a release archive, `inca-<version>-macos-arm64.tar.gz`:
+
+```sh
+tar -xzf inca-0.0.1-macos-arm64.tar.gz
+inca-0.0.1-macos-arm64/install.sh
+export PATH="$HOME/.inca/bin:$PATH"      # add this to ~/.zshrc
+inca --version
+```
+
+`install.sh` puts each version in `~/.inca/versions` (or `$INCA_HOME`) and links
+`~/.inca/bin/inca` to the newest. Given the archive itself, as
+`install.sh inca-0.0.1-macos-arm64.tar.gz`, it also checks the `.sha256` file
+beside it.
+
+Write `hello.inca` with the program above, then:
+
+```sh
+inca run hello.inca -- world     # Hello, world!
+```
+
+### From source
+
+Building the first compiler needs an installed
+[`doof`](https://github.com/doof-lang/doof-lang).
+
+```sh
+doof build .                 # makes build/inca, a compiler built by doof
+scripts/release.sh           # an archive in build/inca-release, built by Inca
+```
+
+`scripts/release.sh --sign` signs the compiler with your Developer ID, and
+`--macos-notary-profile <profile>` also has Apple notarize it. Without them it
+is signed ad hoc, which is enough on the Mac that built it, or when the archive
+is fetched with `curl`; `install.sh` clears the mark a browser puts on downloads.
+
+## Projects
+
+A project is a folder with a `doof.json`, the same manifest Doof uses:
+
+```json
+{ "name": "demo", "version": "0.1.0", "build": { "entry": "main.inca" } }
+```
+
+```sh
+inca check                  # report errors
+inca build --verbose        # build, and list what was checked and compiled
+inca run -- arguments       # build and run
+inca test                   # run exported test* functions in *.test.inca files
+inca package                # optimized program and resources in dist/,
+                            # or a signed macOS application
+```
+
+Each command takes a file, a folder, or nothing for the project around the
+working directory. Run `inca` alone for every option. Output goes to
+`build/inca-program`.
+
+## Documentation
+
+- [spec/README.md](spec/README.md): status, self-hosting and measurements
+- [spec/differences.md](spec/differences.md): how Inca differs from Doof; Doof's
+  specification applies otherwise
+- [spec/standard-library.md](spec/standard-library.md): the `std/` packages
+- [spec/incremental-model.md](spec/incremental-model.md): facts, layouts and
+  generated headers
+- [.github/skills/inca-language](.github/skills/inca-language/SKILL.md): a
+  skill for Claude, also a compact guide to the language and command line
+
+## Developing the compiler
+
+The compiler is written in the part of the language that Doof and Inca share,
+so either can build it.
+
+```sh
+scripts/test.sh                  # every check; needs doof and Clang
+scripts/self-host.sh --release   # Inca builds itself twice; the C must match
+```
+
+Samples in `tests/samples` run under both compilers and must print the same
+thing; the Inca side runs under sanitizers and must free every object.
+
+## License
+
+[ISC](LICENSE)

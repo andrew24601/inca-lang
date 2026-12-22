@@ -8,9 +8,13 @@ import { PackageOptions, makePackage } from "./package/package"
 import { TestOptions, runTests } from "./test/run"
 import { Timings, execute, fullPath, isDirectory, workingDirectory } from "./host/host"
 
+// Kept the same as "version" in doof.json; scripts/release.sh checks.
+readonly VERSION = "0.0.1"
+
 readonly USAGE = `usage: inca <check|emit|build|run> [<directory> | <file>] [options] [-- program arguments]
        inca package [<directory> | <file>] [options]
        inca test [<path> | <part of a name>] [options]
+       inca --version
 
   check   report errors
   emit    write C files without compiling them
@@ -41,6 +45,9 @@ options of test, besides those but --compact:
 
 options of package, besides -o, --full and --timings:
   --distdir <directory>     where the package goes (default: dist)
+  --sign                    sign a program that is not an application as an
+                            application is, and notarize it if a profile is
+                            named; otherwise it is signed ad hoc
   --macos-signing <kind>    developer-id (default), or ad-hoc for this Mac only
   --macos-sign-identity <name>
   --macos-entitlements <file>
@@ -49,6 +56,7 @@ options of package, besides -o, --full and --timings:
                             send it to Apple to be notarized`
 
 function main(arguments: string[]): int {
+  if arguments.length == 1 && arguments[0] == "--version" { println("inca ${VERSION}"); return 0 }
   if arguments.length > 0 && arguments[0] == "test" { return test(arguments.slice(1, arguments.length)) }
   if arguments.length > 0 && arguments[0] == "package" { return package_(arguments.slice(1, arguments.length)) }
   if arguments.length == 0 { println(USAGE); return 0 }
@@ -105,11 +113,12 @@ function test(arguments: string[]): int {
 function package_(arguments: string[]): int {
   given := parse(
     arguments, ["-o", "--distdir", "--macos-signing", "--macos-sign-identity", "--macos-entitlements", "--macos-notary-profile"],
-    ["--full", "--timings", "--macos-sandbox"]) else problem { println(problem); return 2 }
+    ["--full", "--timings", "--macos-sandbox", "--sign"]) else problem { println(problem); return 2 }
   return makePackage(PackageOptions {
     path: given.path, distribution: given.value("--distdir"), directory: given.value("-o"), full: given.has("--full"), timings: given.has("--timings"),
     signing: given.value("--macos-signing"), identity: given.value("--macos-sign-identity"), sandbox: given.has("--macos-sandbox"),
     entitlements: given.value("--macos-entitlements"), notaryProfile: given.value("--macos-notary-profile"),
+    sign: given.has("--sign"),
   })
 }
 

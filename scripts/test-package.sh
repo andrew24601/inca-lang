@@ -140,4 +140,27 @@ NOTARY_STATUS=Invalid; refuses "a package Apple refuses" 'notarytool log 77'
 app '' '"identity": "-"'
 package || fail "without notarizing"
 grep -q 'signed but not notarized' "$work/said" || fail "it did not warn that it is not notarized"
+
+# ---- A program, signed -------------------------------------------------------
+
+mkdir "$work/signed"
+cd "$work/signed"
+echo 'function main(): none { println("signed") }' >main.do
+echo '{ "name": "signed" }' >doof.json
+package || fail "a program for signing"
+codesign --verify --strict dist/signed && codesign -dv dist/signed 2>&1 | grep -q 'Signature=adhoc' || fail "a program is signed ad hoc"
+codesign -dv dist/signed 2>&1 | grep -q 'Identifier=dev.doof.signed$' || fail "the identifier of a program"
+[ "$(dist/signed)" = signed ] || fail "the signed program"
+grep -q 'notarized' "$work/said" && fail "a program signed ad hoc spoke of notarizing"
+: >"$work/log"; NOTARY_STATUS=Accepted
+package --sign --macos-sign-identity - --macos-notary-profile mine || fail "notarizing a program"
+grep -q 'It is notarized. A Mac checks' "$work/said" || fail "a notarized program"
+grep -q -- 'notarytool submit .*notarize.zip --keychain-profile mine' "$work/log" || fail "what the notary was asked for a program"
+grep -q 'stapler' "$work/log" && fail "a program cannot be stapled"
+codesign -dv dist/signed 2>&1 | grep -q 'adhoc,runtime)' || fail "a program for notarizing has the hardened runtime"
+NOTARY_STATUS=Invalid; refuses "a program Apple refuses" 'notarytool log 77' --sign --macos-sign-identity - --macos-notary-profile mine
+NOTARY_STATUS=Accepted
+package --sign --macos-sign-identity - || fail "signing a program"
+grep -q 'signed but not notarized' "$work/said" || fail "it did not warn that a program is not notarized"
+refuses "a sandboxed program" 'Only an application' --sign --macos-sandbox
 echo "passed: inca package"

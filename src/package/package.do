@@ -5,7 +5,7 @@ import { BuildOptions, build } from "../build/build"
 import { Manifest, Signing } from "../build/manifest"
 import { findProject } from "../build/project"
 import { copyFile, deleteFile, executeCaptured, fileExists, fullPath, isDirectory, makeDirectory, readFile, writeIfChanged } from "../host/host"
-import { appProblem, assemble, entitlementsFor, release, signingProblem } from "./app"
+import { appProblem, assemble, entitlementsFor, release, signProgram, signingProblem } from "./app"
 import { copyResources, planResources, within } from "./resources"
 
 export class PackageOptions {
@@ -23,6 +23,9 @@ export class PackageOptions {
   sandbox: bool = false
   entitlements: string = ""
   notaryProfile: string = ""
+  // Sign a program that is not an application with a Developer ID, and
+  // notarize it if there is a profile. Otherwise it is signed ad hoc.
+  sign: bool = false
 }
 
 // Returns the exit code.
@@ -51,23 +54,27 @@ function packageProject(options: PackageOptions): Result<none, string> {
   let icon = ""
   let entitlements = ""
   output := if options.directory == "" then project + "/build/inca-package" else fullPath(options.directory)
+  onMac := platform() == "darwin"
+  if isApp || options.sign {
+    if problem := signingProblem(signing) { return Failure(problem) }
+    if options.entitlements != "" { entitlements = fullPath(options.entitlements) }
+    else if signing.entitlements != "" { try inside := within(signing.entitlements); entitlements = "${project}/${inside}" }
+  }
   if isApp {
     if problem := appProblem(manifest.app) { return Failure(problem) }
-    if problem := signingProblem(signing) { return Failure(problem) }
     if manifest.app.icon != "" {
       try inside := within(manifest.app.icon)
       icon = "${project}/${inside}"
       if !fileExists(icon) { return Failure("Cannot find the icon ${icon}") }
     }
-    if options.entitlements != "" { entitlements = fullPath(options.entitlements) }
-    else if signing.entitlements != "" { try inside := within(signing.entitlements); entitlements = "${project}/${inside}" }
   } else {
+    if options.sign && !onMac { return Failure("Only programs for macOS can be signed") }
+    if options.sign && signing.sandbox { return Failure("Only an application can have the App Sandbox") }
     for resource_ of resources { if resource_.to == name { return Failure("The resource \"${name}\" would take the place of the program") } }
   }
   let distribution = if options.distribution == "" then "" else fullPath(options.distribution)
   if distribution == "" { try inside := within(manifest.distribution); distribution = if inside == "" then project else "${project}/${inside}" }
 
-  onMac := platform() == "darwin"
   buildOptions := BuildOptions {
     directory: output + "/release", release: true, full: options.full,
     // Without this it may run on no older system than this one.
@@ -86,6 +93,14 @@ function packageProject(options: PackageOptions): Result<none, string> {
 
   makeDirectory(distribution)
   if !isApp {
+    // Stripping spoils the signature that the linker gave it.
+    let outcome = ""
+    if onMac {
+      if !options.sign { signing.kind = "ad-hoc"; signing.notaryProfile = "" }
+      if entitlements != "" && !fileExists(entitlements) { return Failure("Cannot find ${entitlements}") }
+      try said := signProgram(program, manifest.app.identifier, output, entitlements, signing)
+      outcome = said
+    }
     try copyFile(program, "${distribution}/${name}")
     // What an earlier package had and this one has not.
     record := "${output}/${name}.txt"
@@ -99,6 +114,7 @@ function packageProject(options: PackageOptions): Result<none, string> {
     try copyResources(resources, distribution)
     _ := writeIfChanged(record, now)
     println("Package: ${distribution}/${name}")
+    if outcome != "" { println(outcome) }
     return Success()
   }
   try signWith := entitlementsFor(entitlements, signing.sandbox, output + "/entitlements.plist")

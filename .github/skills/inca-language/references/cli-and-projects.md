@@ -4,6 +4,7 @@
 inca <check|emit|build|run> [<directory> | <file>] [options] [-- program arguments]
 inca package [<directory> | <file>] [options]
 inca test [<path> | <part of a name>] [options]
+inca --version
 ```
 
 Running `inca` with no arguments prints the usage.
@@ -47,10 +48,11 @@ may do without a `doof.json`.
 | Option | Meaning |
 | --- | --- |
 | `--distdir <dir>` | Where the package goes (default `dist`). |
+| `--sign` | Sign a program that is not an app with a Developer ID (hardened runtime, the manifest's `id` as identifier), and notarize it if a profile is named. Without it, a program is signed ad hoc. Apps are always signed as the options below say. |
 | `--macos-signing <kind>` | `developer-id` (default) or `ad-hoc` (this Mac only). |
 | `--macos-sign-identity <name>` | |
 | `--macos-entitlements <file>` | |
-| `--macos-sandbox` | Run in the App Sandbox. |
+| `--macos-sandbox` | Run in the App Sandbox (apps only). |
 | `--macos-notary-profile <name>` | Send to Apple to be notarized. |
 
 ## Where output goes

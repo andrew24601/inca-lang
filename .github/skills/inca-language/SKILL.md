@@ -23,8 +23,9 @@ behavior matters, `spec/differences.md` is authoritative.
 
 ## The command line
 
-The compiler is `inca` if on `PATH`, otherwise `~/inca/build/inca` (built with
-`doof build .` in `~/inca`). Full details: [references/cli-and-projects.md](./references/cli-and-projects.md).
+The compiler is `inca` if on `PATH` (an installed release is
+`~/.inca/bin/inca`), otherwise `~/inca/build/inca` (built with `doof build .`
+in `~/inca`). `inca --version` names its version. Full details: [references/cli-and-projects.md](./references/cli-and-projects.md).
 
 ```bash
 inca run                       # build and run the project around this directory
@@ -34,7 +35,8 @@ inca build --verbose           # lists modules checked and C files compiled
 inca test                      # run every test of the project
 inca test shapes               # tests whose "file.test.inca::testName" contains "shapes"
 inca test --list
-inca package                   # optimized program + resources in dist/
+inca package                   # optimized program + resources in dist/ (signed ad hoc)
+inca package --sign            # Developer ID signature; notarized with --macos-notary-profile
 ```
 
 Exit status: 0 success, 1 compile/test failure, 2 bad usage. Errors print as
@@ -163,7 +165,8 @@ With `doof.json` = `{ "name": "demo", "build": { "entry": "main.inca" } }`,
 ## Working on the compiler itself (`~/inca`)
 
 The compiler is written in the shared Doof/Inca subset (`src/*.do`), so either
-compiler builds it. `doof build .` builds `build/inca`; `scripts/self-host.sh
+compiler builds it. `doof build .` builds `build/inca`; `scripts/release.sh [--sign]` makes the
+release archive that `install.sh` installs into `~/.inca`; `scripts/self-host.sh
 --release` makes a self-built compiler in `build/self/compiler`;
 `scripts/test.sh` runs every check (needs `doof` and Clang). Samples in
 `tests/samples/<name>/main.do` run under both compilers and must print the same.

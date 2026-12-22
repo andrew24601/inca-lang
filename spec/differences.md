@@ -271,6 +271,11 @@ resources in `dist`, or for the target `macos-app` a signed and archived bundle.
 - Code that nothing uses is left out, and so are the names of local functions.
   `build/inca-package/release/program` still has them, for reading crash reports
   of that package. The next package replaces it.
+- On macOS a program is signed ad hoc after it is stripped. With `--sign` it is
+  signed as an application is, with the hardened runtime and the manifest's
+  identifier, and notarized if a profile is named. A program outside a bundle
+  cannot have Apple's approval stapled to it, so a Mac checks it online the
+  first time it runs. Doof has no `--sign`.
 - Resources that an earlier package put into `dist`, and that are no longer
   listed, are deleted from there. `.DS_Store` files are left out.
 - An application is compiled for its `minimumSystemVersion`, so the compiler

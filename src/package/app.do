@@ -1,4 +1,4 @@
-// Makes, signs and archives a macOS application bundle.
+// Makes, signs and archives a macOS application bundle, and signs programs.
 
 import { parseJsonValue } from "std/json"
 import { App, Signing } from "../build/manifest"
@@ -58,8 +58,54 @@ export function makeIcon(icon: string, to: string, work: string): Result<none, s
   return removeTree(work)
 }
 
+readonly NOT_NOTARIZED = "To notarize it, name a profile from \"xcrun notarytool store-credentials\" with --macos-notary-profile, or as \"notaryProfile\" in doof.json."
+
 // Signs the bundle and puts it into an archive. The result says who can open it.
 export function release(bundle: string, archive: string, entitlements: string, signing: Signing): Result<string, string> {
+  // An archive that is there afterwards is of this bundle.
+  deleteFile(archive)
+  try sign(bundle, "", entitlements, signing)
+  try run("codesign", ["--verify", "--deep", "--strict", bundle])
+  try zip(bundle, archive)
+  if signing.kind == "ad-hoc" { return Success("It is signed for this Mac only. Others will refuse to open it.") }
+  if signing.notaryProfile == "" {
+    return Success("It is signed but not notarized, so Macs that download it will refuse to open it. ${NOT_NOTARIZED}")
+  }
+  notarized := notarize(archive, signing.notaryProfile)
+  // Nobody should take one that was refused for the real thing.
+  deleteFile(archive)
+  try notarized
+  // The bundle now carries Apple's approval, so it is archived again.
+  try run("xcrun", ["stapler", "staple", bundle])
+  try run("xcrun", ["stapler", "validate", bundle])
+  try run("spctl", ["--assess", "--type", "execute", "--verbose=2", bundle])
+  try zip(bundle, archive)
+  return Success("It is notarized. Any Mac will open it.")
+}
+
+// Signs a program that is not in a bundle, under an identifier such as
+// "dev.doof.tool". The result says who can run it, or is "" if it was only
+// signed ad hoc, as every program is.
+export function signProgram(program: string, identifier: string, work: string, entitlements: string, signing: Signing): Result<string, string> {
+  try sign(program, identifier, entitlements, signing)
+  try run("codesign", ["--verify", "--strict", program])
+  if signing.kind == "ad-hoc" { return Success("") }
+  if signing.notaryProfile == "" {
+    return Success("It is signed but not notarized, so Macs refuse it if it was downloaded with a browser. ${NOT_NOTARIZED}")
+  }
+  // Apple takes programs in an archive. A program outside a bundle cannot carry
+  // the approval, so there is nothing to staple.
+  archive := work + "/notarize.zip"
+  deleteFile(archive)
+  try run("ditto", ["-c", "-k", "--keepParent", program, archive])
+  notarized := notarize(archive, signing.notaryProfile)
+  deleteFile(archive)
+  try notarized
+  return Success("It is notarized. A Mac checks that with Apple the first time it runs the program.")
+}
+
+// A bundle's identifier is in its Info.plist, so it is given as "".
+function sign(path: string, identifier: string, entitlements: string, signing: Signing): Result<none, string> {
   let options: string[] = []
   if signing.kind == "ad-hoc" { options = ["--force", "--sign", "-", "--timestamp=none"] }
   else {
@@ -67,30 +113,17 @@ export function release(bundle: string, archive: string, entitlements: string, s
     if identity == "" { try found := onlyIdentity(); identity = found }
     options = ["--force", "--sign", identity, "--options", "runtime", "--timestamp"]
   }
+  if identifier != "" { options.push("--identifier"); options.push(identifier) }
   if entitlements != "" { options.push("--entitlements"); options.push(entitlements) }
-  options.push(bundle)
-  // An archive that is there afterwards is of this bundle.
-  deleteFile(archive)
-  try run("codesign", options)
-  try run("codesign", ["--verify", "--deep", "--strict", bundle])
-  try zip(bundle, archive)
-  if signing.kind == "ad-hoc" { return Success("It is signed for this Mac only. Others will refuse to open it.") }
-  if signing.notaryProfile == "" {
-    return Success("It is signed but not notarized, so Macs that download it will refuse to open it. To notarize it, name a profile from \"xcrun notarytool store-credentials\" with --macos-notary-profile, or as \"notaryProfile\" in doof.json.")
-  }
-  notarized := notarize(bundle, archive, signing.notaryProfile)
-  // Nobody should take one that was refused for the real thing.
-  deleteFile(archive)
-  try notarized
-  // Again, as the bundle now carries Apple's approval.
-  try zip(bundle, archive)
-  return Success("It is notarized. Any Mac will open it.")
+  options.push(path)
+  return run("codesign", options)
 }
 
 function zip(bundle: string, archive: string): Result<none, string> =>
   run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", bundle, archive])
 
-function notarize(bundle: string, archive: string, profile: string): Result<none, string> {
+// Sends an archive to Apple's notary service, and waits for its answer.
+function notarize(archive: string, profile: string): Result<none, string> {
   submitted := executeCaptured("xcrun", ["notarytool", "submit", archive, "--keychain-profile", profile, "--wait", "--output-format", "json"], "/")
   // Progress may come before the answer.
   start := submitted.output.indexOf("{")
@@ -100,9 +133,7 @@ function notarize(bundle: string, archive: string, profile: string): Result<none
   if status != "Accepted" {
     return Failure("Apple's notary service did not accept it: ${status} ${text(answer!, "message")}\nTo see why: xcrun notarytool log ${text(answer!, "id")} --keychain-profile ${profile}")
   }
-  try run("xcrun", ["stapler", "staple", bundle])
-  try run("xcrun", ["stapler", "validate", bundle])
-  return run("spctl", ["--assess", "--type", "execute", "--verbose=2", bundle])
+  return Success()
 }
 
 function object(json: string): SerialObject | none {
