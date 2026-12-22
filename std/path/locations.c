@@ -23,8 +23,10 @@ static const char *set(const char *value) { return value && *value ? value : NUL
 const char *inca_path_home(void) {
   const char *home = set(getenv("HOME"));
   if (home) return home;
-  const struct passwd *entry = getpwuid(getuid());
-  return entry ? set(entry->pw_dir) : NULL;
+  static _Thread_local char names[4096];
+  struct passwd entry, *result = NULL;
+  if (getpwuid_r(getuid(), &entry, names, sizeof names, &result) != 0 || !result) return NULL;
+  return set(entry.pw_dir);
 }
 
 const char *inca_path_temp(void) {

@@ -117,7 +117,7 @@ export function testClosedSetsAndSignaturesAreRecorded(): none {
     (): none => d.enums.get("app/rules:Kind")!.variants.push("Later"),
     (): none => d.implementors.set("app:Shape", ["app:Circle", "app:Square"]),
     (): none => d.types.get("app/state:Runtime")!.fields.push(field("extra", scalar("bool", 1))),
-    (): none => d.functions.set("app/rules:step", FunctionDeclaration { key: "app/rules:step", isolated_: true }),
+    (): none => d.functions.set("app/rules:step", FunctionDeclaration { key: "app/rules:step", params: [scalar("bool", 1)] }),
     (): none => d.types.get("app/state:Cell")!.fields.push(field("label", runtimePointer("inca_string"))),
   ]
   for index of 0..<edits.length {

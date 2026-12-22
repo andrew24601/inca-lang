@@ -152,7 +152,7 @@ export class Facts {
       for param of declaration.params { useInSignature(param) }
       if result := declaration.result { useInSignature(result) }
     }
-    let signature = if declaration.isolated_ then "isolated (" else "("
+    let signature = "("
     for param of declaration.params { signature += "${describe(param)}, " }
     result := declaration.result
     signature += ") " + (if result == none then "none" else describe(result!))

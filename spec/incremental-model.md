@@ -11,7 +11,7 @@ so is the header.
 |---|---|---|
 | `field` | offset, slot id, C type, mutability | reading or writing the field |
 | `variant` | C value | naming the variant |
-| `function` | signature, including `isolated` | calling it |
+| `function` | signature | calling it |
 | `size` | struct capacity and alignment | storing the struct by value |
 | `trivial` | whether the struct may be copied as bytes | copying it without its owner |
 | `required` | fields with no default | constructing the type |
@@ -92,11 +92,19 @@ Rules:
   Defaults stay with the owner, so changing one checks only its module.
 - A reused unit also lists the generic instances it needs, since nothing else
   would ask for them.
+- Whether functions are isolated depends on what they reach through the whole
+  program, so it is no unit's question. Each unit saves one line for every
+  function: what it calls, touches and makes (`src/check/effects.do`). Once all
+  units are checked or reused, `src/check/isolation.do` follows these lines
+  from each isolated function and `async` call. An edit can therefore make a
+  function elsewhere an error without that one being checked again, and adding
+  or removing `isolated` affects no other module's C.
 - If the program has an error, or something relied on turns out differently, no
   file has been touched yet. The build starts again from the full sources, which
   also gives messages their exact positions.
 
-`units.txt` (questions, fingerprints of the answers, units) and `sources.txt`
+`units.txt` (questions, fingerprints of the answers, units and what
+their functions reach) and `sources.txt`
 (declarations) hold this between builds. `units.txt` is deleted before the first
 generated file changes and written last, so an interrupted build is followed by
 a full one. So is a change of compiler.

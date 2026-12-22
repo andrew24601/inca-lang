@@ -258,7 +258,7 @@ export function construct(
   }
   for name of class_.required() { if !names.contains(name) && !fields.some(=> it.name == name) { body.error(span, "${class_.name} needs a value for \"${name}\"") } }
   for name of callerFields(class_) { if !fields.some(=> it.name == name) { fields.push(SetField { name, value: sourceLocation(body, span) }) } }
-  made := Construct { type_: class_.type_, fields }
+  made := Construct { type_: class_.type_, fields, line: span.start.line }
   if steps.length == 0 { return made }
   return BlockValue { type_: made.type_, steps, value: made }
 }

@@ -1,4 +1,5 @@
 import { run as alias_ } from "./alias"
+import { alone } from "./alone"
 import { run as calls_ } from "./calls"
 import { run as cases_ } from "./cases"
 import { run as chain_ } from "./chain"
@@ -33,4 +34,4 @@ import { held } from "./held"
 import { written } from "./written"
 import { loaded } from "./loaded"
 import { ranked } from "./ranked"
-export function all(): string => [alias_(), calls_(), cases_(), chain_(), colors_(), conforms_(), enum_(), fields_(), hash_(), inferred_(), layout_(), member_(), method_(), names_(), required_(), shape_(), size_(), static_(), scaled_(), template_(), texts_(), tuple_(), value_(), "${constructed()}", checked(), "${streamed()}", placed(), "${noted()}", library(), unread(), copied(), held(), written(), loaded(written()), ranked({ kind: "horse" })].reduce("", => acc + "|" + it)
+export function all(): string => [alias_(), calls_(), cases_(), chain_(), colors_(), conforms_(), enum_(), fields_(), hash_(), inferred_(), layout_(), member_(), method_(), names_(), required_(), shape_(), size_(), static_(), scaled_(), template_(), texts_(), tuple_(), value_(), "${constructed()}", checked(), "${streamed()}", placed(), "${noted()}", library(), unread(), copied(), held(), written(), loaded(written()), ranked({ kind: "horse" }), alone()].reduce("", => acc + "|" + it)

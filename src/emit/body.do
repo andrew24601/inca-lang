@@ -994,7 +994,7 @@ export class BodyEmitter {
       if value := capture.value { parts.push(take(emit(value))) }
       else if capture.local.shared {
         cell := cells.get(capture.local.id)!
-        write("INCA_RETAIN(${cell});")
+        write("INCA_RETAIN_PRESENT(${cell});")
         parts.push(cell)
       } else { parts.push(take(Value { type_: capture.local.type_, code: places.get(capture.local.id)!, risk: 3 })) }
     }
@@ -1499,7 +1499,7 @@ function lambdaCode(support: Support, node: LambdaNode): string {
     local := node.captures[index].local
     if local.shared {
       fields += "  ${support.cell(local.type_)} *c${index};\n"
-      releases += " INCA_RELEASE(env->c${index});"
+      releases += " INCA_RELEASE_PRESENT(env->c${index});"
       continue
     }
     type_ := storage(local.type_)!

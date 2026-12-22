@@ -35,6 +35,7 @@ void *inca_new(const inca_type *type, size_t size);
 void inca_destroy(inca_object *object);
 extern int64_t inca_live_objects;
 
+// These two accept NULL.
 static inline void inca_retain(const void *pointer) {
   inca_object *object = (inca_object *)pointer;
   if (object && !(object->refs & INCA_IMMORTAL)) object->refs++;
@@ -45,10 +46,23 @@ static inline void inca_release(const void *pointer) {
   if (object && !(object->refs & INCA_IMMORTAL) && (--object->refs & INCA_COUNT) == 0) inca_destroy(object);
 }
 
+static inline void inca_retain_present(const void *pointer) {
+  inca_object *object = (inca_object *)pointer;
+  if (!(object->refs & INCA_IMMORTAL)) object->refs++;
+}
+
+static inline void inca_release_present(const void *pointer) {
+  inca_object *object = (inca_object *)pointer;
+  if (!(object->refs & INCA_IMMORTAL) && (--object->refs & INCA_COUNT) == 0) inca_destroy(object);
+}
+
 // Generated code must use these macros and never touch `refs` directly, so the
-// counting strategy can change without changing the emitter.
+// counting strategy can change without changing the emitter. The second pair is
+// for a reference that cannot be NULL, because its type has no `none`.
 #define INCA_RETAIN(object) inca_retain(object)
 #define INCA_RELEASE(object) inca_release(object)
+#define INCA_RETAIN_PRESENT(object) inca_retain_present(object)
+#define INCA_RELEASE_PRESENT(object) inca_release_present(object)
 
 _Noreturn void inca_panic(const char *file, int32_t line, const char *message);
 

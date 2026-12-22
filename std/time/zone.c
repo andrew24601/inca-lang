@@ -4,6 +4,7 @@
 #include "inca.h"
 #include "zone.h"
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,8 +12,13 @@
 #include <time.h>
 #include <unistd.h>
 
-// Returns the previous TZ, for `leave`.
+// C converts only in the zone that TZ names, which is the whole process's. One
+// thread at a time changes it, and puts it back before another looks.
+static pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
+
+// Returns the previous TZ, for `leave`. Nothing may panic in between.
 static char *enter(const char *zone) {
+  pthread_mutex_lock(&guard);
   const char *before = getenv("TZ");
   char *saved = before ? strdup(before) : NULL;
   setenv("TZ", zone, 1);
@@ -24,14 +30,16 @@ static void leave(char *saved) {
   else unsetenv("TZ");
   free(saved);
   tzset();
+  pthread_mutex_unlock(&guard);
 }
 
 static struct tm local(const char *zone, int64_t epoch) {
   time_t time = (time_t)epoch;
   struct tm parts = {0};
   char *saved = enter(zone);
-  if (!localtime_r(&time, &parts)) inca_panic("std/time", 0, "Failed to convert instant to local datetime");
+  bool converted = localtime_r(&time, &parts) != NULL;
   leave(saved);
+  if (!converted) inca_panic("std/time", 0, "Failed to convert instant to local datetime");
   return parts;
 }
 
@@ -76,9 +84,13 @@ bool inca_time_zone_exists(const char *zone) {
 
 const char *inca_time_system_zone(void) {
   static _Thread_local char path[PATH_MAX];
+  pthread_mutex_lock(&guard);
   const char *zone = getenv("TZ");
-  if (zone) {
-    if (*zone == ':') zone++;
+  bool given = zone && strlen(zone) < sizeof path;
+  if (given) strcpy(path, zone);
+  pthread_mutex_unlock(&guard);
+  if (given) {
+    zone = *path == ':' ? path + 1 : path;
     if (inca_time_zone_exists(zone)) return zone;
   }
   ssize_t length = readlink("/etc/localtime", path, sizeof path - 1);

@@ -27,8 +27,9 @@ export class ValueType {
   kind: ValueKind
   name: string
   size: int = 8
-  // Carriers only. A missing part holds no value, as in Result<none, E>.
+  // A pointer that may be NULL, or a carrier for `T | none`.
   optional_: bool = false
+  // Carriers only. A missing part holds no value, as in Result<none, E>.
   value: ValueType | none = none
   error: ValueType | none = none
 
@@ -85,8 +86,6 @@ export class FunctionDeclaration {
   self: ValueType | none = none
   params: ValueType[] = []
   result: ValueType | none = none
-  // Declared in source, never inferred.
-  isolated_: bool = false
 }
 
 export class GlobalDeclaration {

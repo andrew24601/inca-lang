@@ -110,3 +110,15 @@ parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved 
 parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved { count: int = 1; legs(): int => 4 }
 parts/saved.do ~ export class Unsaved { count: int = 1 } ~ export class Unsaved { count: int = 2; more: int = 3 }
 parts/saved.do ~ name: string; legs(): int => 2 ~ name: string; run: (): int; legs(): int => 2
+parts/events.do ~ note: string = "" ~ note: string | none = none
+parts/points.do ~ mark: long = 0L ~ mark: string | none = none
+parts/alone.do ~ step(by: int): int => by + 1 ~ step(by: int): int => by + turn()
+parts/alone.do ~ step(by: int): int => by + 1 ~ step(by: int): int => by + 2
+parts/alone.do ~ export isolated function sure ~ export function sure
+parts/alone.do ~ isolated function sure(by: int): int => by * 2 ~ isolated function sure(by: int): int => by * turns
+parts/alone.do ~ by: int = 1; apply ~ by: int = turn(); apply
+parts/alone.do ~ to \ 2 } ~ to \ turn() }
+parts/alone.do ~ => items.length ~ => items.length + limits[0]
+parts/alone.do ~ => items.length ~ => items.length + 1
+parts/alone.do ~ apply(to: int): int => to + by } ~ apply(to: int): int => to + by; destructor { _ := turn() } }
+users/alone.do ~ isolated function run ~ function run

@@ -11,7 +11,9 @@ import { hasErrorDiagnostics } from "../syntax/diagnostics"
 import { checkLambda } from "./lambdas"
 import { caseSubject, check, checkAs, checkCondition, convert, globalType, operation, Patterns, readable } from "./expressions"
 import { Bindings, ClassInfo, EnumInfo, FunctionInfo, GlobalInfo, Module, Program, checkStructContainment, isCaller } from "./program"
+import { effectsOf } from "./effects"
 import { checkInitializers } from "./initializers"
+import { checkIsolation } from "./isolation"
 import { Body, LoopScope } from "./scope"
 import { builtInBody, classesOf, dependsOnClasses } from "./serial"
 import { Unit } from "./units"
@@ -36,6 +38,8 @@ export class Session {
   // Asked once about each unit, before it would be checked. For a unit that is
   // current, also makes the instances it needs.
   isCurrent: (unit: Unit): bool
+  // The saved effects of a unit that is current.
+  savedEffects: (key: string): readonly string[] = (key) => []
   modules: CheckedModule[] = []
   private again: Map<string, (reused: bool): CheckedModule> = {}
   private at: Map<string, int> = {}
@@ -131,6 +135,10 @@ export class Session {
       deferred += 1
     }
     checkInitializers(program, modules)
+    for module of modules {
+      if module.effects == none { module.effects = if module.reused then savedEffects(module.path) else effectsOf(module).cloneReadonly() }
+    }
+    checkIsolation(program, modules)
     if entry := program.entry { checkMain(program, entry) }
   }
 }

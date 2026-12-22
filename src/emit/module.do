@@ -141,7 +141,7 @@ function typeHelpers(support: Support, type_: Type, checked: CheckedModule): str
       for field of support.program.classes.get(key)!.fields {
         if separator != "" { lines.push("text = inca_append(text, ${support.literal(separator)});") }
         separator = ", "
-        lines.push("{ inca_string *part = ${support.text(field.type_, "value->" + fieldName(field.name))}; text = inca_append(text, part); INCA_RELEASE(part); }")
+        lines.push("{ inca_string *part = ${support.text(field.type_, "value->" + fieldName(field.name))}; text = inca_append(text, part); INCA_RELEASE_PRESENT(part); }")
       }
       lines.push("return inca_append(text, ${support.literal(")")});")
       text += functionText(structPrototype(key, "text"), lines)
@@ -315,7 +315,7 @@ export function emitMain(program: Program, declarations: Declarations): string {
     argument = "arguments"
   } else { text += "  (void)count;\n  (void)values;\n" }
   text += if main.result == none then "  int status = 0;\n  ${globalName(key)}(${argument});\n" else "  int status = ${globalName(key)}(${argument});\n"
-  if argument != "" { text += "  INCA_RELEASE(arguments);\n" }
+  if argument != "" { text += "  INCA_RELEASE_PRESENT(arguments);\n" }
   let index = program.modules.length - 1
   while index >= 0 {
     text += "  ${helperName(program.modules[index].path, "fini")}();\n"

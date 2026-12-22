@@ -235,6 +235,59 @@ export function testAsync(): none {
   Assert.equal(promiseErrors("function main(): none { p := async { return 1 } }"), "1: An async block is not supported yet")
 }
 
+// What the checker says about a program that also has these.
+function isolation(source: string): string => errors(
+  "let counter = 0\nshared := [0]\nreadonly FIXED = [1, 2]\nfunction touch(x: int): int { counter += x; return counter }\nfunction quiet(x: int): int => x\n${source}\nfunction main(): none { }")
+
+export function testIsolatedModuleValues(): none {
+  Assert.equal(isolation("isolated function f(): int => FIXED[0] + quiet(1)"), "")
+  Assert.equal(isolation("isolated function f(): int => counter"), "6: \"f\" is not isolated: it uses the module value \"counter\" (line 6), which can change")
+  Assert.equal(isolation("isolated function f(): none { counter = 1 }"), "6: \"f\" is not isolated: it uses the module value \"counter\" (line 6), which can change")
+  Assert.equal(isolation("isolated function f(): int => shared[0]"), "6: \"f\" is not isolated: it uses the module value \"shared\" (line 6), whose contents can change")
+  Assert.equal(isolation("class A { static let n = 0; isolated f(): int => A.n }"), "6: \"A.f\" is not isolated: it uses the module value \"A.n\" (line 6), which can change")
+  Assert.equal(isolation("class A { let n: int }\na := A { n: 1 }\nisolated function f(): int => a.n"), "8: \"f\" is not isolated: it uses the module value \"a\" (line 8), whose contents can change")
+  Assert.equal(isolation("class A { n: int }\na := A { n: 1 }\nisolated function f(): int => a.n"), "")
+}
+
+export function testIsolatedCalls(): none {
+  chain := "calls \"touch\" (line 6), which uses the module value \"counter\", which can change"
+  Assert.equal(isolation("isolated function f(): int => touch(1)"), "6: \"f\" is not isolated: it ${chain}")
+  Assert.equal(isolation("isolated function f(): int[] => [1].map(touch)"), "6: \"f\" is not isolated: it ${chain}")
+  Assert.equal(isolation("isolated function f(): int[] => [1].map((x) => touch(x))"), "6: \"f\" is not isolated: it ${chain}")
+  Assert.equal(isolation("isolated function f(g: (): int): int => g()"), "")
+  Assert.equal(isolation("function g(): int => touch(1)\nisolated function f(): int => g()"),
+    "7: \"f\" is not isolated: it calls \"g\" (line 7), which calls \"touch\", which uses the module value \"counter\", which can change")
+  // One that promises it is reported itself, and callers rely on it.
+  Assert.equal(isolation("isolated function g(): int => counter\nisolated function f(): int => g()"), "6: \"g\" is not isolated: it uses the module value \"counter\" (line 6), which can change")
+  // Functions that call each other.
+  Assert.equal(isolation("function a(x: int): int => if x > 0 then b(x) else 0\nfunction b(x: int): int => a(x - 1)\nisolated function f(): int => a(1)"), "")
+  Assert.isTrue(isolation("function a(x: int): int => if x > 0 then b(x) else 0\nfunction b(x: int): int => a(x - 1) + touch(1)\nisolated function f(): int => a(1)\nisolated function g(): int => b(1)").contains("\"g\" is not isolated"))
+  Assert.isTrue(isolation("function g<T>(x: T): int => touch(1)\nisolated function f(): int => g(\"\")").contains("calls \"g\" (line 7), which calls \"touch\""))
+  Assert.isTrue(isolation("interface I { go(): int }\nclass A implements I { go(): int => 1 }\nclass B implements I { go(): int => touch(1) }\nisolated function f(i: I): int => i.go()").contains("it calls \"B.go\" (line 9)"))
+}
+
+export function testIsolatedConstruction(): none {
+  Assert.equal(isolation("class A { n: int = touch(1) }\nisolated function f(): A => A { n: 1 }"), "")
+  Assert.equal(isolation("class A { n: int = touch(1) }\nisolated function f(): A => A { }"),
+    "7: \"f\" is not isolated: it makes a \"A\" (line 7), where the default of \"n\" calls \"touch\", which uses the module value \"counter\", which can change")
+  Assert.isTrue(isolation("class A { destructor { _ := touch(1) } }\nisolated function f(): A => A { }").contains("whose destructor calls \"touch\""))
+  Assert.isTrue(isolation("class A { n: int; static constructor(): A => A { n: touch(1) } }\nisolated function f(): A => A()").contains("calls \"A.constructor\""))
+  Assert.isTrue(isolation("function g(x: int = touch(1)): int => x\nisolated function f(): int => g()").contains("leaves out an argument (line 7) whose default calls \"touch\""))
+  Assert.equal(isolation("function g(x: int = touch(1)): int => x\nisolated function f(): int => g(1)"), "")
+}
+
+export function testIsolatedAsync(): none {
+  start := "let counter = 0\nfunction touch(x: int): int { counter += x; return counter }\nfunction quiet(x: int): int => x\nfunction run(f: (x: int): int): int => 1\n"
+  bad := "5: This \"async\" call is not isolated: it calls \"touch\" (line 5), which uses the module value \"counter\", which can change"
+  Assert.equal(promiseErrors(start + "function main(): none { p := async quiet(1) }"), "")
+  Assert.equal(promiseErrors(start + "function main(): none { p := async touch(1) }"), bad)
+  // The caller works out arguments, and keeps its callbacks.
+  Assert.equal(promiseErrors(start + "function main(): none { p := async quiet(touch(1)) }"), "")
+  Assert.equal(promiseErrors(start + "function main(): none { p := async run((x) => touch(x)) }"), "")
+  Assert.isTrue(promiseErrors(start + "isolated function f(): int { p := async quiet(touch(1)); return 1 }\nfunction main(): none { }").startsWith("5: \"f\" is not isolated"))
+  Assert.isTrue(promiseErrors(start + "function main(): none { g := (): int => 1; p := async g() }").contains("needs a call to a function by name"))
+}
+
 export function testTryKeepsAnAbsentSuccess(): none {
   source := "class N { x: int }\nfunction f(): Result<N | none, string> => Success(none)\n"
   Assert.equal(errors(source + "function g(): Result<int, string> { try n := f(); return Success(n?.x ?? 0) }\nfunction main(): none { }"), "")

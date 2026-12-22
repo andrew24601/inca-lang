@@ -156,7 +156,7 @@ function describeField(field: FieldInfo, module: Module): string {
 
 function describeFunction(function_: FunctionInfo): string {
   if function_.generic { return "${function_.key} ${describeSignature(function_.declaration, function_.module, [])}" }
-  let text = "${function_.key} ${function_.static_} ${function_.private_} ${function_.declaration.isolated_}"
+  let text = "${function_.key} ${function_.static_} ${function_.private_}"
   for param of function_.params { text += " ${param.name} ${describeDefault(param.default_)} ${describeType(param.type_)}" }
   return text + " -> " + describeType(function_.result)
 }
@@ -196,7 +196,7 @@ function describeSignature(declaration: FunctionDeclaration, module: Module, out
   let names = outer.cloneMutable()
   for name of declaration.typeParams { names.push(name) }
   bound := names.cloneReadonly()
-  let text = "${declaration.name} ${declaration.static_} ${declaration.private_} ${declaration.isolated_} ${list(declaration.typeParams)} ${describeConstraints(declaration.typeParamConstraints, module, bound)}"
+  let text = "${declaration.name} ${declaration.static_} ${declaration.private_} ${list(declaration.typeParams)} ${describeConstraints(declaration.typeParamConstraints, module, bound)}"
   for param of declaration.params {
     type_ := if annotation := param.type_ then describeAnnotation(annotation, module, bound, []) else "none"
     text += "${param.name} ${describeDefault(param.defaultValue)} ${type_},"

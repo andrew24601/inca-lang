@@ -1,4 +1,5 @@
 // Optional values and Results.
+import { presence } from "./presence"
 
 struct Size { width: int; let name: string = "size" }
 class Box { let content: string | none = none; let size: Size | none = none; let inner: Box | none = none }
@@ -49,6 +50,7 @@ function guarded(text: string): string {
 }
 
 function main(): none {
+  presence()
   println(show(parse("123")))
   println(show(parse("12x")))
   println(show(add("20", "22")))

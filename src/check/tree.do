@@ -3,6 +3,7 @@
 // Every expression knows its type, conversions are explicit, and names are
 // resolved, so the emitter makes no language decisions.
 
+import { SourceSpan } from "../syntax/ast"
 import { Unit } from "./units"
 import { Type } from "./types"
 
@@ -24,7 +25,7 @@ export class NoneValue { type_: Type }
 export class EnumValue { type_: Type; name: string }
 export class LocalValue { type_: Type; local: Local }
 export class ThisValue { type_: Type }
-export class GlobalValue { type_: Type; key: string }
+export class GlobalValue { type_: Type; key: string; line: int }
 export class FieldValue { type_: Type; object: Node; owner: Type; name: string }
 export class IndexValue { type_: Type; object: Node; index: Node; line: int }
 // What a pattern binding stands for, or a Result known to have it.
@@ -33,8 +34,9 @@ export class RangeValue { type_: Type; start: Node; end: Node; inclusive: bool }
 export class RangeBound { type_: Type; range: Node; upper: bool }
 
 // A call to a function in the program. An argument of `none` was omitted, and
-// the callee's module supplies it.
-export class ProgramCall { type_: Type; key: string; receiver: Node | none; args: (Node | none)[]; line: int }
+// the callee's module supplies it. `async_` is where an `async` is that this
+// call hands its argument to.
+export class ProgramCall { type_: Type; key: string; receiver: Node | none; args: (Node | none)[]; line: int; let async_: SourceSpan | none = none }
 // A call to the runtime library, by C name.
 export class RuntimeCall { type_: Type; name: string; args: Node[]; located: bool = false; line: int = 0 }
 export class ArrayPush { type_: Type; array: Node; value: Node }
@@ -49,7 +51,7 @@ export class PanicCall { type_: Type; message: Node; line: int }
 // With `whenHeld`, the value is a Result local: its success is the field's
 // value, and a failure means the field was not given.
 export class SetField { name: string; value: Node; whenHeld: bool = false }
-export class Construct { type_: Type; fields: SetField[] }
+export class Construct { type_: Type; fields: SetField[]; line: int = 0 }
 export class MakeResult { type_: Type; ok: bool; value: Node | none }
 export class ArrayValue { type_: Type; elements: Node[] }
 
@@ -155,6 +157,8 @@ export class CheckedModule {
   native_: bool = false
   // Its C from an earlier build is still right, so bodies were not checked.
   reused: bool = false
+  // What its functions reach, as `effects.do` describes.
+  let effects: readonly string[] | none = none
   unit: Unit
   let functions: CheckedFunction[] = []
   // Defaults of fields by type key, and of parameters by function key.

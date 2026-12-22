@@ -7,7 +7,7 @@
 
 import { answer, declaredQuestion, importsQuestion } from "../check/answers"
 import { Session, succeeded } from "../check/check"
-import { Unit } from "../check/units"
+import { CheckedModule } from "../check/tree"
 import { Module, Program, SEPARATOR, loadProgram } from "../check/program"
 import { ModuleOutput, emitInterface, emitMain, emitModule, fileName } from "../emit/module"
 import { emitNative, importsCxx } from "../emit/native"
@@ -124,7 +124,7 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
 
   if saved != none && program.diagnostics.length > 0 { return none }
   reuse: Reuse | none := if state := saved then Reuse { program, saved: state, files: existing, fileName, answers } else none
-  session := Session { program, isCurrent: (unit) => reuse?.isCurrent(unit) ?? false }
+  session := Session { program, isCurrent: (unit) => reuse?.isCurrent(unit) ?? false, savedEffects: (key) => saved!.units.get(key)!.effects }
   session.checkAll()
   if (reuse?.abandoned ?? false) || (saved != none && !succeeded(program)) { return none }
   session.finish()
@@ -167,16 +167,16 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     if !module.native_ { names.push(fileName(module.path)) }
     if module.reused {
       known := saved!.units.get(module.path)!
-      units.push(FinishedUnit { key: module.path, questions: known.questions.map((id): string => saved!.questions[id]), needs: known.needs.cloneMutable() })
+      units.push(FinishedUnit { key: module.path, questions: known.questions.map((id): string => saved!.questions[id]), needs: known.needs.cloneMutable(), effects: known.effects })
       continue
     }
     checked.push(module.path)
-    if module.native_ { units.push(finishUnit(program, module.unit, Facts { declarations, store }, answers)); continue }
+    if module.native_ { units.push(finishUnit(program, module, Facts { declarations, store }, answers)); continue }
     program.log.resume(module.unit)
     output := emitModule(program, declarations, store, module)
     program.log.resume(none)
     save(output.name, output.source, output.header, "c")
-    units.push(finishUnit(program, module.unit, output.facts, answers))
+    units.push(finishUnit(program, module, output.facts, answers))
   }
   // Modules that import from the same header share the C file beside it.
   natives: Set<string> := []
@@ -222,7 +222,8 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
 }
 
 // Everything a unit asked, with this build's answers.
-function finishUnit(program: Program, unit: Unit, facts: Facts, answers: Map<string, long>): FinishedUnit {
+function finishUnit(program: Program, module: CheckedModule, facts: Facts, answers: Map<string, long>): FinishedUnit {
+  unit := module.unit
   let questions: string[] = []
   if unit.file != "" { questions = [declaredQuestion(unit.file), importsQuestion(unit.file)] }
   for question of unit.questions { questions.push(question) }
@@ -237,7 +238,7 @@ function finishUnit(program: Program, unit: Unit, facts: Facts, answers: Map<str
   }
   let needs: string[] = []
   for need of unit.needs { needs.push(need) }
-  return FinishedUnit { key: unit.key, questions, needs }
+  return FinishedUnit { key: unit.key, questions, needs, effects: module.effects! }
 }
 
 function earlierLayouts(path: string): LayoutStore {

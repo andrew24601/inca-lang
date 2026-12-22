@@ -149,7 +149,10 @@ export function check(body: Body, syntax: Expression, expected: Type | none = no
       }
       if value.type_.isUnknown() { return value }
       if value.type_.kind == .None { return body.unsupported(async_.span, "\"async\" with a function that returns nothing is") }
-      return helper(body, "settled", value.type_, [value], async_.span)
+      if _ := value as ValueCall { return body.bad(async_.span, "\"async\" needs a call to a function by name, so that what it runs is known") }
+      made := helper(body, "settled", value.type_, [value], async_.span)
+      if call := made as ProgramCall { call.async_ = async_.span }
+      return made
     }
     _: CallerExpression -> { return body.bad(syntax.span, "\"@caller\" can only be the default of a parameter or field") }
     _ -> { return body.unsupported(syntax.span, "This expression (${syntax.kind}) is") }
@@ -276,10 +279,10 @@ function checkName(body: Body, name: Identifier, hint: Type | none): Node {
       if method.static_ { return functionValue(body, method, none, hint, name.span) }
       if body.hasThis { return functionValue(body, method, thisValue(body), hint, name.span) }
     }
-    if global := class_.static_(name.name) { return GlobalValue { type_: globalType(body, global), key: global.key } }
+    if global := class_.static_(name.name) { return GlobalValue { type_: globalType(body, global), key: global.key, line: name.span.start.line } }
   }
   if entity := body.module.visible.get(name.name) {
-    if global := entity as GlobalInfo { return GlobalValue { type_: globalType(body, global), key: global.key } }
+    if global := entity as GlobalInfo { return GlobalValue { type_: globalType(body, global), key: global.key, line: name.span.start.line } }
     if function_ := entity as FunctionInfo { return functionValue(body, function_, none, hint, name.span) }
     return body.bad(name.span, "\"${name.name}\" is a type, not a value")
   }
@@ -287,7 +290,7 @@ function checkName(body: Body, name: Identifier, hint: Type | none): Node {
 }
 
 function staticMember(body: Body, class_: ClassInfo, name: string, span: SourceSpan): Node {
-  if global := class_.static_(name) { return GlobalValue { type_: globalType(body, global), key: global.key } }
+  if global := class_.static_(name) { return GlobalValue { type_: globalType(body, global), key: global.key, line: span.start.line } }
   method := class_.method(name) else { return body.bad(span, "${typeName(class_.type_)} has no static member \"${name}\"") }
   if !method.static_ { return body.bad(span, "\"${name}\" is not static; use it on a value") }
   return functionValue(body, method, none, none, span)
@@ -501,7 +504,7 @@ function checkNamedCall(body: Body, call: CallExpression, name: string, expected
     case entity {
       function_: FunctionInfo -> { return builtInCall(body, function_, call) ?? programCall(body, function_, none, call) }
       class_: ClassInfo -> { return constructPositional(body, class_, call, expected) }
-      global: GlobalInfo -> { return callValue(body, GlobalValue { type_: globalType(body, global), key: global.key }, call) }
+      global: GlobalInfo -> { return callValue(body, GlobalValue { type_: globalType(body, global), key: global.key, line: call.span.start.line }, call) }
       _ -> { return body.bad(call.span, "\"${name}\" cannot be called") }
     }
   }

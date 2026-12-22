@@ -54,7 +54,7 @@ export class Support {
     if !owns(type_) { return "" }
     if type_.kind == .Struct { return "${structHelper(type_.name, helper)}(&${place});" }
     if type_.kind == .Any { return "inca_any_${helper}(${place});" }
-    if type_.kind != .Carrier { return "INCA_${macro}(${place});" }
+    if type_.kind != .Carrier { return "INCA_${macro}${if type_.optional_ then "" else "_PRESENT"}(${place});" }
     value := if part := type_.value then adjust(part, "${place}.value", macro, helper) else ""
     error := if part := type_.error then adjust(part, "${place}.error", macro, helper) else ""
     test := if type_.optional_ then "${place}.has" else "${place}.ok"

@@ -22,11 +22,36 @@ Threads are likely to return, without actors. Until then:
 - `async f()` calls `f` at once, on the same thread, and gives a `Promise` that
   already has its result. A panic in `f` is therefore not turned into a
   `Failure`. As in doof, `get` gives the result once.
-- `isolated` is accepted, and is an explicit part of a function's signature.
-  It is never inferred, because inferring it would let a change deep in one
-  module alter the signature of functions elsewhere.
-- Reference counting goes through `INCA_RETAIN` and `INCA_RELEASE`. Counts are
+- Function values have no owner yet. In doof one belongs to the domain that
+  made it, and calling it from another panics. With no threads, `async` work
+  can call the functions it is given.
+- Reference counting goes through `INCA_RETAIN` and `INCA_RELEASE`, or
+  their `_PRESENT` forms where the type has no `none`. Counts are
   not atomic today, and generated code must not assume that.
+
+## Isolated functions
+
+`isolated` means safe to call from several threads. For code in Inca, the
+compiler checks that:
+
+- the function uses no module value or static field that can change, or whose
+  contents can. A `:=` array counts as changeable, and a `readonly` one does not.
+- the same holds for all it calls, including every class behind an interface,
+  constructors, defaults that it leaves out, and destructors of what it makes.
+
+A called function need not say `isolated` if it is so in fact, as in doof. This
+is worked out separately from signatures, so it never causes a recompile. The
+callee of `async` is checked in the same way.
+
+For an imported C or C++ function, `isolated` is its author's promise. The
+function may have shared state if it guards it, as time-zone conversion does.
+
+- Naming a function in isolated code counts as calling it, as in
+  `items.map(touch)`. Doof checks only lambdas and direct calls there.
+- A function that is received, as a parameter or in a field, may be called, and
+  nothing checks what it does. Its type does not say whether it is isolated.
+- `async` arguments are not checked yet. Doof refuses those that can change,
+  such as `int[]`.
 
 ## Generated JSON
 

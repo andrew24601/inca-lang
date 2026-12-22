@@ -1,11 +1,12 @@
-import function _homeDirectory(): string | none from "locations.h" as inca_path_home
-import function _tempDirectory(): string from "locations.h" as inca_path_temp
-import function _currentWorkingDirectory(): string | none from "locations.h" as inca_path_working
+import isolated function _homeDirectory(): string | none from "locations.h" as inca_path_home
+import isolated function _tempDirectory(): string from "locations.h" as inca_path_temp
+import isolated function _currentWorkingDirectory(): string | none from "locations.h" as inca_path_working
+// Not isolated: the directory is the whole process's.
 import function _changeDirectory(path: string): bool from "locations.h" as inca_path_change
-import function _executablePath(): string | none from "locations.h" as inca_path_executable
-import function _ensureDirectory(path: string): bool from "locations.h" as inca_path_ensure
-import function _applicationBase(cache: bool): string | none from "locations.h" as inca_path_application_base
-import function _problem(): string from "locations.h" as inca_path_problem
+import isolated function _executablePath(): string | none from "locations.h" as inca_path_executable
+import isolated function _ensureDirectory(path: string): bool from "locations.h" as inca_path_ensure
+import isolated function _applicationBase(cache: bool): string | none from "locations.h" as inca_path_application_base
+import isolated function _problem(): string from "locations.h" as inca_path_problem
 
 function located(path: string | none, problem: string): Result<string, string> {
   found := path else { return Failure(problem) }

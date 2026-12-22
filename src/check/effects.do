@@ -1,0 +1,183 @@
+// What each function reaches: the functions it calls, the module values it
+// touches and the classes it makes. `isolation.do` decides from this what is
+// isolated.
+//
+// A unit's lines are saved with it, so that a later build can judge functions
+// that it did not check. Nothing generated depends on them.
+
+import { SEPARATOR } from "./program"
+import {
+  CheckedDefault, CheckedModule, Clause, Construct, Declare, LambdaNode, Node, PatternTest, ProgramCall, Step,
+  ArrayFind, ArrayPop, ArrayPush, ArraySort, ArrayValue, AsOptional, Assign, BinaryNode, BlockValue, CaseStep, CaseValue, CatchPanic, Chain,
+  Choice, Coalesce, Convert, EnumLookup, EnumValue, Equality, Evaluate, FieldValue, ForArray, ForMap, ForRange, GlobalValue, Group, Guard,
+  If, IndexValue, IsAbsent, JoinText, Leave, LocalValue, MakeResult, MakeWeak, MapCall, MapValue, NoneValue, NumberFits, PanicCall,
+  PayloadValue, RangeBound, RangeValue, ReadWeak, Recast, Return, RuntimeCall, ScalarLiteral, ShortCircuit, TextLiteral, ThisValue, ToText,
+  UnaryNode, Unwrap, Update, ValueCall, While, Widen,
+} from "./tree"
+
+// Kinds of use, which begin a use's text. The line in the source comes next.
+export readonly CALLS = "c"
+export readonly TOUCHES = "v"
+// Followed by the names of the fields that are given, then the class.
+export readonly MAKES = "n"
+// A default that the callee's module supplies.
+export readonly OMITS = "d"
+
+// Begins the key of an `async` call, which has the rest of its position.
+export readonly ASYNC = "!"
+
+export function defaultKey(owner: string, name: string): string => "${owner}#${name}"
+export function destructorKey(class_: string): string => class_ + ".~"
+
+// One line for everything in the unit that reaches anything: its key, then
+// its uses.
+export function effectsOf(module: CheckedModule): string[] {
+  lines: string[] := []
+  asyncs: Collector[] := []
+  finish := (key: string, collector: Collector): none => {
+    if collector.uses.size == 0 { return }
+    let line = key
+    for use, at of collector.uses { line += "${SEPARATOR}${use.substring(0, 1)}${at} ${use.substring(1)}" }
+    lines.push(line)
+  }
+  collectValue := (key: string, value: Node): none => {
+    collector := Collector { asyncs }
+    collector.node(value)
+    finish(key, collector)
+  }
+  collectSteps := (key: string, steps: Step[]): none => {
+    collector := Collector { asyncs }
+    collector.steps(steps)
+    finish(key, collector)
+  }
+  collectDefaults := (owner: string, items: CheckedDefault[]): none => {
+    for item of items { collectValue(defaultKey(owner, item.name), item.value) }
+  }
+  for function_ of module.functions { collectSteps(function_.key, function_.body) }
+  for owner, items of module.fieldDefaults { collectDefaults(owner, items) }
+  for owner, items of module.paramDefaults { collectDefaults(owner, items) }
+  for owner, steps of module.destructors { collectSteps(destructorKey(owner), steps) }
+  // Reading a module value can lead to the functions in it.
+  for global of module.globals { collectValue(global.key, global.value) }
+  for collector of asyncs { finish(collector.key, collector) }
+  return lines
+}
+
+class Collector {
+  key: string = ""
+  // Every use once, with the line it is first at, or 0.
+  uses: Map<string, int> = {}
+  // What runs on its own, found on the way.
+  asyncs: Collector[]
+
+  private use(what: string, line: int): none { if !uses.has(what) { uses.set(what, line) } }
+
+  steps(items: Step[]): none { for item of items { step(item) } }
+  private nodes(items: Node[]): none { for item of items { node(item) } }
+  private clauses(items: Clause[]): none { for item of items { node(item.value) } }
+  private maybe(item: Node | none): none { if value := item { node(value) } }
+  private tests(items: PatternTest[]): none { for item of items { maybe(item.low); maybe(item.high) } }
+
+  private call(value: ProgramCall): none {
+    use(CALLS + value.key, value.line)
+    for index of 0..<value.args.length { if value.args[index] == none { use(OMITS + defaultKey(value.key, "${index}"), value.line) } }
+  }
+
+  // The caller works out the arguments of an `async` call. A function among
+  // them stays the caller's: the work may pass it on, but not run it.
+  private started(value: Node): none {
+    if call_ := value as ProgramCall { call(call_) } else { node(value) }
+  }
+
+  node(value: Node): none {
+    case value {
+      _: ScalarLiteral | TextLiteral | NoneValue | EnumValue | LocalValue | ThisValue -> { }
+      n: GlobalValue -> { use(TOUCHES + n.key, n.line) }
+      n: FieldValue -> { node(n.object) }
+      n: IndexValue -> { node(n.object); node(n.index) }
+      n: PayloadValue -> { node(n.object) }
+      n: RangeValue -> { node(n.start); node(n.end) }
+      n: RangeBound -> { node(n.range) }
+      n: ProgramCall -> {
+        if span := n.async_ {
+          inner := Collector { key: "${ASYNC}${span.start.line}:${span.start.column}", asyncs }
+          for argument of n.args { if given := argument { inner.started(given) } }
+          asyncs.push(inner)
+        }
+        call(n)
+        maybe(n.receiver)
+        for argument of n.args { maybe(if n.async_ == none then argument else calledWith(argument)) }
+      }
+      n: RuntimeCall -> { nodes(n.args) }
+      n: ArrayPush -> { node(n.array); node(n.value) }
+      n: ArrayPop -> { node(n.array) }
+      n: EnumLookup -> { node(n.value) }
+      n: ArrayFind -> { node(n.array); node(n.value) }
+      n: CatchPanic -> { node(n.callback) }
+      n: PanicCall -> { node(n.message) }
+      n: Construct -> {
+        let given = ""
+        for field of n.fields { given += if given == "" then field.name else "," + field.name }
+        use("${MAKES}${given} ${n.type_.key}", n.line)
+        for field of n.fields { node(field.value) }
+      }
+      n: MakeResult -> { maybe(n.value) }
+      n: ArrayValue -> { nodes(n.elements) }
+      n: Convert -> { node(n.value) }
+      n: ToText -> { node(n.value) }
+      n: JoinText -> { nodes(n.parts) }
+      n: UnaryNode -> { node(n.operand) }
+      n: BinaryNode -> { node(n.left); node(n.right) }
+      n: Equality -> { node(n.left); node(n.right) }
+      n: IsAbsent -> { node(n.value) }
+      n: ShortCircuit -> { node(n.left); node(n.right) }
+      n: Choice -> { clauses(n.clauses); node(n.then_); node(n.else_) }
+      n: CaseValue -> { node(n.subject); for arm of n.arms { tests(arm.tests); node(arm.value) } }
+      n: Unwrap -> { node(n.value) }
+      n: Coalesce -> { node(n.value); node(n.result); node(n.fallback) }
+      n: Chain -> { node(n.receiver); node(n.body) }
+      n: AsOptional -> { node(n.value) }
+      n: Recast -> { node(n.value) }
+      n: Widen -> { node(n.value) }
+      n: NumberFits -> { node(n.value) }
+      n: MakeWeak -> { node(n.value) }
+      n: ReadWeak -> { node(n.value) }
+      n: BlockValue -> { steps(n.steps); node(n.value) }
+      // Whoever makes a function answers for what it does.
+      n: LambdaNode -> { for capture of n.captures { maybe(capture.value) }; steps(n.body) }
+      n: ValueCall -> { node(n.callee); nodes(n.args) }
+      n: MapValue -> { nodes(n.keys); nodes(n.values) }
+      n: MapCall -> { node(n.map); nodes(n.args) }
+      n: ArraySort -> { node(n.array); node(n.compare) }
+    }
+  }
+
+  // The parts of an `async` call that run before it: all but the call.
+  private calledWith(value: Node | none): Node | none {
+    given := value else { return none }
+    call_ := given as ProgramCall else { return none }
+    let before: Node[] = []
+    if receiver := call_.receiver { before.push(receiver) }
+    for argument of call_.args { if item := argument { before.push(item) } }
+    return ArrayValue { type_: call_.type_, elements: before }
+  }
+
+  private step(value: Step): none {
+    case value {
+      s: Declare -> { node(s.value) }
+      s: Evaluate -> { node(s.value) }
+      s: Assign -> { node(s.target); node(s.value) }
+      s: Update -> { node(s.target); node(s.value) }
+      s: If -> { clauses(s.clauses); steps(s.then_); steps(s.else_) }
+      s: Guard -> { node(s.value); steps(s.else_) }
+      s: CaseStep -> { node(s.subject); for arm of s.arms { tests(arm.tests); steps(arm.body) } }
+      s: While -> { clauses(s.clauses); steps(s.body); steps(s.update); steps(s.then_) }
+      s: ForRange -> { node(s.range); steps(s.body); steps(s.then_) }
+      s: ForArray -> { node(s.array); steps(s.body); steps(s.then_) }
+      s: ForMap -> { node(s.map); steps(s.body); steps(s.then_) }
+      s: Return -> { maybe(s.value) }
+      _: Leave -> { }
+      s: Group -> { steps(s.body) }
+    }
+  }
+}

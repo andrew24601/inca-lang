@@ -1,7 +1,8 @@
 // What a build remembers so that the next one can leave most work out.
 //
 // `units.txt` lists the sources, the questions that units asked with
-// fingerprints of the answers, and the units. `sources.txt` holds the
+// fingerprints of the answers, and the units with what their functions reach.
+// `sources.txt` holds the
 // sources without their function bodies. The first is deleted before any
 // generated file changes and written last, so if it exists, it describes the
 // C files that are there.
@@ -15,7 +16,7 @@ import { ClassInfo, InterfaceInfo } from "../check/program"
 import { Facts } from "../facts/facts"
 import { compilerStamp, deleteFile, fingerprint, readFile, writeIfChanged } from "../host/host"
 
-readonly HEADER = "inca-units 1 "
+readonly HEADER = "inca-units 2 "
 
 export class SavedSource {
   file: string
@@ -29,6 +30,8 @@ export class SavedUnit {
   // Indexes into the saved questions.
   questions: int[]
   needs: readonly string[]
+  // What its functions reach; see `effects.do`.
+  effects: readonly string[]
 }
 
 export class SavedState {
@@ -72,8 +75,12 @@ export function readState(directory: string): SavedState | none {
     needCount := parseInt(words[1])!
     let questions: int[] = []
     if words[2] != "" { for word of words[2].split(" ") { questions.push(parseInt(word)!) } }
-    state.units.set(words[0], SavedUnit { key: words[0], questions, needs: lines.slice(at + 1, at + 1 + needCount) })
-    at += 1 + needCount
+    effectCount := parseInt(words[3])!
+    middle := at + 1 + needCount
+    state.units.set(words[0], SavedUnit {
+      key: words[0], questions, needs: lines.slice(at + 1, middle), effects: lines.slice(middle, middle + effectCount),
+    })
+    at = middle + effectCount
   }
   return state
 }
@@ -84,6 +91,7 @@ export class FinishedUnit {
   key: string
   questions: string[]
   needs: string[]
+  effects: readonly string[]
 }
 
 export function writeState(directory: string, sources: SavedSource[], units: FinishedUnit[], answers: Map<string, long>): none {
@@ -113,8 +121,9 @@ export function writeState(directory: string, sources: SavedSource[], units: Fin
       line += if first then "${id}" else " ${id}"
       first = false
     }
-    unitLines.push(line + "\n")
+    unitLines.push("${line}${SEPARATOR}${unit.effects.length}\n")
     for need of unit.needs { unitLines.push(need + "\n") }
+    for effect of unit.effects { unitLines.push(effect + "\n") }
   }
   let text = HEADER + compilerStamp() + "\n${sources.length} ${questions.length}\n"
   for part of [list, questions, unitLines] { for line of part { text += line } }

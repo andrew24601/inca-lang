@@ -21,7 +21,8 @@ export function storage(type_: Type): ValueType | none => case type_.kind {
   .Array -> runtimePointer("inca_array")
   .Map | .Set -> runtimePointer("inca_map")
   .Function -> runtimePointer("inca_function")
-  .Weak -> runtimePointer("inca_weak")
+  // NULL when it never referred to anything.
+  .Weak -> nullable(runtimePointer("inca_weak"))
   .Interface -> runtimePointer("inca_object")
   .Union -> if type_.isObject() then runtimePointer("inca_object") else anyValue()
   .Range -> scalar("inca_range", 8)
@@ -33,10 +34,13 @@ export function storage(type_: Type): ValueType | none => case type_.kind {
   .Success | .Failure -> storage(type_.args[0])
 }
 
+function nullable(pointer: ValueType): ValueType =>
+  ValueType { kind: pointer.kind, name: pointer.name, size: pointer.size, optional_: true }
+
 // Pointers use NULL for none.
 function optionalStorage(value: ValueType | none): ValueType | none {
   present := value else { return none }
-  return if present.kind == .Runtime || present.kind == .Reference then present else optionalCarrier(present)
+  return if present.kind == .Runtime || present.kind == .Reference then nullable(present) else optionalCarrier(present)
 }
 
 // Whether an absent value of this optional type is a null pointer.
@@ -82,5 +86,5 @@ function functionDeclaration(function_: FunctionInfo): FunctionDeclaration {
   for param of function_.params { if type_ := storage(param.type_) { params.push(type_) } }
   let self: ValueType | none = none
   if type_ := function_.self { self = storage(type_) }
-  return FunctionDeclaration { key: function_.key, self, params, result: storage(function_.result), isolated_: function_.declaration.isolated_ }
+  return FunctionDeclaration { key: function_.key, self, params, result: storage(function_.result) }
 }
