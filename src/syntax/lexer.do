@@ -291,7 +291,9 @@ export class Lexer {
     // to shared vector storage, so this avoids repeated vector growth/moves on
     // large source files while preserving the normal dynamic semantics.
     tokens.reserve(source.length \ 2 + 16)
-    if source.length >= 2 && source[0] == '#' && source[1] == '!' {
+    // Some editors put a byte order mark at the start of a file.
+    if source.length >= 3 && int(source[0]) == 239 && int(source[1]) == 187 && int(source[2]) == 191 { pos = 3 }
+    if peek() == '#' && peek(1) == '!' {
       while pos < source.length && peek() != '\n' { advance() }
     }
     while pos < source.length {
@@ -532,7 +534,17 @@ export class Lexer {
     return isIdentStart(ch) || isDigit(ch)
   }
 
-  private readDigits(base: int): none {
+  // Reads letters and digits that follow a number, which then is none.
+  // Returns whether there were any.
+  private rejectNumberTail(start: int, tokenLine: int, tokenColumn: int): bool {
+    if !isIdentPart(peek()) { return false }
+    while isIdentPart(peek()) { advance() }
+    diagnostic("\"${source.substring(start, pos)}\" is not a number", tokenLine, tokenColumn)
+    return true
+  }
+
+  // Returns whether there were any.
+  private readDigits(base: int): bool {
     let sawDigit = false
 
     while pos < source.length {
@@ -553,7 +565,7 @@ export class Lexer {
         break
       }
     }
-
+    return sawDigit
   }
 
   private readNumber(): none {
@@ -563,23 +575,21 @@ export class Lexer {
     if peek() == '0' && (peek(1) == 'x' || peek(1) == 'X') {
       advance()
       advance()
-      readDigits(16)
-      readNumericSuffix(start, pos, tokenLine, tokenColumn)
+      readBaseNumber(16, start, tokenLine, tokenColumn)
       return
     }
     if peek() == '0' && (peek(1) == 'b' || peek(1) == 'B') {
       advance()
       advance()
-      readDigits(2)
-      readNumericSuffix(start, pos, tokenLine, tokenColumn)
+      readBaseNumber(2, start, tokenLine, tokenColumn)
       return
     }
 
-    readDigits(10)
+    _ := readDigits(10)
     let fractional = false
     if peek() == '.' && peek(1) != '.' && peek(1) != '<' {
       advance()
-      readDigits(10)
+      _ := readDigits(10)
       fractional = true
     }
     // An exponent (`1e-10`, `6.02E23`) makes the literal floating-point. The
@@ -587,7 +597,7 @@ export class Lexer {
     if (peek() == 'e' || peek() == 'E') && (isDigit(peek(1)) || ((peek(1) == '+' || peek(1) == '-') && isDigit(peek(2)))) {
       advance()
       if peek() == '+' || peek() == '-' { advance() }
-      readDigits(10)
+      _ := readDigits(10)
       fractional = true
     }
     if fractional {
@@ -598,8 +608,10 @@ export class Lexer {
       }
       if peek() == 'f' || peek() == 'F' {
         advance()
+        _ := rejectNumberTail(start, tokenLine, tokenColumn)
         addToken(TokenType.FloatLiteral, start, pos - start, start, valueEnd - start, false, tokenLine, tokenColumn)
       } else {
+        _ := rejectNumberTail(start, tokenLine, tokenColumn)
         addToken(TokenType.DoubleLiteral, start, pos - start, start, valueEnd - start, false, tokenLine, tokenColumn)
       }
       return
@@ -607,16 +619,29 @@ export class Lexer {
     readNumericSuffix(start, pos, tokenLine, tokenColumn)
   }
 
+  private readBaseNumber(base: int, start: int, tokenLine: int, tokenColumn: int): none {
+    if !readDigits(base) && !isIdentPart(peek()) {
+      diagnostic("\"${source.substring(start, pos)}\" is not a number", tokenLine, tokenColumn)
+      addToken(TokenType.IntLiteral, start, pos - start, start, 1, false, tokenLine, tokenColumn)
+      return
+    }
+    readNumericSuffix(start, pos, tokenLine, tokenColumn)
+  }
+
   private readNumericSuffix(valueStart: int, valueEnd: int, tokenLine: int, tokenColumn: int): none {
+    let kind = TokenType.IntLiteral
     if peek() == 'L' || peek() == 'l' {
       advance()
-      addToken(TokenType.LongLiteral, valueStart, pos - valueStart, valueStart, valueEnd - valueStart, false, tokenLine, tokenColumn)
+      kind = TokenType.LongLiteral
     } else if peek() == 'f' || peek() == 'F' {
       advance()
-      addToken(TokenType.FloatLiteral, valueStart, pos - valueStart, valueStart, valueEnd - valueStart, false, tokenLine, tokenColumn)
-    } else {
-      addToken(TokenType.IntLiteral, valueStart, pos - valueStart, valueStart, valueEnd - valueStart, false, tokenLine, tokenColumn)
+      kind = TokenType.FloatLiteral
     }
+    // What is wrong gets the value of its first digit, so that nothing else is
+    // said about it.
+    let valueLength = valueEnd - valueStart
+    if rejectNumberTail(valueStart, tokenLine, tokenColumn) { valueLength = 1 }
+    addToken(kind, valueStart, pos - valueStart, valueStart, valueLength, false, tokenLine, tokenColumn)
   }
 
   private readIdentifier(): none {
@@ -662,7 +687,7 @@ export class Lexer {
       if peek() == '\\' {
         needsDecode = true
         advance()
-        advance()
+        if pos < source.length { advance() }
       } else {
         advance()
       }
@@ -700,7 +725,7 @@ export class Lexer {
       if peek() == '\\' {
         needsDecode = true
         advance()
-        advance()
+        if pos < source.length { advance() }
       } else {
         advance()
       }
@@ -727,7 +752,9 @@ export class Lexer {
     if peek() == '\\' {
       needsDecode = true
       advance()
-      advance()
+      if pos < source.length { advance() }
+    } else if peek() == '\'' && peek(1) != '\'' {
+      diagnostic("A character literal needs a character", tokenLine, tokenColumn)
     } else if pos < source.length {
       width := utf8SequenceLength(peek())
       let consumed = 0
@@ -738,6 +765,17 @@ export class Lexer {
     }
     valueEnd := pos
     if pos < source.length && peek() == '\'' { advance() }
+    else {
+      let end = pos
+      while end < source.length && source[end] != '\'' && source[end] != '\n' { end += 1 }
+      if end < source.length && source[end] == '\'' {
+        diagnostic("A character literal holds one character; write a string as \"...\"", tokenLine, tokenColumn)
+        while pos <= end { advance() }
+      } else {
+        diagnostic("Unterminated character literal", tokenLine, tokenColumn)
+        while pos < end { advance() }
+      }
+    }
     addToken(TokenType.CharLiteral, start, pos - start, valueStart, valueEnd - valueStart, needsDecode, tokenLine, tokenColumn)
   }
 
@@ -885,7 +923,14 @@ export class Lexer {
       return
     }
 
-    diagnostic("Unexpected character: '${ch}'", line, column)
-    advance()
+    code := int(ch)
+    if code < 32 || code == 127 {
+      diagnostic("Unexpected character with code ${code}", line, column)
+      advance()
+      return
+    }
+    width := utf8SequenceLength(ch)
+    while pos < source.length && pos < start + width { advance() }
+    diagnostic("Unexpected character: '${source.substring(start, pos)}'", tokenLine, tokenColumn)
   }
 }

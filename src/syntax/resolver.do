@@ -56,6 +56,12 @@ export class ModuleResolver {
     return if source.stub then complete(source) else source.source
   }
 
+  // Why a file that is there could not be loaded.
+  failure(path: string): Diagnostic | none {
+    for index of 0..<failedPaths.length { if failedPaths[index] == path { return diagnostics[index] } }
+    return none
+  }
+
   failed(path: string): bool {
     for failed of failedPaths { if failed == path { return true } }
     return false
@@ -69,8 +75,8 @@ export class ModuleResolver {
     if base.endsWith(".do") || base.endsWith(".inca") { return base }
     // Prefer the importer's own extension, so mixed projects stay predictable.
     extensions := if importer.endsWith(".inca") then [".inca", ".do"] else [".do", ".inca"]
-    for extension of extensions { if find(base + extension) != none { return base + extension } }
-    for extension of extensions { if find("${base}/index${extension}") != none { return "${base}/index${extension}" } }
+    for extension of extensions { if find(base + extension) != none || failed(base + extension) { return base + extension } }
+    for extension of extensions { if find("${base}/index${extension}") != none || failed("${base}/index${extension}") { return "${base}/index${extension}" } }
     return base + extensions[0]
   }
 }

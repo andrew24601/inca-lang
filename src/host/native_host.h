@@ -121,6 +121,31 @@ static inline const char *inca_host_remove(const char *path) {
   return strerror(errno);
 }
 
+// Where the first byte is that is not part of valid UTF-8, or -1.
+static inline int32_t inca_host_invalid(const char *text, size_t length) {
+  const unsigned char *bytes = (const unsigned char *)text;
+  size_t at = 0;
+  while (at < length) {
+    unsigned char first = bytes[at];
+    if (first < 0x80) { at++; continue; }
+    size_t width = first >= 0xF0 ? 4 : first >= 0xE0 ? 3 : 2;
+    if (first < 0xC2 || first > 0xF4 || at + width > length) return (int32_t)at;
+    for (size_t i = 1; i < width; i++) if ((bytes[at + i] & 0xC0) != 0x80) return (int32_t)at;
+    // Spelled too long, half of a surrogate pair, or beyond U+10FFFF.
+    if ((first == 0xE0 && bytes[at + 1] < 0xA0) || (first == 0xED && bytes[at + 1] > 0x9F) ||
+        (first == 0xF0 && bytes[at + 1] < 0x90) || (first == 0xF4 && bytes[at + 1] > 0x8F)) return (int32_t)at;
+    at += width;
+  }
+  return -1;
+}
+
+static inline void inca_host_complain(const char *text) {
+  fflush(stdout);
+  fprintf(stderr, "%s\n", text);
+}
+
+static inline void inca_quit(int32_t status) { exit(status); }
+
 // Counts up from 0, whichever threads ask.
 static int32_t inca_tickets;
 static inline int32_t inca_next_ticket(void) { return __atomic_fetch_add(&inca_tickets, 1, __ATOMIC_RELAXED); }
@@ -131,6 +156,7 @@ static inline int32_t inca_processors(void) {
 }
 
 #ifdef __cplusplus
+#include <iostream>
 #include <string>
 inline std::string inca_file_stamp(const std::string &path) { return inca_host_stamp(path.c_str()); }
 inline std::string inca_link_target(const std::string &path) { return inca_host_link(path.c_str()); }
@@ -144,6 +170,8 @@ inline std::string inca_list_names(const std::string &path) {
   free(names);
   return result;
 }
+inline int32_t inca_invalid_utf8(const std::string &text) { return inca_host_invalid(text.data(), text.size()); }
+inline void inca_complain(const std::string &text) { std::cout.flush(); inca_host_complain(text.c_str()); }
 inline char32_t inca_char_from_utf8(const std::string &text) { return inca_host_char(text.c_str()); }
 #else
 #include "inca.h"
@@ -159,5 +187,7 @@ static inline inca_string *inca_list_names(const char *path) {
   free(names);
   return result;
 }
+static inline int32_t inca_invalid_utf8(const char *text) { return inca_host_invalid(text, (size_t)INCA_STRING_OF(text)->length); }
+static inline void inca_complain(const char *text) { inca_host_complain(text); }
 static inline uint32_t inca_char_from_utf8(const char *text) { return inca_host_char(text); }
 #endif

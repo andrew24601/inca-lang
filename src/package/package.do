@@ -47,6 +47,8 @@ function packageProject(options: PackageOptions): Result<none, string> {
   isApp := manifest.target == "macos-app"
   if manifest.target != "" && !isApp { return Failure("Packages for the target \"${manifest.target}\" are not supported") }
   signing := signingFor(manifest, options)
+  // An option is worth a complaint even where it makes no difference.
+  if options.signing != "" { if problem := signingProblem(Signing { kind: options.signing }) { return Failure(problem) } }
   let name = manifest.name.replaceAll("/", "-")
   if name == "" { name = project.substring(lastSlash(project) + 1) }
   // Several programs of a project must not take each other's place.

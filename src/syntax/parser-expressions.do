@@ -18,6 +18,14 @@ import type { Expression, TypeAnnotation } from "./ast"
 export function parseExpression(parser: Parser): Expression { return parseAssignment(parser) }
 
 function parseAssignment(parser: Parser): Expression {
+  outer := parser.depth
+  parser.enter()
+  expression := parseAssignmentAt(parser)
+  parser.depth = outer
+  return expression
+}
+
+function parseAssignmentAt(parser: Parser): Expression {
   let left = parseNullCoalescing(parser)
   if isAssignmentOperator(parser.current().kind) {
     start := left.span.start
@@ -38,11 +46,19 @@ readonly logicalAndOperandLevel = 3
  * A condition without binding clauses parses exactly as an expression.
  */
 export function parseCondition(parser: Parser): Expression {
+  outer := parser.depth
+  condition := parseConditionAt(parser)
+  parser.depth = outer
+  return condition
+}
+
+function parseConditionAt(parser: Parser): Expression {
   start := parser.location()
   let hasBinding = false
   let condition = parseConditionClause(parser)
   if condition.kind == "binding-condition" { hasBinding = true }
   while parser.match(TokenType.AmpersandAmpersand) {
+    parser.enter(2)
     clause := parseConditionClause(parser)
     if clause.kind == "binding-condition" { hasBinding = true }
     condition = binary("&&", condition, clause)
@@ -59,9 +75,10 @@ export function parseCondition(parser: Parser): Expression {
   }
   // No binding so far: continue the ordinary precedence above `&&`.
   while parser.match(TokenType.PipePipe) {
+    parser.enter(2)
     rightStart := parser.location()
     let right = parseConditionClause(parser)
-    while parser.match(TokenType.AmpersandAmpersand) { right = binary("&&", right, parseConditionClause(parser)) }
+    while parser.match(TokenType.AmpersandAmpersand) { parser.enter(2); right = binary("&&", right, parseConditionClause(parser)) }
     if containsBindingClause(right) {
       parser.failAt(rightStart, "A binding clause cannot appear under \"||\"; bind the value before the condition or use a case expression")
     }
@@ -119,7 +136,11 @@ function startsBindingClause(parser: Parser): bool {
 function parseNullCoalescing(parser: Parser): Expression {
   left := parseLogicalOr(parser)
   if !parser.match(TokenType.QuestionQuestion) { return left }
-  return binary("??", left, parseNullCoalescing(parser))
+  outer := parser.depth
+  parser.enter()
+  right := parseNullCoalescing(parser)
+  parser.depth = outer
+  return binary("??", left, right)
 }
 // Left-associative binary precedence levels, loosest first.
 readonly logicalOrLevel = 1
@@ -131,12 +152,15 @@ function parseLogicalOr(parser: Parser): Expression { return parseBinaryLevel(pa
 export function parseAdditive(parser: Parser): Expression { return parseBinaryLevel(parser, additiveLevel) }
 
 function parseShift(parser: Parser): Expression {
+  outer := parser.depth
   let left = parseRange(parser)
   while parser.check(TokenType.LessLess) || parser.check(TokenType.GreaterGreater) || parser.check(TokenType.GreaterGreaterGreater) {
+    parser.enter(2)
     operator := parser.text(parser.advance())
     right := parseAdditive(parser)
     left = binary(operator, left, right)
   }
+  parser.depth = outer
   return left
 }
 
@@ -151,8 +175,12 @@ function parseRange(parser: Parser): Expression {
 
 function parseExponentiation(parser: Parser): Expression {
   left := parseUnary(parser)
-  if parser.match(TokenType.StarStar) { return binary("**", left, parseExponentiation(parser)) }
-  return left
+  if !parser.match(TokenType.StarStar) { return left }
+  outer := parser.depth
+  parser.enter()
+  right := parseExponentiation(parser)
+  parser.depth = outer
+  return binary("**", left, right)
 }
 
 function binaryOperators(level: int): TokenType[] {
@@ -177,15 +205,18 @@ function parseBinaryOperand(parser: Parser, level: int): Expression {
 
 function parseBinaryLevel(parser: Parser, level: int): Expression {
   operators := binaryOperators(level)
+  outer := parser.depth
   let left = parseBinaryOperand(parser, level)
   while operators.contains(parser.current().kind) {
     if parser.inTagAttribute && parser.tagAttributeDelimiterDepth == 0
         && (parser.check(TokenType.Greater) || (parser.check(TokenType.Slash) && parser.peek(1).kind == TokenType.Greater)) {
       break
     }
+    parser.enter(2)
     operator := parser.text(parser.advance())
     left = binary(operator, left, parseBinaryOperand(parser, level))
   }
+  parser.depth = outer
   return left
 }
 
@@ -244,13 +275,18 @@ export isolated function parseUnary(parser: Parser): Expression {
 }
 
 function parsePrefixOperand(parser: Parser, start: AstLocation, operator: string): Expression {
+  outer := parser.depth
+  parser.enter()
   operand := parseUnary(parser)
+  parser.depth = outer
   return UnaryExpression { kind: "unary-expression", operator, operand, prefix: true, span: SourceSpan { start, end: operand.span.end } }
 }
 
 function parseAs(parser: Parser): Expression {
+  outer := parser.depth
   let expression = parsePostfix(parser)
   while parser.check(TokenType.As) && parser.sameLineAsPrevious() {
+    parser.enter(1)
     start := expression.span.start
     parser.advance()
     targetType := parser.parseTypeAnnotation()
@@ -259,6 +295,7 @@ function parseAs(parser: Parser): Expression {
       span: SourceSpan { start, end: targetType.span.end },
     }
   }
+  parser.depth = outer
   return expression
 }
 
@@ -280,12 +317,14 @@ function parseIfExpression(parser: Parser): Expression {
 }
 
 isolated function parsePostfix(parser: Parser): Expression {
+  outer := parser.depth
   let expression = parsePrimary(parser)
   let typeArgs: TypeAnnotation[] = []
   // A plain `.` or `[]` after `?.` or `?[]` in this chain may short-circuit
   // with it. The chain is this loop: parentheses start a new one.
   let optionalChain = false
   while true {
+    parser.enter(1)
     if parser.check(TokenType.Less) && looksLikeGenericTypeArguments(parser) {
       typeArgs = parser.parseTypeArguments()
     } else if parser.check(TokenType.Dot) || parser.check(TokenType.QuestionDot) || parser.check(TokenType.BangDot) {
@@ -321,6 +360,7 @@ isolated function parsePostfix(parser: Parser): Expression {
       break
     }
   }
+  parser.depth = outer
   return expression
 }
 
@@ -455,6 +495,14 @@ isolated function parsePrimary(parser: Parser): Expression {
 }
 
 function parseTagCall(parser: Parser): Expression {
+  outer := parser.depth
+  parser.enter()
+  call := parseTagCallAt(parser)
+  parser.depth = outer
+  return call
+}
+
+function parseTagCallAt(parser: Parser): Expression {
   start := parser.location()
   parser.expect(TokenType.TagOpen)
   calleeStart := parser.location()

@@ -4,4 +4,5 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 export INCA_CFLAGS="${INCA_CFLAGS--g -fsanitize=address,undefined -fno-sanitize-recover=undefined}"
+[ "$(uname)" != Darwin ] || export INCA_LDFLAGS="${INCA_LDFLAGS:-} -Wl,-stack_size,0x10000000"
 exec "${INCA_COMPILER:-$root/build/inca}" test src -o build/self-tests

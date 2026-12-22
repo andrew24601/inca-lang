@@ -380,10 +380,13 @@ export function parseYieldBlock(parser: Parser): YieldBlockExpression {
 
 export function parseBlock(parser: Parser): Block {
   start := parser.location()
+  outer := parser.depth
+  parser.enter()
   parser.expect(TokenType.LeftBrace)
   let statements: Statement[] = []
   while !parser.check(TokenType.RightBrace) && !parser.atEnd() { parser.appendStatement(statements, true) }
   parser.expect(TokenType.RightBrace)
+  parser.depth = outer
   return Block { kind: "block", statements, span: parser.span(start) }
 }
 

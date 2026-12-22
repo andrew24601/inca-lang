@@ -3,10 +3,14 @@
 // Threads never share an object that can change, which the compiler checks. So
 // only reference counts, weak references and the work queue need care here.
 
+#ifdef __linux__
+#define _GNU_SOURCE  // for pthread_getattr_np
+#endif
 #include "inca.h"
 
 #include <ctype.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -26,6 +30,9 @@ static _Thread_local struct {
   inca_catcher *catching;
   // Whether this is a thread of the pool.
   bool pooled;
+  // The far end of the stack, and what a signal handler runs on without it.
+  char *stack_end;
+  void *spare_stack;
 } own;
 enum { MAX_DROP_DEPTH = 500 };
 
@@ -219,6 +226,66 @@ _Noreturn void inca_panic(const char *file, int32_t line, const char *message) {
 _Noreturn void inca_panic_text(const char *file, int32_t line, const char *prefix, const inca_string *message) {
   stop(file, line, prefix, message->bytes, message->length);
 }
+
+// Sanitizers have their own report, with more in it.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define OWN_REPORT 0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define OWN_REPORT 0
+#endif
+#endif
+#ifndef OWN_REPORT
+#define OWN_REPORT 1
+#endif
+
+#if OWN_REPORT
+enum { SPARE_STACK = 64 << 10 };
+
+static void on_bad_access(int signal_, siginfo_t *info, void *context) {
+  (void)context;
+  char *at = info->si_addr, *end = own.stack_end;
+  // One frame can be larger than the guard page, and reach past it.
+  if (end && at >= end - (1 << 20) && at < end + (64 << 10)) {
+    static const char said[] = "panic: Stack overflow; does a function call itself without end?\n";
+    ssize_t count = write(STDERR_FILENO, said, sizeof said - 1);
+    (void)count;
+    abort();
+  }
+  // Something else, which happens again on return and then ends the program.
+  signal(signal_, SIG_DFL);
+}
+
+void inca_watch_stack(void) {
+#ifdef __APPLE__
+  pthread_t self = pthread_self();
+  own.stack_end = (char *)pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
+#elif defined(__linux__)
+  pthread_attr_t attributes;
+  void *end;
+  size_t size;
+  if (pthread_getattr_np(pthread_self(), &attributes) != 0) return;
+  if (pthread_attr_getstack(&attributes, &end, &size) == 0) own.stack_end = end;
+  pthread_attr_destroy(&attributes);
+#endif
+  own.spare_stack = checked_alloc(malloc(SPARE_STACK));
+  stack_t spare = {.ss_sp = own.spare_stack, .ss_size = SPARE_STACK};
+  if (sigaltstack(&spare, NULL) != 0) return;
+  struct sigaction action = {.sa_sigaction = on_bad_access, .sa_flags = SA_SIGINFO | SA_ONSTACK};
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGSEGV, &action, NULL);
+  sigaction(SIGBUS, &action, NULL);
+}
+
+static void unwatch_stack(void) {
+  stack_t none = {.ss_flags = SS_DISABLE, .ss_size = SPARE_STACK};
+  sigaltstack(&none, NULL);
+  free(own.spare_stack);
+}
+#else
+void inca_watch_stack(void) {}
+static void unwatch_stack(void) {}
+#endif
 
 // ---- Strings ---------------------------------------------------------------
 
@@ -1182,6 +1249,7 @@ static work *take_first(void) {
 static void *serve(void *unused) {
   (void)unused;
   own.pooled = true;
+  inca_watch_stack();
   pthread_mutex_lock(&queue_guard);
   while (true) {
     while (!first && !quitting) {
@@ -1197,6 +1265,7 @@ static void *serve(void *unused) {
   threads--;
   pthread_cond_broadcast(&finished);
   pthread_mutex_unlock(&queue_guard);
+  unwatch_stack();
   return NULL;
 }
 

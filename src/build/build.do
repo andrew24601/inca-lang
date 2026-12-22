@@ -8,21 +8,22 @@
 import { answer, declaredQuestion, importsQuestion } from "../check/answers"
 import { Session, succeeded } from "../check/check"
 import { CheckedModule } from "../check/tree"
-import { Module, Program, SEPARATOR, loadProgram } from "../check/program"
+import { ClassInfo, FunctionInfo, Module, Program, SEPARATOR, loadProgram } from "../check/program"
 import { ModuleOutput, emitInterface, emitMain, emitModule, fileName } from "../emit/module"
 import { emitNative, importsC, importsCxx } from "../emit/native"
 import { buildDeclarations } from "../emit/values"
 import { placeDeclarations } from "../facts/declarations"
 import { Facts } from "../facts/facts"
 import {
-  Timings, deleteFile, environment, execute, fileExists, fileStamp, fingerprint, fullPath, listFiles, makeDirectory, readFile, replaceLink, resource, resourceDirectory, writeIfChanged,
+  Timings, complain, deleteFile, environment, executeCaptured, fileExists, fileStamp, fingerprint, fullPath, invalidUtf8, listFiles, makeDirectory, readFile, replaceLink, resource, resourceDirectory, writeIfChanged,
 } from "../host/host"
 import { LayoutOptions, LayoutStore } from "../layout/layout"
 import { compareText, parseLayoutStore, renderLayoutStore } from "../layout/layout-file"
 import { planLinks, placeLinks } from "../package/resources"
-import { ModuleResolver, STANDARD, locate } from "../syntax/resolver"
-import { Diagnostic, SourceFile } from "../syntax/semantic"
-import { Compiling } from "./compile"
+import { SourceSpan } from "../syntax/ast"
+import { ModuleResolver, STANDARD, locate, relativeBase } from "../syntax/resolver"
+import { Diagnostic, SemanticLocation, SemanticSpan, SourceFile } from "../syntax/semantic"
+import { Compiling, NOT_FOUND, noCompiler } from "./compile"
 import { Package, Packages } from "./packages"
 import { FACT, FinishedUnit, Reuse, SavedSource, SavedState, forgetState, readState, writeState } from "./state"
 
@@ -83,14 +84,82 @@ function loadWith(entry: string, generated: string | none, saved: SavedState | n
         return Success(SourceFile { path, source: known.text, physicalPath, stub: true })
       }
     }
-    text := given ?? readFile(physicalPath) else { return Success(none) }
+    text := given ?? readFile(physicalPath) else { return Failure(unreadable(path, 1, "This file cannot be read")) }
+    invalid := invalidUtf8(text)
+    if invalid >= 0 {
+      let line = 1
+      for index of 0..<invalid { if text[index] == '\n' { line += 1 } }
+      return Failure(unreadable(path, line, "This file is not valid UTF-8"))
+    }
     return Success(SourceFile { path, source: text, physicalPath })
   }
   complete := (source: SourceFile): string | none => if generated != none && source.path == "/" + name then generated else readFile(source.physicalPath)
   program := loadProgram(ModuleResolver { sources: [], loader, root, complete }, "/" + name)
   program.root = root
   program.library = library
+  checkHeaders(program)
   return Loaded { program, stamps }
+}
+
+function unreadable(path: string, line: int, message: string): Diagnostic {
+  at := SemanticLocation { line, column: 1, offset: 0 }
+  return Diagnostic { severity: "error", message, module: path, span: SemanticSpan { start: at, end: at } }
+}
+
+// The C compiler would only find out after `check` said that all is well.
+function checkHeaders(program: Program): none {
+  for module of program.modules {
+    seen: Set<string> := []
+    for import_ of nativeImports(module) {
+      if import_.header == "" || import_.header.startsWith("<") || seen.has(import_.header) { continue }
+      seen.add(import_.header)
+      if fileStamp(program.physical(relativeBase(module.file, import_.header, program.root))) != "" { continue }
+      program.error(module, import_.span, "Cannot find the header \"${import_.header}\"")
+    }
+  }
+}
+
+// Something that a module imports from C or C++, and its name there.
+class NativeImport { name: string; header: string; span: SourceSpan }
+
+function nativeImports(module: Module): NativeImport[] {
+  let found: NativeImport[] = []
+  for _, entity of module.own {
+    case entity {
+      class_: ClassInfo -> {
+        given := class_.declaration
+        if given.native_ { found.push(NativeImport { name: if given.nativeCppName == "" then given.name else given.nativeCppName, header: given.nativeHeader, span: given.span }) }
+      }
+      function_: FunctionInfo -> {
+        given := function_.declaration
+        if given.native_ { found.push(NativeImport { name: if given.nativeCppName == "" then given.name else given.nativeCppName, header: given.nativeHeader, span: given.span }) }
+      }
+      _ -> { }
+    }
+  }
+  return found
+}
+
+// Compilers and linkers speak of generated files. This says which imports they
+// mean, going by the names they mention.
+function blameImports(program: Program, said: string, linking: bool): none {
+  for module of program.modules {
+    for import_ of nativeImports(module) {
+      if !mentions(said, import_.name) { continue }
+      problem := if linking then "No C or C++ code that is part of the program defines \"${import_.name}\""
+        else "\"${import_.name}\" cannot be used as it is imported${if import_.header == "" then "" else " from ${import_.header}"}; the compiler says why above"
+      complain("${module.file.substring(1)}:${import_.span.start.line}:${import_.span.start.column}: error: ${problem}")
+    }
+  }
+}
+
+// Whether a message has a name in quotes. Linkers may put a "_" before it, and
+// C++ has parameters or members after it.
+function mentions(said: string, name: string): bool {
+  for start of ["'", "\"", "`", "'_", "\"_", "`_"] {
+    for end of ["'", "\"", "(", "::"] { if said.contains(start + name + end) { return true } }
+  }
+  return false
 }
 
 export function printDiagnostics(program: Program): none {
@@ -102,6 +171,7 @@ export function printDiagnostics(program: Program): none {
 class Emitted {
   // C files, without extension.
   names: string[]
+  program: Program
   // Units that were checked and emitted, not reused.
   checked: string[]
   // Those of the names that are C++, with their extension.
@@ -191,13 +261,16 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
       return package_
     }
     if cxx_ || importsC(module) {
-      if use(moduleDirectory(program, module)) == none && packages.problem != "" { println(packages.problem); return none }
+      if use(moduleDirectory(program, module)) == none && packages.problem != "" { return giveUp(saved, packages.problem) }
     }
     watched := (path: string): string => "${fileStamp(path)} ${use(path.substring(0, lastSlash(path) + 1))?.state ?? ""}"
     for output of emitNative(program, declarations, store, module, readFile, watched) { addNative(output) }
   }
   for package_ of packages.found {
     if !package_.cxx { continue }
+    for source of package_.manifest.sources {
+      if fileStamp(package_.directory + source) == "" { return giveUp(saved, "${package_.directory}doof.json: Cannot find \"${source}\", one of the sourceFiles") }
+    }
     for source of package_.manifest.sources { addNative(sourceOutput(package_, source, Facts { declarations, store })) }
   }
   if cxx.size > 0 {
@@ -248,7 +321,13 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     writeState(options.directory, sources, units, answers)
   }
   options.timings.mark("save")
-  return Emitted { names, checked, cxx, packages: packages.found }
+  return Emitted { names, program, checked, cxx, packages: packages.found }
+}
+
+// Reports a problem, unless another attempt without the saved state follows.
+function giveUp(saved: SavedState | none, problem: string): Emitted | none {
+  if saved == none { println("error: ${problem}") }
+  return none
 }
 
 // Everything a unit asked, with this build's answers.
@@ -333,7 +412,7 @@ function placeResources(entry: string, options: BuildOptions): bool {
   directory := options.directory
   packages := Packages { library: "" }
   package_ := packages.find(entry.substring(0, lastSlash(entry) + 1)) else {
-    if packages.problem != "" { println(packages.problem) }
+    if packages.problem != "" { println("error: ${packages.problem}") }
     return packages.problem == ""
   }
   // The manifest may be that of something else around this file.
@@ -377,7 +456,10 @@ export function build(entry: string, options: BuildOptions): BuildReport {
     if compiling.taken.has(name) { compiled.push(name) }
   }
   executable := options.directory + "/program"
-  if !compiling.finish() { return BuildReport { ok: false, compiled, checked } }
+  if !compiling.finish() {
+    blameImports(emitted.program, compiling.problems, false)
+    return BuildReport { ok: false, compiled, checked }
+  }
   if compiled.length > 0 { deleteFile(executable) }
   options.timings.mark("compile")
   let libraries = ""
@@ -392,7 +474,13 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   scriptChanged := writeIfChanged(options.directory + "/link.txt", script)
   if objectsChanged || scriptChanged || !fileExists(executable) {
     deleteFile(executable)
-    if execute("/bin/sh", ["-c", script], options.directory) != 0 { return BuildReport { ok: false, compiled, checked } }
+    linked := executeCaptured("/bin/sh", ["-c", script], options.directory)
+    said := if linked.exitCode == NOT_FOUND then noCompiler(script.split(" ")[0]) else linked.output.trimEnd()
+    if said != "" { complain(said) }
+    if linked.exitCode != 0 {
+      blameImports(emitted.program, said, true)
+      return BuildReport { ok: false, compiled, checked }
+    }
   }
   options.timings.mark("link")
   // Only a finished build decides which layouts later builds must respect.

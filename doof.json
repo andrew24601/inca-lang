@@ -2,7 +2,7 @@
   "name": "inca",
   "version": "0.0.1",
   "license": "ISC",
-  "build": { "entry": "src/cli.do", "native": { "includePaths": ["src/host"] } },
+  "build": { "entry": "src/cli.do", "native": { "includePaths": ["src/host"], "macos": { "linkerFlags": ["-Wl,-stack_size,0x10000000"] } } },
   "resources": ["runtime", "std"],
   "dependencies": {}
 }

@@ -41,6 +41,14 @@ function parseUnionMembers(parser: Parser, weakOperand: bool): TypeAnnotation {
 }
 
 function parseTypeMember(parser: Parser, weakOperandStart: AstLocation | none): TypeAnnotation {
+  outer := parser.depth
+  parser.enter()
+  type_ := parseTypeMemberAt(parser, weakOperandStart)
+  parser.depth = outer
+  return type_
+}
+
+function parseTypeMemberAt(parser: Parser, weakOperandStart: AstLocation | none): TypeAnnotation {
   memberStart := parser.location()
   parenthesized := parser.check(TokenType.LeftParen)
   if parser.check(TokenType.Readonly) && parser.peek(1).kind == TokenType.Weak {
@@ -51,6 +59,7 @@ function parseTypeMember(parser: Parser, weakOperandStart: AstLocation | none): 
   let arraySuffix = false
   while parser.check(TokenType.LeftBracket) && parser.peek(1).kind == TokenType.RightBracket {
     start := result.span.start
+    parser.enter(1)
     parser.advance()
     parser.advance()
     result = ArrayType { kind: "array-type", elementType: result, readonly_: readonlyPrefix, span: SourceSpan { start, end: parser.previousEnd() } }

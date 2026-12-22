@@ -16,6 +16,11 @@ import function processors(): int from "native_host.h" as inca_processors
 import isolated function nextTicket(): int from "native_host.h" as inca_next_ticket
 import function linkTarget(path: string): string from "native_host.h" as inca_link_target
 import function makeLink(target: string, path: string): bool from "native_host.h" as inca_make_link
+// Where the first byte is that is not part of valid UTF-8, or -1.
+export import function invalidUtf8(text: string): int from "native_host.h" as inca_invalid_utf8
+// Writes a line where errors go, apart from what a program prints.
+export import function complain(text: string): none from "native_host.h" as inca_complain
+import function quit(status: int): none from "native_host.h" as inca_quit
 import function listNames(path: string): string from "native_host.h" as inca_list_names
 
 // Identifies this build of the compiler. Empty if that cannot be told.
@@ -30,16 +35,23 @@ export function readFile(path: string): string | none {
   return text
 }
 
+// Ends the compiler, for what is wrong with the machine rather than with the
+// program, such as a full disk.
+function stop(problem: string): none {
+  println("error: ${problem}")
+  quit(1)
+}
+
 // Leaves an unchanged file alone, so its timestamp stays true. Returns
 // whether it wrote.
 export function writeIfChanged(path: string, text: string): bool {
   if old := readFile(path) && old == text { return false }
-  writeText(path, text) else error { panic("Cannot write ${path}: ${error}") }
+  writeText(path, text) else error { stop("Cannot write ${path}: ${error}") }
   return true
 }
 
 export function deleteFile(path: string): none {
-  if exists(path) { remove(path) else error { panic("Cannot delete ${path}: ${error}") } }
+  if exists(path) { remove(path) else error { stop("Cannot delete ${path}: ${error}") } }
 }
 
 export function fileExists(path: string): bool => exists(path)
@@ -52,7 +64,7 @@ export function makeDirectory(path: string): none {
   if exists(path) { return }
   slash := lastSlash(path)
   if slash > 0 { makeDirectory(path.substring(0, slash)) }
-  mkdir(path) else error { panic("Cannot create ${path}: ${error}") }
+  mkdir(path) else error { stop("Cannot create ${path}: ${error}") }
 }
 
 export function listFiles(path: string): string[] {
@@ -66,7 +78,7 @@ export function replaceLink(target: string, path: string): none {
   if linkTarget(path) == target { return }
   slash := lastSlash(path)
   makeDirectory(path.substring(0, slash))
-  if !makeLink(target, path) { panic("Cannot make ${path} a link to ${target}") }
+  if !makeLink(target, path) { stop("Cannot make ${path} a link to ${target}") }
 }
 
 export function fullPath(path: string): string => absolute(path)!

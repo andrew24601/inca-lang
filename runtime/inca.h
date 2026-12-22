@@ -102,6 +102,8 @@ typedef struct inca_catcher {
   inca_string *message;
 } inca_catcher;
 void inca_catch(inca_catcher *catcher);
+// Has a stack overflow on this thread say so. Called when a thread starts.
+void inca_watch_stack(void);
 void inca_uncatch(inca_catcher *catcher);
 #define INCA_CATCH(catcher) (inca_catch(catcher), setjmp((catcher)->jump) == 0)
 

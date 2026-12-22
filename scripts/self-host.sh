@@ -12,6 +12,9 @@ out="$root/build/self"
 mkdir -p "$out"
 work=$(mktemp -d "$out/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+# Compilers need a deep stack; see DEEPEST in the parser. What they compile here
+# is not linked, so the samples do without.
+[ "$(uname)" != Darwin ] || export INCA_LDFLAGS="${INCA_LDFLAGS:-} -Wl,-stack_size,0x10000000"
 option=${1:-}
 mode=dev
 [ "$option" != --release ] || mode=release

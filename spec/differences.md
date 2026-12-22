@@ -12,17 +12,28 @@ These parse, and are reported as "not supported":
   See "Calls on the main thread".
 - `yield` outside an `async` block
 - `.metadata`
-- `<tag/>` calls, and `...Source` field inclusion
+- `...Source` field inclusion
 - static interface members, static fields of generic
   classes, defaults on interface methods, spread in map literals,
   and top-level statements
 - `as` on a `Result`
-- `Result.unwrapOr`
+- `Result.unwrapOr`; use `??`
 - `mock import`. There is no plan to add it: give the code under test its
   dependency as an interface or a function instead.
 
+## Limits
+
+- An expression, a type or a block can be nested about 500 levels deep, and a
+  chain such as `a + b + c` can have 1,000 operands. More is an error.
+- `12abc`, `0x` and `1.5e` are errors, as are `''` and `'ab'`. Doof reads the
+  first three as a number and a name.
+- A stack overflow in a program is reported as a panic, but `catchPanic` cannot
+  catch it.
+
 ## Projects
 
+- Keys of `doof.json` that Inca reads must have the right type, and `target`
+  must be one that Doof knows. A key that looks misspelled gives a warning.
 `inca run`, `build`, `check` and `emit` take a file, a directory, or nothing for
 the project around the working directory, as `doof` does.
 

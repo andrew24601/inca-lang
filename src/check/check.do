@@ -85,7 +85,7 @@ export class Session {
   }
 
   private checkNewInstances(): none {
-    while classes < program.classInstances.length || functions < program.functionInstances.length {
+    while !program.runaway && (classes < program.classInstances.length || functions < program.functionInstances.length) {
       if classes < program.classInstances.length {
         class_ := program.classInstances[classes]
         classes += 1
@@ -129,6 +129,8 @@ export class Session {
 
   // Checks that need the whole program. Can be repeated after `recheck`.
   finish(): none {
+    // Not everything was declared.
+    if program.runaway { return }
     checkStructContainment(program)
     while deferred < program.deferred.length {
       program.deferred[deferred]()

@@ -1926,3 +1926,41 @@ export function testParsesExplicitGenericStaticReceivers(): none {
     _ -> { panic("expected static member") }
   }
 }
+
+function issuesOf(source: string): string {
+  parser := Parser { source, editorMode: true }
+  _ := parser.parse()
+  let text = ""
+  for issue of parser.issues { text += (if text == "" then "" else "; ") + "${issue.span.start.line}:${issue.span.start.column} ${issue.message}" }
+  return text
+}
+
+export function testSaysWhatIsMissing(): none {
+  Assert.equal(issuesOf("function f(): none {\n  if true print(1)\n}"), "2:11 Expected '{' before 'print'")
+  Assert.equal(issuesOf("class B extends A { }"), "1:9 Expected '{' before 'extends'")
+  Assert.equal(issuesOf("function f(): none {"), "1:21 Expected '}' before the end of the file")
+  Assert.equal(issuesOf("function (): none { }"), "1:10 Expected a name before '('")
+}
+
+export function testAnUnterminatedLiteralIsReportedOnce(): none {
+  Assert.equal(issuesOf("function f(): none {\n  x := \"abc\n}"), "2:8 Unterminated string literal")
+}
+
+export function testNestingHasALimit(): none {
+  repeated := (text: string, times: int): string => {
+    let result = ""
+    for _ of 0..<times { result += text }
+    return result
+  }
+  message := "This is too long or nested too deeply; give some of its parts names"
+  Assert.equal(issuesOf("x := " + repeated("(", 400) + "1" + repeated(")", 400)), "")
+  Assert.isTrue(issuesOf("x := " + repeated("(", 20000) + "1" + repeated(")", 20000)).endsWith(message))
+  Assert.equal(issuesOf("x := 1" + repeated(" + 1", 900)), "")
+  for part of [" + 1", " && a", " ?? a", " ** 2", ".a", "[0]", " as A"] { Assert.isTrue(issuesOf("x := a" + repeated(part, 5000)).endsWith(message), part) }
+  for part of ["-", "!", "[", "() => ", "if a then b else "] { Assert.isTrue(issuesOf("x := " + repeated(part, 5000) + "a").contains(message), part) }
+  Assert.isTrue(issuesOf("function f(): none { " + repeated("if a { ", 5000)).contains(message), "blocks")
+  Assert.isTrue(issuesOf("function f(a: " + repeated("(", 5000) + "int").contains(message), "types")
+  Assert.isTrue(issuesOf("function f(a: int" + repeated("[]", 5000) + "): none { }").contains(message), "arrays")
+  // What follows is not nested any more.
+  Assert.equal(issuesOf(repeated("x := (((1 + 1) * 2) ?? 3)\n", 3000)), "")
+}

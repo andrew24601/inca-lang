@@ -69,10 +69,10 @@ Exit status: 0 success, 1 compile/test failure, 2 bad usage. Errors print as
 ## Not supported (they parse, then error "not supported")
 
 Actors (`Actor<T>`, `retire`); `post`/`tryPost`/`dispatch` on functions (use
-`onMain`); `takeFirstCompleted`; `yield` outside `async`; `.metadata`; `<tag/>`
-calls; `...Source` field inclusion; static interface members; static fields of
+`onMain`); `takeFirstCompleted`; `yield` outside `async`; `.metadata`;
+`...Source` field inclusion; static interface members; static fields of
 generic classes; default interface methods; spread in map literals; top-level
-statements; `as` on a `Result`; `Result.unwrapOr`; `mock import` (inject an
+statements; `as` on a `Result`; `Result.unwrapOr` (use `??`); `mock import` (inject an
 interface or function instead). Std packages other than those listed in
 [references/stdlib.md](./references/stdlib.md) do not exist (no http, regex,
 sqlite, csv, crypto, cli, log, ...).

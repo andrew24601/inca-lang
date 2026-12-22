@@ -263,8 +263,8 @@ export function testExponentLiteralsAreFloatingPoint(): none {
 
 export function testExponentNeedsDigits(): none {
   // Without digits after it, `e` starts an identifier as before.
-  assertTypes(types("1e"), [TokenType.IntLiteral, TokenType.Identifier, TokenType.EndOfFile])
-  assertTypes(types("1e+x"), [TokenType.IntLiteral, TokenType.Identifier, TokenType.Plus, TokenType.Identifier, TokenType.EndOfFile])
+  assertTypes(types("1e"), [TokenType.IntLiteral, TokenType.EndOfFile])
+  assertTypes(types("1e+x"), [TokenType.IntLiteral, TokenType.Plus, TokenType.Identifier, TokenType.EndOfFile])
   assertTypes(types("0x1e5"), [TokenType.IntLiteral, TokenType.EndOfFile])
 }
 
@@ -283,4 +283,34 @@ export function testLoneQuestionIsAPostfixToken(): none {
     TokenType.QuestionDot, TokenType.Identifier, TokenType.QuestionBracket, TokenType.IntLiteral,
     TokenType.RightBracket, TokenType.EndOfFile,
   ])
+}
+
+function saidAbout(source: string): string {
+  lexer := Lexer { source }
+  _ := lexer.tokenize()
+  let text = ""
+  for diagnostic of lexer.diagnostics { text += (if text == "" then "" else "; ") + "${diagnostic.line}:${diagnostic.column} ${diagnostic.message}" }
+  return text
+}
+
+export function testNumbersThatAreNone(): none {
+  for number of ["12abc", "0xZZ", "0x", "0b12", "0b", "1.5e", "42Lx", "1.5fx", "1e+"] {
+    shown := if number == "1e+" then "1e" else number
+    Assert.equal(saidAbout("x := ${number}"), "1:6 \"${shown}\" is not a number")
+  }
+  for number of ["0xFFL", "1..5", "1e5", "7f", "2.5f"] { Assert.equal(saidAbout(number), "", number) }
+}
+
+export function testCharacterLiterals(): none {
+  Assert.equal(saidAbout("f('', 'a')"), "1:3 A character literal needs a character")
+  Assert.equal(saidAbout("'ab' + 1"), "1:1 A character literal holds one character; write a string as \"...\"")
+  Assert.equal(saidAbout("x := 'a\ny"), "1:6 Unterminated character literal")
+  Assert.equal(saidAbout("'a' '\\n' 'é' '\\''"), "")
+  Assert.equal(saidAbout("'\\"), "1:1 Unterminated character literal")
+  Assert.equal(saidAbout("\"\\"), "1:1 Unterminated string literal")
+}
+
+export function testCharactersThatDoNotBelong(): none {
+  Assert.equal(saidAbout("é := 1"), "1:1 Unexpected character: 'é'")
+  Assert.equal(saidAbout("a \0"), "1:3 Unexpected character with code 0")
 }

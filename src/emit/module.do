@@ -307,7 +307,7 @@ export function emitMain(program: Program, declarations: Declarations): string {
   for module of program.modules {
     text += "void ${helperName(module.path, "init")}(void);\nvoid ${helperName(module.path, "fini")}(void);\n"
   }
-  text += prototype(main) + ";\n\nint main(int count, char **values) {\n"
+  text += prototype(main) + ";\n\nint main(int count, char **values) {\n  inca_watch_stack();\n"
   for module of program.modules { text += "  ${helperName(module.path, "init")}();\n" }
   let argument = ""
   if main.params.length > 0 {

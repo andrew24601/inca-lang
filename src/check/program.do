@@ -4,7 +4,7 @@ import {
   CallExpression, ConstructExpression, Identifier, ClassDeclaration, EnumDeclaration, ExportList, Expression, FunctionDeclaration, ImportDeclaration, ImmutableBinding,
   InterfaceDeclaration, LetDeclaration, Program as Syntax, ReadonlyDeclaration, ConstDeclaration, SourceSpan, TypeAliasDeclaration,
   TypeAnnotation, NamedType, ArrayType, UnionType, StringLiteral, CallerExpression, IntLiteral, UnaryExpression,
-  AstFunctionType, Block, WeakType, TypeParameterConstraint, MemberExpression, MockImportDirective, BoolLiteral, CharLiteral, LongLiteral, DoubleLiteral, FloatLiteral,
+  AstFunctionType, Block, WeakType, TypeParameterConstraint, MemberExpression, MockImportDirective, EnumVariant, BoolLiteral, CharLiteral, LongLiteral, DoubleLiteral, FloatLiteral,
 } from "../syntax/ast"
 import { unfit } from "./serial"
 import { Recorder, Unit } from "./units"
@@ -264,6 +264,13 @@ export class Program {
     return found
   }
 
+  // Reports why a file could not be loaded, if it is there at all.
+  addFailure(path: string): bool {
+    failure := resolver.failure(path) else { return false }
+    if !diagnostics.some(=> it.module == failure.module && it.message == failure.message) { diagnostics.push(failure) }
+    return true
+  }
+
   error(module: Module, span: SourceSpan, message: string): none { errorAt(module.file, span, message) }
 
   errorAt(file: string, span: SourceSpan, message: string): none {
@@ -411,7 +418,7 @@ export class Program {
     log.need(instanceNeed("class", template.module, "", template.name, args))
     log.ask(template.module.file, templateQuestion(template.module, template.name))
     if existing := classes.get(key) { return existing }
-    checkInstanceLimit(key, span, module)
+    checkInstanceLimit(key, template.name, span, module)
     // The instance's own declarations are resolved again in every build.
     paused := log.pause()
     bindings := bind(template.declaration.typeParams, args)
@@ -422,7 +429,7 @@ export class Program {
     // Known by name before its fields are, so that it can refer to itself.
     classes.set(key, class_)
     classInstances.push(class_)
-    if membersReady { declareClass(this, class_) }
+    if membersReady && !runaway { declareClass(this, class_) }
     log.resume(paused)
     return class_
   }
@@ -432,12 +439,13 @@ export class Program {
     log.need(instanceNeed("interface", template.module, "", template.declaration.name, args))
     log.ask(template.module.file, templateQuestion(template.module, template.declaration.name))
     if existing := interfaces.get(key) { return existing }
+    checkInstanceLimit(key, template.declaration.name, template.declaration.span, template.module)
     paused := log.pause()
     interface_ := InterfaceInfo {
       type_: nominal(.Interface, key), module: template.module, declaration: template.declaration, bindings: bind(template.declaration.typeParams, args), log,
     }
     interfaces.set(key, interface_)
-    declareInterface(this, interface_)
+    if !runaway { declareInterface(this, interface_) }
     log.resume(paused)
     return interface_
   }
@@ -448,7 +456,7 @@ export class Program {
     // A method was looked up in its class, which asked about it already.
     if template.owner == none { log.ask(template.module.file, templateQuestion(template.module, template.name)) }
     if existing := functions.get(key) { return existing }
-    checkInstanceLimit(key, span, module)
+    checkInstanceLimit(key, template.name, span, module)
     paused := log.pause()
     bindings: Bindings := {}
     for name, type_ of template.bindings { bindings.set(name, type_) }
@@ -495,11 +503,13 @@ export class Program {
     return wanted.kind == .Interface && given.kind == .Struct && conforms(given, wanted)
   }
 
-  private checkInstanceLimit(key: string, span: SourceSpan, module: Module): none {
+  private checkInstanceLimit(key: string, name: string, span: SourceSpan, module: Module): none {
     // A generic that instantiates itself with a larger type never settles.
     let depth = 0
     for index of 0..<key.length { if key[index] == '<' || key[index] == '[' { depth += 1 } }
-    if depth > 40 { panic("${module.file}:${span.start.line}: generic instances never settle") }
+    if depth <= 40 || runaway { return }
+    runaway = true
+    error(module, span, "\"${name}\" is used with type arguments that never stop growing")
   }
 
   // Tuples are structs with fields _1, _2 and so on, shared by all modules.
@@ -521,6 +531,9 @@ export class Program {
   }
 
   let membersReady: bool = false
+  // Whether a generic uses itself with ever larger types. That is reported,
+  // and nothing more is made of any generic.
+  let runaway: bool = false
 
   // ---- Type identity at run time ----
 
@@ -632,7 +645,7 @@ export function loadProgram(resolver: ModuleResolver, entry: string): Program {
   program := Program { resolver }
   zero := parsePosition()
   source := resolver.find(entry) else {
-    program.errorAt(entry, zero, "Cannot find \"${entry}\"")
+    if !program.addFailure(entry) { program.errorAt(entry, zero, "Cannot find \"${entry}\"") }
     return program
   }
   if known := resolver.find(STANDARD + "prelude.inca") { program.prelude = loadModule(program, known) }
@@ -642,7 +655,7 @@ export function loadProgram(resolver: ModuleResolver, entry: string): Program {
   for module of program.modules { declareMembers(program, module) }
   program.membersReady = true
   let index = 0
-  while index < program.classInstances.length {
+  while index < program.classInstances.length && !program.runaway {
     // Bound first: doof passes the element by reference, and this array grows.
     class_ := program.classInstances[index]
     declareClass(program, class_)
@@ -684,6 +697,7 @@ function loadModule(program: Program, source: SourceFile): Module | none {
       }
       target := program.resolver.resolve(source.path, from)
       dependency := program.resolver.find(target) else {
+        if program.addFailure(target) { continue }
         program.errorAt(source.path, statement.span, if from.startsWith("std/") then "There is no package \"${from}\" yet" else "Cannot find module \"${from}\"")
         continue
       }
@@ -703,6 +717,8 @@ function declareNames(program: Program, module: Module): none {
         info := ClassInfo { type_: nominal(if class_.struct_ then .Struct else .Class, key), module, declaration: class_, name: class_.name, generic: class_.typeParams.length > 0, log: program.log }
         if !info.generic { program.classes.set(key, info) }
         declare(program, module, class_.name, info, class_.exported, class_.span)
+        checkTypeParams(program, module, class_.typeParams, class_.span)
+        for method of class_.methods { checkTypeParams(program, module, method.typeParams, method.span) }
         if class_.native_ && class_.fields.length > 0 { _ := program.unsupported(module, class_.span, "Fields of imported C++ classes are") }
         if class_.inclusions.length > 0 { _ := program.unsupported(module, class_.span, "Field inclusion is") }
       }
@@ -714,9 +730,11 @@ function declareNames(program: Program, module: Module): none {
       }
       function_: FunctionDeclaration -> {
         info := declareFunction(program, module, function_, none, {})
+        checkTypeParams(program, module, function_.typeParams, function_.span)
         declare(program, module, function_.name, info, function_.exported, function_.span)
       }
       alias: TypeAliasDeclaration -> {
+        checkTypeParams(program, module, alias.typeParams, alias.span)
         declare(program, module, alias.name, AliasInfo { module, declaration: alias }, alias.exported, alias.span)
       }
       value: ReadonlyDeclaration -> { declareGlobal(program, module, value.name, value.type_, value.value, false, true, value.exported, value.span) }
@@ -728,12 +746,21 @@ function declareNames(program: Program, module: Module): none {
         key := "${module.path}:${interface_.name}"
         info := InterfaceInfo { type_: nominal(.Interface, key), module, declaration: interface_, generic: interface_.typeParams.length > 0, log: program.log }
         if !info.generic { program.interfaces.set(key, info) }
+        checkTypeParams(program, module, interface_.typeParams, interface_.span)
         if interface_.staticFields.length + interface_.staticMethods.length > 0 { _ := program.unsupported(module, interface_.span, "Static interface members are") }
         declare(program, module, interface_.name, info, interface_.exported, interface_.span)
       }
       directive: MockImportDirective -> { program.error(module, directive.span, "\"mock import\" is not supported; give the code under test its dependency as an interface or a function") }
       _ -> { _ := program.unsupported(module, statement.span, "Top-level statements are") }
     }
+  }
+}
+
+function checkTypeParams(program: Program, module: Module, names: readonly string[], span: SourceSpan): none {
+  seen: Set<string> := []
+  for name of names {
+    if seen.has(name) { program.error(module, span, "Type parameter \"${name}\" is already declared") }
+    seen.add(name)
   }
 }
 
@@ -755,23 +782,37 @@ function declareGlobal(
 
 function declareEnumValues(program: Program, module: Module, info: EnumInfo): none {
   let next = 0
+  names: Set<string> := []
+  // The variant that has each value.
+  owners: Map<string, string> := {}
+  // An enum is a value among others in C, so nothing may be there twice.
+  distinct := (variant: EnumVariant): none => {
+    if names.has(variant.name) { program.error(module, variant.span, "Variant \"${variant.name}\" is already declared"); return }
+    names.add(variant.name)
+    value := info.values[info.values.length - 1]
+    if owner := owners.get(value) { program.error(module, variant.span, "\"${variant.name}\" has the same value as \"${owner}\""); return }
+    owners.set(value, variant.name)
+  }
   for variant of info.declaration.variants {
     value := variant.value else {
       if info.texts { program.error(module, variant.span, "Every variant of a string enum needs a value") }
       info.values.push("${next}")
       next += 1
+      distinct(variant)
       continue
     }
     number := constantInt(value)
     if number != none {
       next = number! + 1
       info.values.push("${number!}")
+      distinct(variant)
       continue
     }
     if text := value as StringLiteral {
       if info.values.length > 0 && !info.texts { program.error(module, variant.span, "An enum cannot mix integer and string values") }
       info.texts = true
       info.values.push(text.value)
+      distinct(variant)
       continue
     }
     program.error(module, variant.span, "An enum value must be an integer or string literal")
@@ -801,6 +842,7 @@ function declareFunction(program: Program, module: Module, declaration: Function
 }
 
 function resolveImports(program: Program, module: Module): none {
+  imported: Set<string> := []
   for statement of module.syntax.statements {
     case statement {
       import_: ImportDeclaration -> {
@@ -812,12 +854,32 @@ function resolveImports(program: Program, module: Module): none {
           }
           name := specifier.alias ?? specifier.name
           if module.own.has(name) { program.error(module, specifier.span, "\"${name}\" is already declared") }
+          else if imported.has(name) { program.error(module, specifier.span, "\"${name}\" is already imported") }
+          imported.add(name)
           module.visible.set(name, entity)
+        }
+      }
+      list: ExportList -> {
+        for specifier of list.specifiers {
+          if source := list.source {
+            from := program.byFile.get(program.resolver.resolve(module.file, source)) else { continue }
+            if findExport(program, from, specifier.name, []) == none { program.error(module, specifier.span, "\"${source}\" does not export \"${specifier.name}\"") }
+          } else if !module.own.has(specifier.name) && !imports(module, specifier.name) {
+            program.error(module, specifier.span, "Cannot export \"${specifier.name}\", which is not declared or imported here")
+          }
         }
       }
       _ -> { }
     }
   }
+}
+
+function imports(module: Module, name: string): bool {
+  for statement of module.syntax.statements {
+    import_ := statement as ImportDeclaration else { continue }
+    if import_.specifiers.some(=> (it.alias ?? it.name) == name) { return true }
+  }
+  return false
 }
 
 // Follows re-exports. Works during import resolution in any module order,

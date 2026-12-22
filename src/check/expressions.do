@@ -428,7 +428,8 @@ export function memberOf(body: Body, object: Node, name: string, hint: Type | no
       if name == wanted && type_.args[0].kind != .None { return PayloadValue { type_: type_.args[0], object } }
     }
     .Range -> { if name == "lowerBound" || name == "upperBound" { return RangeBound { type_: int_, range: object, upper: name == "upperBound" } } }
-    .Optional | .Result -> { return body.bad(span, "${typeName(type_)} may be absent; use \"?.\", \"!.\" or bind it first") }
+    .Result -> { return body.bad(span, "${typeName(type_)} may be a failure; use \"?.\", \"!.\" or bind it first") }
+    .Optional -> { return body.bad(span, "${typeName(type_)} may be absent; use \"?.\", \"!.\" or bind it first") }
     _ -> { }
   }
   return body.bad(span, "${typeName(type_)} has no member \"${name}\"")
@@ -684,6 +685,10 @@ function methodCall(body: Body, object: Node, name: string, call: CallExpression
   if type_.kind == .Result && (name == "isSuccess" || name == "isFailure") {
     _ := matchArguments(body, [], call.args, call.span, name)
     return IsAbsent { type_: simple(.Bool), value: object, negated: name == "isSuccess" }
+  }
+  if type_.kind == .Result {
+    if name == "unwrapOr" { return body.bad(call.span, "\"unwrapOr\" is not supported; use \"??\", as in \"result ?? other\"") }
+    return body.bad(call.span, "${typeName(type_)} may be a failure; use \"?.\", \"!.\" or bind it first")
   }
   if type_.canBeAbsent() { return body.bad(call.span, "${typeName(type_)} may be absent; use \"?.\", \"!.\" or bind it first") }
   if type_.kind == .Function && (name == "post" || name == "tryPost" || name == "dispatch") {

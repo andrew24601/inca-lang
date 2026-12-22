@@ -1,11 +1,14 @@
 // Runs the C compiler on other threads, while this one still writes C.
 
-import { deleteFile, execute, fileExists } from "../host/host"
+import { Outcome, complain, deleteFile, execute, executeCaptured, fileExists } from "../host/host"
 
 // Files are compiled one by one up to here. Beyond it, start-up costs matter.
 readonly FEW = 64
 
-class Job { result: Promise<bool> }
+// What the shell returns if there is no such program.
+export readonly NOT_FOUND = 127
+
+class Job { compiler: string; result: Promise<Outcome> }
 
 export class Compiling {
   // Where the C files are.
@@ -16,16 +19,18 @@ export class Compiling {
   // Every file it was given that had no object yet.
   taken: Set<string> = []
   private let waiting: string[] = []
-  private jobs: Job[] = []
+  private let jobs: Job[] = []
   // The command once there are many files, or "" until then.
   private let prepared: string = ""
+  // What was said about files that did not compile.
+  let problems: string = ""
 
   // A file that is written, as is all it includes. None may change after this.
   add(name: string, extension: string): none {
     if taken.has(name) || fileExists("${directory}/${name}.o") { return }
     taken.add(name)
     if extension != "c" {
-      jobs.push(Job { result: async compile(directory, "${commandCxx} -c ${name}.${extension}") })
+      jobs.push(Job { compiler: commandCxx.split(" ")[0], result: async compile(directory, "${commandCxx} -c ${name}.${extension}") })
       return
     }
     waiting.push(name)
@@ -39,13 +44,13 @@ export class Compiling {
     let line = "${if prepared == "" then command else prepared} -c"
     for name of waiting { line += " ${name}.c" }
     waiting = []
-    jobs.push(Job { result: async compile(directory, line) })
+    jobs.push(Job { compiler: command.split(" ")[0], result: async compile(directory, line) })
   }
 
   // Every file begins with the runtime's header, which Clang can load faster
   // than read. It is made again each time, as it fits only the same compiler.
   private prepare(): none {
-    script := "${command.split(" ")[0]} --version | grep -q clang && exec ${command} -x c-header inca.h -o inca.h.pch"
+    script := "${command.split(" ")[0]} --version 2>/dev/null | grep -q clang && exec ${command} -x c-header inca.h -o inca.h.pch"
     prepared = command
     if execute("/bin/sh", ["-c", script], directory) == 0 { prepared += " -include-pch inca.h.pch" }
   }
@@ -54,7 +59,18 @@ export class Compiling {
   finish(): bool {
     start()
     let ok = true
-    for job of jobs { if !job.result.get()! { ok = false } }
+    // Each file can have the same to say, such as that there is no compiler.
+    said: Set<string> := []
+    for job of jobs {
+      outcome := job.result.get()!
+      let text = outcome.output.trimEnd()
+      if outcome.exitCode == NOT_FOUND { text = noCompiler(job.compiler) }
+      if outcome.exitCode != 0 { ok = false; problems += text + "\n" }
+      if text == "" || said.has(text) { continue }
+      said.add(text)
+      complain(text)
+    }
+    jobs = []
     if prepared != "" { deleteFile(directory + "/inca.h.pch") }
     return ok
   }
@@ -62,5 +78,8 @@ export class Compiling {
 
 // The threads that wait here do nothing else, and what is left to write holds
 // up everything, so compilers give way to it.
-isolated function compile(directory: string, command: string): bool =>
-  execute("/bin/sh", ["-c", "exec nice -n 5 ${command}"], directory) == 0
+isolated function compile(directory: string, command: string): Outcome =>
+  executeCaptured("/bin/sh", ["-c", "exec nice -n 5 ${command}"], directory)
+
+export function noCompiler(name: string): string =>
+  "error: Cannot run the compiler \"${name}\"; install one, on a Mac with \"xcode-select --install\", or name another in CC or CXX"

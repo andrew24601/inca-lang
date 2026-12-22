@@ -36,6 +36,10 @@ export class ParserIssue {
   span: SourceSpan
 }
 
+// 500 levels of parentheses or blocks, or 1000 operands of `+`. Clang gives up
+// on the C for about 1300.
+readonly DEEPEST = 2000
+
 export class BodyRange { start: int; end: int; block: bool }
 
 export class Parser {
@@ -55,6 +59,11 @@ export class Parser {
   // parsed; reads at or beyond it see end of input so the body cannot continue
   // into that arm across a line break.
   let caseArmBoundary: int = -1
+  // How deep what is being parsed is nested; see `enter`.
+  let depth: int = 0
+  // Whether a literal or comment runs to the end of the file, which makes all
+  // that is missing there a consequence.
+  private let unterminated: bool = false
   let errorMessage: string = ""
   let errorLine: int = 0
   let errorColumn: int = 0
@@ -62,6 +71,8 @@ export class Parser {
 
   parse(): Program {
     issues = []
+    depth = 0
+    unterminated = false
     errorMessage = ""
     errorLine = 0
     errorColumn = 0
@@ -72,6 +83,7 @@ export class Parser {
       for diagnostic of lexer.diagnostics {
         location := diagnosticLocation(diagnostic)
         issues.push(ParserIssue { message: diagnostic.message, span: SourceSpan { start: location, end: location } })
+        if diagnostic.message.startsWith("Unterminated") { unterminated = true }
       }
     }
     pos = 0
@@ -110,14 +122,16 @@ export class Parser {
       return
     }
     start := pos
+    outer := depth
     parsed := catchPanic(=> {
       return if inBlock then parseLocalStatement(this) else parseStatement()
     })
     statement := parsed else failure {
       if errorMessage == "" { panic(failure) }
       failure_ := AstLocation { line: errorLine, column: errorColumn, offset: errorOffset }
-      issues.push(ParserIssue { message: errorMessage, span: SourceSpan { start: failure_, end: failure_ } })
+      if !unterminated || !atEnd() { issues.push(ParserIssue { message: errorMessage, span: SourceSpan { start: failure_, end: failure_ } }) }
       errorMessage = ""
+      depth = outer
       // Make progress, then synchronize at a delimiter or a later source line.
       if pos == start && !atEnd() { advance() }
       while !atEnd() {
@@ -134,6 +148,15 @@ export class Parser {
   reportIssue(message: string): none {
     start := location()
     issues.push(ParserIssue { message, span: SourceSpan { start, end: start } })
+  }
+
+  // Counts a construct inside another one. All later phases follow the tree
+  // with recursion, so it must not be deeper than their stack. A step in a
+  // chain such as `a + b + c` counts for less, as it takes less of it. The
+  // caller sets `depth` back when the construct ends.
+  enter(cost: int = 4): none {
+    depth += cost
+    if depth > DEEPEST { fail("This is too long or nested too deeply; give some of its parts names") }
   }
 
   // Shared parser state operations are public to the focused parser modules;
@@ -195,7 +218,7 @@ export class Parser {
   }
 
   expectContextual(word: string): none {
-    if !matchContextual(word) { fail("Expected '${word}' before '${currentText()}'") }
+    if !matchContextual(word) { fail("Expected '${word}' before ${described()}") }
   }
 
   match(kind: TokenType): bool {
@@ -215,9 +238,9 @@ export class Parser {
     }
     if check(kind) { return advance() }
     let expectedMessage = message
-    if expectedMessage == "" { expectedMessage = "Expected " + expectedLabel(kind) + " before '" + currentText() + "'" }
+    if expectedMessage == "" { expectedMessage = "Expected " + expectedLabel(kind) + " before " + described() }
     if editorMode && atEnd() && (kind == TokenType.RightBrace || kind == TokenType.RightParen || kind == TokenType.RightBracket) {
-      reportIssue(expectedMessage)
+      if !unterminated { reportIssue(expectedMessage) }
       return current()
     }
     fail(expectedMessage)
@@ -235,19 +258,42 @@ export class Parser {
   }
 
   private expectedLabel(kind: TokenType): string {
-    if kind == TokenType.Identifier { return "identifier" }
+    if kind == TokenType.Identifier { return "a name" }
     if kind == TokenType.RightParen { return "')'" }
     if kind == TokenType.RightBrace { return "'}'" }
     if kind == TokenType.RightBracket { return "']'" }
+    if kind == TokenType.LeftParen { return "'('" }
+    if kind == TokenType.LeftBrace { return "'{'" }
+    if kind == TokenType.LeftBracket { return "'['" }
     if kind == TokenType.Colon { return "':'" }
+    if kind == TokenType.ColonEqual { return "':='" }
     if kind == TokenType.Equal { return "'='" }
+    if kind == TokenType.Less { return "'<'" }
     if kind == TokenType.Greater { return "'>'" }
     if kind == TokenType.Slash { return "'/'" }
+    if kind == TokenType.Semicolon { return "';'" }
+    if kind == TokenType.Dot { return "'.'" }
+    if kind == TokenType.Ellipsis { return "'...'" }
+    if kind == TokenType.Arrow { return "'=>'" }
+    if kind == TokenType.RightArrow { return "'->'" }
+    if kind == TokenType.Then { return "'then'" }
+    if kind == TokenType.Else { return "'else'" }
+    if kind == TokenType.Of { return "'of'" }
+    if kind == TokenType.While { return "'while'" }
+    if kind == TokenType.For { return "'for'" }
+    if kind == TokenType.Let { return "'let'" }
+    if kind == TokenType.Function { return "'function'" }
+    if kind == TokenType.Class { return "'class'" }
+    if kind == TokenType.StringLiteral { return "a string" }
     return "token"
   }
 
   text(token: Token): string { return tokenValue(token, source) }
-  private currentText(): string { return text(current()) }
+  // What comes next, for a message.
+  private described(): string {
+    if pos >= tokens.length - 1 { return "the end of the file" }
+    return if atEnd() then "the next case arm" else "'${text(current())}'"
+  }
 
   location(): AstLocation {
     token := current()

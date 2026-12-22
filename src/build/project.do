@@ -1,6 +1,6 @@
 // Finds a project, its doof.json and the file its program starts in.
 
-import { fileExists, fullPath, isDirectory, readFile, workingDirectory } from "../host/host"
+import { complain, fileExists, fullPath, isDirectory, readFile, workingDirectory } from "../host/host"
 import { Manifest, parseManifest } from "./manifest"
 
 export class Project {
@@ -31,6 +31,7 @@ export function findProject(path: string): Result<Project, string> {
   }
   file := directory + "/doof.json"
   manifest := parseManifest(readFile(file) ?? "{}", "macos") else error { return Failure("${file}: ${error}") }
+  for note of manifest.notes { complain("warning: ${file}: ${note}") }
   if named { return Success(Project { directory, manifest, entry: given }) }
   try entry := entryOf(directory, manifest)
   return Success(Project { directory, manifest, entry })
@@ -49,7 +50,7 @@ function entryOf(directory: string, manifest: Manifest): Result<string, string> 
     return if fileExists(entry) then Success(entry) else Failure("Cannot find ${entry}, the entry in doof.json")
   }
   for name of ["main.do", "main.inca"] { if fileExists("${directory}/${name}") { return Success("${directory}/${name}") } }
-  return Failure("${directory}/doof.json names no entry, and there is no main.do")
+  return Failure("${directory}/doof.json names no entry, and there is no main.do or main.inca")
 }
 
 function withoutSlash(path: string): string =>

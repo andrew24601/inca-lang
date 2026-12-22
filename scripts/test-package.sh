@@ -63,6 +63,7 @@ echo '{' >doof.json; refuses "a damaged manifest" 'doof.json'
 mkdir "$work/bare"; echo 'function main(): none { println("bare") }' >"$work/bare/hi.do"
 refuses "no manifest" 'There is no doof.json' "$work/bare"
 package "$work/bare/hi.do" || fail "a file by itself"
+refuses "a kind of signing that makes no difference" 'not "maybe"' "$work/bare/hi.do" --macos-signing maybe
 [ "$("$work/bare/dist/hi")" = bare ] || fail "a program without a manifest"
 echo 'function main(): none { println(1 + "a" * 2) }' >"$work/bare/hi.do"
 if package "$work/bare/hi.do"; then fail "a program with errors was packaged"; fi

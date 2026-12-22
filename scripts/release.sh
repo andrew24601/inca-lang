@@ -23,6 +23,8 @@ mkdir -p "$out"
 work=$(mktemp -d "$out/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
+# It follows a program's structure with recursion; see DEEPEST in the parser.
+export INCA_LDFLAGS="${INCA_LDFLAGS:-} -Wl,-stack_size,0x10000000"
 # The packaged compiler is built by Inca, so it finds its resources through links.
 if ! "${INCA_COMPILER:-build/inca}" package --distdir "$work/$name" "$@" >"$work/said" 2>&1; then
   cat "$work/said" >&2; fail "inca package failed"

@@ -365,3 +365,41 @@ export function testImportedCxx(): none {
   Assert.equal(errors("import function f(m: Map<string, int>): none from \"s.hpp\" as n::f\nfunction main(): none { }"), "1: \"m\" cannot be passed to C++ as a Map<string, int>")
   Assert.equal(errors("import function f(): int | none from \"s.hpp\" as n::f\nfunction main(): none { }"), "1: C++ cannot return a int | none")
 }
+
+export function testNothingIsDeclaredTwice(): none {
+  m := "\nfunction main(): none {}"
+  Assert.equal(errors("enum E { A, A }" + m), "1: Variant \"A\" is already declared")
+  Assert.equal(errors("enum E { A = 1, B = 1 }" + m), "1: \"B\" has the same value as \"A\"")
+  Assert.equal(errors("enum E { A = 1, B = 0, C }" + m), "1: \"C\" has the same value as \"A\"")
+  Assert.equal(errors("enum E { A = \"x\", B = \"x\" }" + m), "1: \"B\" has the same value as \"A\"")
+  Assert.equal(errors("enum E { A = 2, B, C = 1 }" + m), "")
+  for source of ["function f<T, T>(a: T): T => a", "class A<T, T> { }", "class A { f<T, T>(a: T): T => a }", "interface I<T, T> { }", "type P<T, T> = T[]"] {
+    Assert.equal(errors(source + m), "1: Type parameter \"T\" is already declared")
+  }
+}
+
+export function testImportsAndExports(): none {
+  other := SourceFile { path: "/other.inca", source: "export function a(): none {}\nexport function b(): none {}" }
+  with_ := (source: string): string => errorsIn([SourceFile { path: "/main.inca", source: source + "\nfunction main(): none {}" }, other])
+  Assert.equal(with_("import { a, a } from \"./other\""), "1: \"a\" is already imported")
+  Assert.equal(with_("import { a, b as a } from \"./other\""), "1: \"a\" is already imported")
+  Assert.equal(with_("import { a, a as c } from \"./other\""), "")
+  Assert.equal(with_("export { gone }"), "1: Cannot export \"gone\", which is not declared or imported here")
+  Assert.equal(with_("export { gone } from \"./other\""), "1: \"./other\" does not export \"gone\"")
+  Assert.equal(with_("import { a as c } from \"./other\"\nexport { c, main }\nexport { b } from \"./other\""), "")
+}
+
+export function testGenericsThatNeverSettle(): none {
+  said := (name: string): string => "\"${name}\" is used with type arguments that never stop growing"
+  Assert.equal(errors("class A<T> { v: T }\nfunction f<T>(x: T): int => f(A<T>(x))\nfunction main(): none { println(f(1)) }"), "2: " + said("f"))
+  Assert.equal(errors("class A<T> { next: A<A<T>> | none = none }\nfunction main(): none { a := A<int> {} }"), "1: " + said("A"))
+  Assert.equal(errors("class A<T> { next: A<A<T>> | none = none }\nclass B { a: A<int> | none = none }\nfunction main(): none { }"), "1: " + said("A"))
+  Assert.equal(errors("interface I<T> { next(): I<I<T>> }\nfunction f(i: I<int>): none { }\nfunction main(): none { }"), "1: " + said("I"))
+}
+
+export function testResultsHaveNoValueYet(): none {
+  f := "function f(): Result<string, string> => Success(\"\")\nfunction main(): none { "
+  Assert.equal(errors(f + "println(f().unwrapOr(\"\")) }"), "2: \"unwrapOr\" is not supported; use \"??\", as in \"result ?? other\"")
+  Assert.equal(errors(f + "println(f().trim()) }"), "2: Result<string, string> may be a failure; use \"?.\", \"!.\" or bind it first")
+  Assert.equal(errors(f + "println(f().length) }"), "2: Result<string, string> may be a failure; use \"?.\", \"!.\" or bind it first")
+}
