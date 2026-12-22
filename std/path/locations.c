@@ -12,6 +12,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
 #include <mach-o/dyld.h>
 #endif
 
@@ -48,6 +50,38 @@ const char *inca_path_executable(void) {
   found[length] = 0;
   return found;
 #endif
+}
+
+const char *inca_path_bundle_resources(void) {
+#if defined(__APPLE__)
+  static const char inside[] = "/Contents/MacOS";
+  char *slash = inca_path_executable() ? strrchr(found, '/') : NULL;
+  if (!slash) return NULL;
+  *slash = 0;
+  size_t length = strlen(found), most = sizeof inside - 1;
+  if (length <= most || strcmp(found + length - most, inside) != 0) return NULL;
+  struct stat info;
+  char *end = found + length - strlen("MacOS");
+  snprintf(end, sizeof found - (size_t)(end - found), "Resources");
+  if (stat(found, &info) == 0 && S_ISDIR(info.st_mode)) return found;
+#endif
+  return NULL;
+}
+
+const char *inca_path_bundle_identifier(void) {
+#if defined(__APPLE__)
+  if (!inca_path_bundle_resources()) return NULL;
+  // Loaded here, so that other programs do without it.
+  void *library = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY);
+  if (!library) return NULL;
+  __typeof__(CFBundleGetMainBundle) *main_bundle = (__typeof__(main_bundle))dlsym(library, "CFBundleGetMainBundle");
+  __typeof__(CFBundleGetIdentifier) *identifier = (__typeof__(identifier))dlsym(library, "CFBundleGetIdentifier");
+  __typeof__(CFStringGetCString) *characters = (__typeof__(characters))dlsym(library, "CFStringGetCString");
+  CFBundleRef bundle = main_bundle && identifier && characters ? main_bundle() : NULL;
+  CFStringRef text = bundle ? identifier(bundle) : NULL;
+  if (text && characters(text, found, sizeof found, kCFStringEncodingUTF8)) return found;
+#endif
+  return NULL;
 }
 
 const char *inca_path_application_base(bool cache) {

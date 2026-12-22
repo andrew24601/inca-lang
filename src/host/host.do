@@ -1,6 +1,7 @@
 // Everything the compiler asks of the operating system.
 
-import { exists, isDirectory, mkdir, readText, readTextResource, remove, writeText } from "std/fs"
+import { BlobReader } from "std/blob"
+import { exists, mkdir, readText, readTextResource, remove, writeText } from "std/fs"
 import { ExecOptions, env, run } from "std/os"
 import { MonotonicInstant } from "std/time"
 import { absolute, currentWorkingDirectory, executablePath, resourcesDirectory } from "std/path"
@@ -9,6 +10,10 @@ import { absolute, currentWorkingDirectory, executablePath, resourcesDirectory }
 export import function fileStamp(path: string): string from "native_host.h" as inca_file_stamp
 export import function fingerprint(text: string): long from "native_host.h" as inca_fingerprint
 export import isolated function charFromUtf8(text: string): char from "native_host.h" as inca_char_from_utf8
+import function _copyFile(from: string, to: string): string from "native_host.h" as inca_copy_file
+import function _removeTree(path: string): string from "native_host.h" as inca_remove_tree
+import function processors(): int from "native_host.h" as inca_processors
+import isolated function nextTicket(): int from "native_host.h" as inca_next_ticket
 import function linkTarget(path: string): string from "native_host.h" as inca_link_target
 import function makeLink(target: string, path: string): bool from "native_host.h" as inca_make_link
 import function listNames(path: string): string from "native_host.h" as inca_list_names
@@ -38,6 +43,10 @@ export function deleteFile(path: string): none {
 }
 
 export function fileExists(path: string): bool => exists(path)
+// Also of a link to one.
+export function isDirectory(path: string): bool => exists(path + "/.")
+
+export function isLink(path: string): bool => linkTarget(path) != ""
 
 export function makeDirectory(path: string): none {
   if exists(path) { return }
@@ -78,6 +87,56 @@ export isolated function execute(command: string, args: string[], directory: str
     return 127
   }
   return result.exitCode
+}
+
+// Copies the contents of a file and who may do what with it, over whatever is
+// there. Creates the directory it goes into.
+export function copyFile(from: string, to: string): Result<none, string> {
+  makeDirectory(to.substring(0, lastSlash(to)))
+  problem := _copyFile(from, to)
+  return if problem == "" then Success() else Failure("Cannot copy ${from} to ${to}: ${problem}")
+}
+
+// Deletes a directory with all in it. What links lead to stays.
+export function removeTree(path: string): Result<none, string> {
+  problem := _removeTree(path)
+  return if problem == "" then Success() else Failure("Cannot delete ${path}: ${problem}")
+}
+
+// How a program ended, with all it wrote.
+export class Outcome { readonly exitCode: int; readonly output: string }
+
+// Runs a program with nothing to read. Very long output is cut off.
+export isolated function executeCaptured(command: string, arguments: string[], directory: string): Outcome {
+  options := ExecOptions { cwd: directory, withStdin: false, mergeStderrIntoStdout: true, maxOutputBytes: 1000000L, processGroupMode: .Inherited }
+  result := run(command, arguments, options) else error { return Outcome { exitCode: 127, output: "Cannot run ${command}: ${error}" } }
+  text := BlobReader(result.stdout).readString(long(result.stdout.length))
+  return Outcome { exitCode: result.exitCode, output: if result.stdoutTruncated then text + "\n(more was written)" else text }
+}
+
+// Runs a program once with each argument, as many at a time as there are
+// processors. The outcomes are in the order of the arguments. This works only
+// once, as the threads share a count of the arguments taken.
+export function executeAll(command: string, arguments: readonly string[], directory: string): Outcome[] {
+  let workers: Promise<Finished[]>[] = []
+  for _ of 0..<processors() { workers.push(async executeSome(command, arguments, directory)) }
+  let byIndex: Map<int, Outcome> = {}
+  for worker of workers { for finished of worker.get()! { byIndex.set(finished.index, finished.outcome) } }
+  let outcomes: Outcome[] = []
+  for index of 0..<arguments.length { outcomes.push(byIndex.get(index)!) }
+  return outcomes
+}
+
+class Finished { readonly index: int; readonly outcome: Outcome }
+
+// Never waits for the other threads: doof's could then all wait for each other.
+isolated function executeSome(command: string, arguments: readonly string[], directory: string): Finished[] {
+  let done: Finished[] = []
+  while true {
+    index := nextTicket()
+    if index >= arguments.length { return done }
+    done.push(Finished { index, outcome: executeCaptured(command, [arguments[index]], directory) })
+  }
 }
 
 function lastSlash(path: string): int {

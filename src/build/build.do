@@ -34,6 +34,11 @@ export class BuildOptions {
   // Ignore what earlier builds found out, but not their layouts.
   full: bool = false
   timings: Timings = Timings {}
+  // More for the C and C++ compilers, and for linking.
+  flags: string = ""
+  // The text of the entry file, if it is not a file but made up. It stands for
+  // the project in whose directory it seems to be.
+  generated: string | none = none
 }
 
 export class BuildReport {
@@ -54,10 +59,10 @@ class Loaded { program: Program; stamps: Map<string, string> }
 
 // Module paths are relative to the entry file's directory, and those outside it
 // start with "/..".
-export function load(entry: string): Program => loadWith(entry, none).program
+export function load(entry: string): Program => loadWith(entry, none, none).program
 
 // With a saved state, unchanged files are loaded without function bodies.
-function loadWith(entry: string, saved: SavedState | none): Loaded {
+function loadWith(entry: string, generated: string | none, saved: SavedState | none): Loaded {
   slash := lastSlash(entry)
   root := fullPath(if slash < 0 then "." else entry.substring(0, slash))
   name := entry.substring(slash + 1)
@@ -66,7 +71,8 @@ function loadWith(entry: string, saved: SavedState | none): Loaded {
   loader := (path: string): Result<SourceFile | none, Diagnostic> => {
     physicalPath := if path.startsWith(STANDARD) then "${library}/${path.substring(STANDARD.length)}" else locate(root, path)
     // Taken before reading, so a change after it shows next time.
-    stamp := fileStamp(physicalPath)
+    given := if path == "/" + name then generated else none
+    stamp := if given != none then "${fingerprint(given!)}" else fileStamp(physicalPath)
     if stamp == "" { return Success(none) }
     stamps.set(path, stamp)
     if state := saved {
@@ -74,10 +80,11 @@ function loadWith(entry: string, saved: SavedState | none): Loaded {
         return Success(SourceFile { path, source: known.text, physicalPath, stub: true })
       }
     }
-    text := readFile(physicalPath) else { return Success(none) }
+    text := given ?? readFile(physicalPath) else { return Success(none) }
     return Success(SourceFile { path, source: text, physicalPath })
   }
-  program := loadProgram(ModuleResolver { sources: [], loader, root, complete: (source) => readFile(source.physicalPath) }, "/" + name)
+  complete := (source: SourceFile): string | none => if generated != none && source.path == "/" + name then generated else readFile(source.physicalPath)
+  program := loadProgram(ModuleResolver { sources: [], loader, root, complete }, "/" + name)
   program.root = root
   program.library = library
   return Loaded { program, stamps }
@@ -115,7 +122,7 @@ export function emitProgram(entry: string, options: BuildOptions, compiling: Com
 
 // With a saved state, `none` can also mean that it was of no use.
 function emitWith(entry: string, saved: SavedState | none, options: BuildOptions, compiling: Compiling | none): Emitted | none {
-  loaded := loadWith(entry, saved)
+  loaded := loadWith(entry, options.generated, saved)
   program := loaded.program
   options.timings.mark("parse")
   code := options.directory + "/c"
@@ -319,14 +326,15 @@ function sourceOutput(package_: Package, source: string, facts: Facts): ModuleOu
 }
 
 // Puts what the program's manifest lists beside the program, as links.
-function placeResources(entry: string, directory: string): bool {
+function placeResources(entry: string, options: BuildOptions): bool {
+  directory := options.directory
   packages := Packages { library: "" }
   package_ := packages.find(entry.substring(0, lastSlash(entry) + 1)) else {
     if packages.problem != "" { println(packages.problem) }
     return packages.problem == ""
   }
   // The manifest may be that of something else around this file.
-  if fullPath(package_.directory + package_.manifest.entry) != entry { return true }
+  if options.generated == none && fullPath(package_.directory + package_.manifest.entry) != entry { return true }
   for resource_ of package_.manifest.resources {
     from := package_.directory + resource_.from
     to := resource_.to else { replaceLink(from, "${directory}/${resource_.from}"); continue }
@@ -341,7 +349,7 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   given := environment("CC")
   compiler := if given == "" then "cc" else given
   let flags = "-std=c11 -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2" else "-O0"}"
-  extra := environment("INCA_CFLAGS")
+  extra := (options.flags + " " + environment("INCA_CFLAGS")).trim()
   if extra != "" { flags += " " + extra }
   givenCxx := environment("CXX")
   compilerCxx := if givenCxx == "" then "c++" else givenCxx
@@ -376,7 +384,7 @@ export function build(entry: string, options: BuildOptions): BuildReport {
     for name of package_.manifest.frameworks { if !libraries.contains("-framework ${name} ") { libraries += " -framework ${name} " } }
   }
   if writeIfChanged(options.directory + "/libraries.txt", libraries) { deleteFile(executable) }
-  if !placeResources(entry, options.directory) { return BuildReport { ok: false, compiled, checked } }
+  if !placeResources(entry, options) { return BuildReport { ok: false, compiled, checked } }
   objectsChanged := writeIfChanged(options.directory + "/objects.txt", objects)
   if objectsChanged || !fileExists(executable) {
     deleteFile(executable)

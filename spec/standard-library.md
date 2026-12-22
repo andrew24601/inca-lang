@@ -33,9 +33,6 @@ also holds the generic functions behind generated JSON, which are private.
 - `std/time` sets the `TZ` variable while it converts between zones, as doof
   does. A lock keeps conversions apart, and reading the system's zone. Reading
   `TZ` in another way, or starting a process, can still see the wrong value.
-- `std/path` does not look inside application bundles. `dataDirectory` and
-  `cacheDirectory` need an identifier, and `resourcesDirectory` is the
-  directory that holds the program.
 - `std/image` reads WebP images but cannot write them, as that needs libwebp.
 - `std/event` runs timers on the thread that calls `runMainEventLoop` or
   `drainMainEventLoop`.

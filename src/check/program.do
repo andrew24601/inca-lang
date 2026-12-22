@@ -4,7 +4,7 @@ import {
   CallExpression, ConstructExpression, Identifier, ClassDeclaration, EnumDeclaration, ExportList, Expression, FunctionDeclaration, ImportDeclaration, ImmutableBinding,
   InterfaceDeclaration, LetDeclaration, Program as Syntax, ReadonlyDeclaration, ConstDeclaration, SourceSpan, TypeAliasDeclaration,
   TypeAnnotation, NamedType, ArrayType, UnionType, StringLiteral, CallerExpression, IntLiteral, UnaryExpression,
-  AstFunctionType, Block, WeakType, TypeParameterConstraint, MemberExpression, BoolLiteral, CharLiteral, LongLiteral, DoubleLiteral, FloatLiteral,
+  AstFunctionType, Block, WeakType, TypeParameterConstraint, MemberExpression, MockImportDirective, BoolLiteral, CharLiteral, LongLiteral, DoubleLiteral, FloatLiteral,
 } from "../syntax/ast"
 import { unfit } from "./serial"
 import { Recorder, Unit } from "./units"
@@ -731,6 +731,7 @@ function declareNames(program: Program, module: Module): none {
         if interface_.staticFields.length + interface_.staticMethods.length > 0 { _ := program.unsupported(module, interface_.span, "Static interface members are") }
         declare(program, module, interface_.name, info, interface_.exported, interface_.span)
       }
+      directive: MockImportDirective -> { program.error(module, directive.span, "\"mock import\" is not supported; give the code under test its dependency as an interface or a function") }
       _ -> { _ := program.unsupported(module, statement.span, "Top-level statements are") }
     }
   }

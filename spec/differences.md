@@ -18,6 +18,20 @@ These parse, and are reported as "not supported":
   and top-level statements
 - `as` on a `Result`
 - `Result.unwrapOr`
+- `mock import`. There is no plan to add it: give the code under test its
+  dependency as an interface or a function instead.
+
+## Running tests
+
+`inca test` finds, names and chooses tests as `doof test` does, and runs each in
+a process of its own, in the project's directory. All tests of a project are
+built into one program, in `build/inca-tests`, so choosing others builds nothing.
+
+- Files that end in `.test.inca` have tests too.
+- Without a `doof.json` around it, a directory is a project by itself.
+- There is no `--coverage`, `--json`, `--report-json` or `--selection-json`.
+- `INCA_CFLAGS` applies, so `-fsanitize=address,undefined` checks the tests'
+  memory. Give such a build its own directory with `-o`.
 
 ## Threads
 
@@ -233,6 +247,21 @@ else. A program without such imports needs no C++ compiler.
   whose code is found beside the header and is not listed.
 - If `doof.json` names the file being built as its `entry`, its `resources`
   appear beside the program as links, not copies.
+
+## Packages
+
+`inca package` reads the same settings in `doof.json` as `doof package`, takes
+the same options, and makes the same things: an optimized program with its
+resources in `dist`, or for the target `macos-app` a signed and archived bundle.
+
+- The program is built in `build/inca-package`, without link-time optimization.
+  That made Inca itself 3% faster, but the build of a large game six times slower.
+- Resources that an earlier package put into `dist`, and that are no longer
+  listed, are deleted from there. `.DS_Store` files are left out.
+- An application is compiled for its `minimumSystemVersion`, so the compiler
+  warns about calls that such a system does not have.
+- There are no `ios-app` or `wasm` packages, `embeddedLibraries`, or patterns
+  such as `*.png` in `resources`. The `DOOF_MACOS_...` variables are not read.
 
 ## Unchanged on purpose
 

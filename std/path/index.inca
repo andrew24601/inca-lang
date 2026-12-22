@@ -4,6 +4,8 @@ import isolated function _currentWorkingDirectory(): string | none from "locatio
 // Not isolated: the directory is the whole process's.
 import function _changeDirectory(path: string): bool from "locations.h" as inca_path_change
 import isolated function _executablePath(): string | none from "locations.h" as inca_path_executable
+import isolated function _bundleResources(): string | none from "locations.h" as inca_path_bundle_resources
+import isolated function _bundleIdentifier(): string | none from "locations.h" as inca_path_bundle_identifier
 import isolated function _ensureDirectory(path: string): bool from "locations.h" as inca_path_ensure
 import isolated function _applicationBase(cache: bool): string | none from "locations.h" as inca_path_application_base
 import isolated function _problem(): string from "locations.h" as inca_path_problem
@@ -17,12 +19,15 @@ export function homeDirectory(): Result<string, string> => located(_homeDirector
 
 export function tempDirectory(): string => join([_tempDirectory()])
 
-// Both create the directory if it does not exist yet.
+// Both create the directory if it does not exist yet. An application bundle has
+// an identifier of its own, and others need not give one.
 export function dataDirectory(appId: string | none = none): Result<string, string> => applicationDirectory(appId, false)
 export function cacheDirectory(appId: string | none = none): Result<string, string> => applicationDirectory(appId, true)
 
 function applicationDirectory(appId: string | none, cache: bool): Result<string, string> {
-  name := appId else { return Failure("Application identifier is required for console applications") }
+  bundled := _bundleIdentifier()
+  if bundled != none && appId != none && appId! != bundled! { return Failure("Application identifier must match the bundle identifier") }
+  name := bundled ?? appId else { return Failure("Application identifier is required for console applications") }
   if name == "" { return Failure("Application identifier cannot be empty") }
   if name.contains("/") || name.contains("\\") || containsNul(name) {
     return Failure("Application identifier cannot contain a path separator or NUL byte")
@@ -54,8 +59,10 @@ export function absolute(path: string): Result<string, string> {
   return Success(join([directory, normalized]))
 }
 
-// Resources are found beside the program.
+// Resources are found beside the program, or where an application bundle keeps
+// them.
 export function resourcesDirectory(): Result<string, string> {
+  if bundled := _bundleResources() { return Success(join([bundled])) }
   try program := executablePath()
   return Success(dirname(program))
 }
