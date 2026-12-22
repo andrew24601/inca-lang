@@ -1,0 +1,175 @@
+// The only way for a module to learn about declarations.
+//
+// Each query records its answer, so after a module is compiled `recorded` is
+// its complete dependency list. The header emitter works from the same record.
+// See spec/incremental-model.md.
+
+import { LayoutStore, Slot } from "../layout/layout"
+import { Declarations, FunctionDeclaration, ValueType } from "./declarations"
+
+export class FieldFact {
+  name: string
+  type_: ValueType
+  slot: Slot
+  mutable: bool
+}
+
+// The part of one class or struct that a module has asked about.
+export class TypeView {
+  key: string
+  fields: FieldFact[] = []
+  // Set once the module depends on the size as well as on fields.
+  let sized: bool = false
+}
+
+export class VariantFact {
+  enumKey: string
+  name: string
+  value: int
+}
+
+export class Facts {
+  declarations: Declarations
+  store: LayoutStore
+  // Fact name to answer. Two builds with equal records need no recompile.
+  recorded: Map<string, string> = {}
+  views: Map<string, TypeView> = {}
+  variantFacts: VariantFact[] = []
+  functionFacts: FunctionDeclaration[] = []
+  // Types used only by name, such as a local pointer. Needs no fact: the name
+  // can change only when this module's own source does.
+  named: Set<string> = []
+
+  mention(typeKey: string): none { named.add(typeKey) }
+
+  field(typeKey: string, name: string): FieldFact | none {
+    fact := "field ${typeKey}.${name}"
+    declaration := declarations.types.get(typeKey) else { return missing(fact) }
+    field := declaration.fields.find(=> it.name == name) else { return missing(fact) }
+    slot := store.types.get(typeKey)!.live(name)!
+    recorded.set(fact, "offset ${slot.offset} slot ${slot.id} mutable ${field.mutable} ${describe(field.type_)}")
+    view := viewOf(typeKey)
+    if seen := view.fields.find(=> it.name == name) { return seen }
+    result := FieldFact { name, type_: field.type_, slot, mutable: field.mutable }
+    view.fields.push(result)
+    // Reaching into an embedded struct requires its real size.
+    if field.type_.kind == .Struct { size(field.type_.name) }
+    return result
+  }
+
+  // Storing, copying or indexing a struct by value; allocating a class.
+  size(typeKey: string): none {
+    layout := store.types.get(typeKey) else { return missingSize("size ${typeKey}") }
+    recorded.set("size ${typeKey}", "${layout.capacity} align ${layout.align}")
+    viewOf(typeKey).sized = true
+  }
+
+  // Everything, for the module that declares the type.
+  whole(typeKey: string): none {
+    declaration := declarations.types.get(typeKey) else { return missingSize("size ${typeKey}") }
+    size(typeKey)
+    for item of declaration.fields { _ := field(typeKey, item.name) }
+  }
+
+  // Whether a struct can be copied and dropped as plain bytes.
+  trivial(typeKey: string): bool {
+    answer := isTrivial(typeKey)
+    recorded.set("trivial ${typeKey}", "${answer}")
+    return answer
+  }
+
+  required(typeKey: string): string[] {
+    let names: string[] = []
+    if declaration := declarations.types.get(typeKey) {
+      for item of declaration.fields { if !item.hasDefault { names.push(item.name) } }
+    }
+    recorded.set("required ${typeKey}", sortedList(names))
+    return names
+  }
+
+  variant(enumKey: string, name: string): int | none {
+    fact := "variant ${enumKey}.${name}"
+    slot := store.enums.get(enumKey)?.live(name) else {
+      recorded.set(fact, "missing")
+      return none
+    }
+    if !recorded.has(fact) { variantFacts.push(VariantFact { enumKey, name, value: slot.value }) }
+    recorded.set(fact, "${slot.value}")
+    return slot.value
+  }
+
+  // Only for an exhaustive `case`: any change to the set is a change here.
+  variants(enumKey: string): string[] {
+    names: string[] := declarations.enums.get(enumKey)?.variants ?? []
+    recorded.set("variants ${enumKey}", sortedList(names))
+    return names
+  }
+
+  implementors(interfaceKey: string): string[] {
+    names: string[] := declarations.implementors.get(interfaceKey) ?? []
+    recorded.set("implementors ${interfaceKey}", sortedList(names))
+    return names
+  }
+
+  function_(key: string): FunctionDeclaration | none {
+    fact := "function ${key}"
+    declaration := declarations.functions.get(key) else {
+      recorded.set(fact, "missing")
+      return none
+    }
+    if !recorded.has(fact) { functionFacts.push(declaration) }
+    let signature = if declaration.isolated_ then "isolated (" else "("
+    for param of declaration.params { signature += "${describe(param)}, " }
+    result := declaration.result
+    signature += ") " + (if result == none then "none" else describe(result!))
+    recorded.set(fact, signature)
+    return declaration
+  }
+
+  // The record as text, independent of the order questions were asked in.
+  record(): string {
+    keys := recorded.keys()
+    keys.sort((a, b) => if a < b then -1 else if a > b then 1 else 0)
+    let text = ""
+    for key of keys { text += "${key} = ${recorded.get(key)!}\n" }
+    return text
+  }
+
+  private missing(fact: string): FieldFact | none {
+    recorded.set(fact, "missing")
+    return none
+  }
+
+  private missingSize(fact: string): none { recorded.set(fact, "missing") }
+
+  private viewOf(typeKey: string): TypeView {
+    if view := views.get(typeKey) { return view }
+    view := TypeView { key: typeKey }
+    views.set(typeKey, view)
+    return view
+  }
+
+  // Reads declarations without recording: the answer covers nested structs, so
+  // the single "trivial" fact is enough.
+  private isTrivial(typeKey: string): bool {
+    declaration := declarations.types.get(typeKey) else { return false }
+    for item of declaration.fields {
+      case item.type_.kind {
+        .Scalar -> { }
+        .Struct -> { if !isTrivial(item.type_.name) { return false } }
+        .Runtime | .Reference -> { return false }
+      }
+    }
+    return true
+  }
+}
+
+function describe(type_: ValueType): string => "${type_.kind.name} ${type_.name}"
+
+function sortedList(names: string[]): string {
+  ordered := names.slice(0, names.length)
+  ordered.sort((a, b) => if a < b then -1 else if a > b then 1 else 0)
+  let text = ""
+  for name of ordered { text += name + " " }
+  return text
+}

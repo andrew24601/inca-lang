@@ -1,0 +1,330 @@
+// Public façade and token state for the Doof recursive-descent parser.
+//
+// Syntax-specific parsing lives in parser-declarations.do,
+// parser-statements.do, parser-types.do, and parser-expressions.do.  Keeping
+// token state here preserves the existing Parser { source }.parse() API while
+// allowing each grammar area to stay independently focused.
+
+import { Lexer, LexerDiagnostic, Token, TokenType, isContextualKeyword, isNumericLiteral, tokenValue } from "./lexer"
+import {
+  parseExport as parseExportImpl, parseConst as parseConstImpl,
+  parseReadonly as parseReadonlyImpl, parseLet as parseLetImpl,
+  parseFunction as parseFunctionImpl, parseClass as parseClassImpl,
+  parseInterface as parseInterfaceImpl, parseEnum as parseEnumImpl,
+  parseTypeAlias as parseTypeAliasImpl, parseImport as parseImportImpl,
+  parseMockImport as parseMockImportImpl, parseLetDeclarator as parseLetDeclaratorImpl,
+} from "./parser-declarations"
+import {
+  parseStatement as parseStatementImpl, parseBlock as parseBlockImpl,
+  parseCaseExpression as parseCaseExpressionImpl,
+  looksLikePattern as looksLikePatternImpl, destructuringShape as destructuringShapeImpl,
+  parseDestructuring as parseDestructuringImpl, parseYieldBlock as parseYieldBlockImpl,
+  parseLocalStatement,
+} from "./parser-statements"
+import {
+  parseOptionalType as parseOptionalTypeImpl, parseTypeAnnotation as parseTypeAnnotationImpl,
+  parseTypeArguments as parseTypeArgumentsImpl, parseNamedType as parseNamedTypeImpl,
+} from "./parser-types"
+import { parseExpression as parseExpressionImpl, parseCondition as parseConditionImpl, parseAdditive as parseAdditiveImpl, parseUnary as parseUnaryImpl } from "./parser-expressions"
+import {
+  Program, Block, FunctionDeclaration, LetDeclaration, NamedType,
+  Statement, Expression, TypeAnnotation, AstLocation, SourceSpan, YieldBlockExpression,
+} from "./ast"
+
+export class ParserIssue {
+  message: string
+  span: SourceSpan
+}
+
+export class Parser {
+  readonly source: string
+  editorMode: bool = false
+  let issues: ParserIssue[] = []
+  let tokens: Token[] = []
+  let pos: int = 0
+  private let remainingTypeClosers: int = 0
+  private let previousToken: Token | none = none
+  let inForIterable: bool = false
+  let inTagAttribute: bool = false
+  let tagAttributeDelimiterDepth: int = 0
+  // Token index where the next case arm starts while an inline arm body is
+  // parsed; reads at or beyond it see end of input so the body cannot continue
+  // into that arm across a line break.
+  let caseArmBoundary: int = -1
+  let errorMessage: string = ""
+  let errorLine: int = 0
+  let errorColumn: int = 0
+  let errorOffset: int = 0
+
+  parse(): Program {
+    issues = []
+    errorMessage = ""
+    errorLine = 0
+    errorColumn = 0
+    errorOffset = 0
+    lexer := Lexer { source }
+    tokens = lexer.tokenize()
+    if editorMode {
+      for diagnostic of lexer.diagnostics {
+        location := diagnosticLocation(diagnostic)
+        issues.push(ParserIssue { message: diagnostic.message, span: SourceSpan { start: location, end: location } })
+      }
+    }
+    pos = 0
+    remainingTypeClosers = 0
+    previousToken = none
+    start := location()
+    let statements: Statement[] = []
+    while !atEnd() { appendStatement(statements) }
+    // Strict callers see parser errors first; lexer diagnostics fail an otherwise valid parse.
+    if !editorMode && lexer.diagnostics.length > 0 {
+      diagnostic := lexer.diagnostics[0]
+      failAt(diagnosticLocation(diagnostic), diagnostic.message)
+    }
+    return Program { kind: "program", statements, span: span(start) }
+  }
+
+  private diagnosticLocation(diagnostic: LexerDiagnostic): AstLocation {
+    let offset = 0
+    let sourceLine = 1
+    while offset < source.length && sourceLine < diagnostic.line {
+      if source[offset] == '\n' { sourceLine += 1 }
+      offset += 1
+    }
+    offset += diagnostic.column - 1
+    if offset > source.length { offset = source.length }
+    return AstLocation { line: diagnostic.line, column: diagnostic.column, offset }
+  }
+
+  // Recovery is opt-in. Strict callers retain the fail-fast parser contract.
+  appendStatement(statements: Statement[], inBlock: bool = false): none {
+    // A semicolon may follow any statement, including block-ended ones that
+    // do not consume their own terminator (`if c { };`, `class A {};`).
+    if match(TokenType.Semicolon) { return }
+    if !editorMode {
+      statements.push(if inBlock then parseLocalStatement(this) else parseStatement())
+      return
+    }
+    start := pos
+    parsed := catchPanic(=> {
+      return if inBlock then parseLocalStatement(this) else parseStatement()
+    })
+    statement := parsed else failure {
+      if errorMessage == "" { panic(failure) }
+      failure_ := AstLocation { line: errorLine, column: errorColumn, offset: errorOffset }
+      issues.push(ParserIssue { message: errorMessage, span: SourceSpan { start: failure_, end: failure_ } })
+      errorMessage = ""
+      // Make progress, then synchronize at a delimiter or a later source line.
+      if pos == start && !atEnd() { advance() }
+      while !atEnd() {
+        if inBlock && check(TokenType.RightBrace) { break }
+        if match(TokenType.Semicolon) { break }
+        if pos > start && current().line > tokens[start].line { break }
+        advance()
+      }
+      return
+    }
+    statements.push(statement)
+  }
+
+  reportIssue(message: string): none {
+    start := location()
+    issues.push(ParserIssue { message, span: SourceSpan { start, end: start } })
+  }
+
+  // Shared parser state operations are public to the focused parser modules;
+  // callers should continue to use parse() or the top-level parse() function.
+  current(): Token {
+    if remainingTypeClosers > 0 { return typeCloser(tokens[pos].length - remainingTypeClosers) }
+    if caseArmBoundary >= 0 && pos >= caseArmBoundary { return caseArmEnd() }
+    return tokens[pos]
+  }
+
+  private caseArmEnd(): Token {
+    token := tokens[caseArmBoundary]
+    return Token { kind: TokenType.EndOfFile, length: 0, valueOffset: token.offset, valueLength: 0, needsDecode: false, line: token.line, column: token.column, offset: token.offset }
+  }
+
+  private typeCloser(part: int): Token {
+    token := tokens[pos]
+    return Token { kind: TokenType.Greater, length: 1, valueOffset: token.offset + part, valueLength: 1, needsDecode: false, line: token.line, column: token.column + part, offset: token.offset + part }
+  }
+
+  peek(offset: int = 0): Token {
+    if remainingTypeClosers > 0 && offset < remainingTypeClosers {
+      return typeCloser(tokens[pos].length - remainingTypeClosers + offset)
+    }
+    index := pos + offset + if remainingTypeClosers > 0 then 1 - remainingTypeClosers else 0
+    if caseArmBoundary >= 0 && index >= caseArmBoundary { return caseArmEnd() }
+    if index >= tokens.length { return tokens[tokens.length - 1] }
+    return tokens[index]
+  }
+
+  atEnd(): bool { return current().kind == TokenType.EndOfFile }
+
+  advance(): Token {
+    token := current()
+    if inTagAttribute {
+      if token.kind == TokenType.LeftParen || token.kind == TokenType.LeftBracket || token.kind == TokenType.LeftBrace {
+        tagAttributeDelimiterDepth += 1
+      } else if token.kind == TokenType.RightParen || token.kind == TokenType.RightBracket || token.kind == TokenType.RightBrace {
+        tagAttributeDelimiterDepth -= 1
+      }
+    }
+    if token.kind != TokenType.EndOfFile {
+      previousToken = token
+      if remainingTypeClosers > 0 {
+        remainingTypeClosers -= 1
+        if remainingTypeClosers == 0 { pos += 1 }
+      } else { pos += 1 }
+    }
+    return token
+  }
+
+  check(kind: TokenType): bool { return current().kind == kind }
+
+  // Matches a contextual keyword, which the lexer reports as an identifier.
+  matchContextual(word: string): bool {
+    if !isContextualKeyword(current(), source, word) { return false }
+    advance()
+    return true
+  }
+
+  expectContextual(word: string): none {
+    if !matchContextual(word) { fail("Expected '${word}' before '${currentText()}'") }
+  }
+
+  match(kind: TokenType): bool {
+    if !check(kind) { return false }
+    advance()
+    return true
+  }
+
+  expect(kind: TokenType, message: string = ""): Token {
+    // The lexer retains shift operators. Split only when the grammar expects
+    // a closing type delimiter, preserving offsets for subsequent diagnostics.
+    if kind == TokenType.Greater && (check(TokenType.GreaterGreater) || check(TokenType.GreaterGreaterGreater)) {
+      // Expose virtual closing tokens instead of copying the complete token
+      // array for every nested generic. Lookahead and previous spans see the
+      // same individual '>' tokens; expression shifts stay intact.
+      remainingTypeClosers = current().length
+    }
+    if check(kind) { return advance() }
+    let expectedMessage = message
+    if expectedMessage == "" { expectedMessage = "Expected " + expectedLabel(kind) + " before '" + currentText() + "'" }
+    if editorMode && atEnd() && (kind == TokenType.RightBrace || kind == TokenType.RightParen || kind == TokenType.RightBracket) {
+      reportIssue(expectedMessage)
+      return current()
+    }
+    fail(expectedMessage)
+    return current()
+  }
+
+  fail(message: string): none { failAt(location(), message) }
+
+  failAt(location: AstLocation, message: string): none {
+    errorMessage = message
+    errorLine = location.line
+    errorColumn = location.column
+    errorOffset = location.offset
+    panic("Parse error at ${location.line}:${location.column}: ${message}")
+  }
+
+  private expectedLabel(kind: TokenType): string {
+    if kind == TokenType.Identifier { return "identifier" }
+    if kind == TokenType.RightParen { return "')'" }
+    if kind == TokenType.RightBrace { return "'}'" }
+    if kind == TokenType.RightBracket { return "']'" }
+    if kind == TokenType.Colon { return "':'" }
+    if kind == TokenType.Equal { return "'='" }
+    if kind == TokenType.Greater { return "'>'" }
+    if kind == TokenType.Slash { return "'/'" }
+    return "token"
+  }
+
+  text(token: Token): string { return tokenValue(token, source) }
+  private currentText(): string { return text(current()) }
+
+  location(): AstLocation {
+    token := current()
+    return AstLocation { line: token.line, column: token.column, offset: token.offset }
+  }
+
+  span(start: AstLocation): SourceSpan {
+    return SourceSpan { start, end: previousEnd() }
+  }
+
+  previousEnd(): AstLocation {
+    previous := previousToken ?? current()
+    return AstLocation {
+      line: previous.line,
+      column: previous.column + previous.length,
+      offset: previous.offset + previous.length,
+    }
+  }
+
+  sameLineAsPrevious(): bool {
+    if previousToken == none { return false }
+    return previousToken!.line == current().line
+  }
+
+  previousIs(kind: TokenType): bool {
+    if previousToken == none { return false }
+    return previousToken!.kind == kind
+  }
+
+  immediatelyAfterPrevious(): bool {
+    previous := previousToken else { return false }
+    return previous.offset + previous.length == current().offset
+  }
+
+  consumeSemicolon(): none { match(TokenType.Semicolon) }
+
+  // A `-` immediately followed by a numeric literal, such as `-1` or `-2.5`.
+  negativeNumberAt(offset: int): bool {
+    return peek(offset).kind == TokenType.Minus && isNumericLiteral(peek(offset + 1).kind)
+  }
+
+  locationSpan(): SourceSpan { start := location(); return SourceSpan { start, end: start } }
+
+  // --------------------------------------------------------------------------
+  // Focused parser-module entry points
+  // --------------------------------------------------------------------------
+
+  parseStatement(): Statement { return parseStatementImpl(this) }
+  parseExport(): Statement { return parseExportImpl(this) }
+  parseConst(exported: bool): Statement { return parseConstImpl(this, exported) }
+  parseReadonly(exported: bool): Statement { return parseReadonlyImpl(this, exported) }
+  parseLet(): Statement { return parseLetImpl(this) }
+  parseLetDeclarator(start: AstLocation, forInitializer: bool): LetDeclaration { return parseLetDeclaratorImpl(this, start, forInitializer) }
+  parseFunction(exported: bool, static_: bool, isolated_: bool, private_: bool, legacyMethod: bool = false): FunctionDeclaration {
+    return parseFunctionImpl(this, exported, static_, isolated_, private_, legacyMethod)
+  }
+  parseClass(exported: bool, private_: bool): Statement { return parseClassImpl(this, exported, private_) }
+  parseInterface(exported: bool): Statement { return parseInterfaceImpl(this, exported) }
+  parseEnum(exported: bool): Statement { return parseEnumImpl(this, exported) }
+  parseTypeAlias(exported: bool): Statement { return parseTypeAliasImpl(this, exported) }
+  parseImport(): Statement { return parseImportImpl(this) }
+  parseMockImport(): Statement { return parseMockImportImpl(this) }
+
+  parseBlock(): Block { return parseBlockImpl(this) }
+  parseYieldBlock(): YieldBlockExpression { return parseYieldBlockImpl(this) }
+  parseCaseExpression(): Expression { return parseCaseExpressionImpl(this) }
+  destructuringShape(): string { return destructuringShapeImpl(this) }
+  looksLikePattern(separator: TokenType): bool { return looksLikePatternImpl(this, separator) }
+  parseDestructuring(shape: string, bindingKind: string, separator: TokenType): Statement {
+    return parseDestructuringImpl(this, shape, bindingKind, separator)
+  }
+
+  parseOptionalType(weakField: bool = false): TypeAnnotation | none { return parseOptionalTypeImpl(this, weakField) }
+  parseTypeAnnotation(): TypeAnnotation { return parseTypeAnnotationImpl(this) }
+  parseTypeArguments(): TypeAnnotation[] { return parseTypeArgumentsImpl(this) }
+  parseNamedType(): NamedType { return parseNamedTypeImpl(this) }
+
+  parseExpression(): Expression { return parseExpressionImpl(this) }
+  parseCondition(): Expression { return parseConditionImpl(this) }
+  parseAdditive(): Expression { return parseAdditiveImpl(this) }
+  parseUnary(): Expression { return parseUnaryImpl(this) }
+}
+
+export function parse(source: string): Program { return Parser { source }.parse() }

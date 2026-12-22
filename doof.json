@@ -1,0 +1,7 @@
+{
+  "name": "inca",
+  "version": "0.0.1",
+  "license": "ISC",
+  "build": { "entry": "src/cli.do" },
+  "dependencies": {}
+}
