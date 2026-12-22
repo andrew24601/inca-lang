@@ -40,7 +40,8 @@ rebuilds in about half a second, compiling one C file. See
 Inca is released for macOS on Apple silicon. Programs need Clang or another C11
 compiler (`xcode-select --install`); a C++ compiler only if they import C++.
 
-Install a release archive, `inca-<version>-macos-arm64.tar.gz`:
+Download `inca-<version>-macos-arm64.tar.gz` from the
+[releases](https://github.com/andrew24601/inca-lang/releases) and install it:
 
 ```sh
 tar -xzf inca-0.0.1-macos-arm64.tar.gz
@@ -66,6 +67,8 @@ Inca builds itself, and needs only a C compiler to begin. The C code of an
 earlier Inca is in `bootstrap/seed.tar.xz`.
 
 ```sh
+git clone https://github.com/andrew24601/inca-lang.git
+cd inca-lang
 scripts/bootstrap.sh         # makes build/inca
 scripts/release.sh           # an archive in build/inca-release, built by Inca
 ```
@@ -128,4 +131,5 @@ sanitizers and free every object. With `doof` installed,
 
 ## License
 
-[ISC](LICENSE)
+[ISC](LICENSE). The fonts that come with it have their own: see
+[THIRD_PARTY.md](THIRD_PARTY.md).

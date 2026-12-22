@@ -30,7 +30,7 @@ if ! "${INCA_COMPILER:-build/inca}" package --distdir "$work/$name" "$@" >"$work
   cat "$work/said" >&2; fail "inca package failed"
 fi
 grep -v '^Package: ' "$work/said" || true
-cp README.md LICENSE install.sh "$work/$name/"
+cp README.md LICENSE THIRD_PARTY.md install.sh "$work/$name/"
 chmod 755 "$work/$name/inca" "$work/$name/install.sh"
 
 # It must work from elsewhere, before anything is published.

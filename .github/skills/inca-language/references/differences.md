@@ -1,6 +1,6 @@
 # How Inca differs from Doof
 
-Condensed from `~/inca/spec/differences.md`, which is authoritative. Anything
+Condensed from `spec/differences.md`, which is authoritative. Anything
 not listed behaves as in Doof.
 
 ## Files and modules

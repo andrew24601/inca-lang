@@ -1,10 +1,10 @@
 # Inca standard library
 
 `import { readText } from "std/fs"` loads `std/fs/index.inca` from the
-compiler's resources (`~/inca/std/`). No `doof.json` dependency is needed. Only
+compiler's resources (`~/.inca/current/std/`, or `std/` in its repository). No `doof.json` dependency is needed. Only
 what a program imports is built. The packages have Doof's API; the source in
-`~/inca/std/<name>/` is the ground truth when a signature is in doubt
-(`grep -n '^export' ~/inca/std/<name>/*.inca`).
+`std/<name>/` there is the ground truth when a signature is in doubt
+(`grep -n '^export' std/<name>/*.inca`).
 
 **Only these packages exist.** Importing any other `std/...` reports that it
 does not exist yet: there is no http, regex, csv, xml, url, sqlite, crypto,

@@ -24,7 +24,7 @@ export import isolated function ...                       // re-export to other 
 - A C function may return an `inca_string *` or `inca_array *` it made; the
   caller takes ownership. NULL is `none` where allowed.
 - Collections and functions pass as pointers to types in `inca.h`
-  (`~/inca/runtime/inca.h`).
+  (`runtime/inca.h`).
 - Generic imports (`function sin<T: float | double>(x: T): T from "<tgmath.h>"`)
   call the same C name for every type, so it should be a type-generic macro.
 - Structs, classes and other unions cannot cross.
@@ -35,7 +35,7 @@ export import isolated function ...                       // re-export to other 
 - Report failure from C as a number or message and turn it into a `Result` on
   the Inca side.
 
-Worked example: `~/inca/tests/samples/native/` and every `std/*/*.c`.
+Worked example: `tests/samples/native/` and every `std/*/*.c`.
 
 ## Importing C++
 
@@ -66,4 +66,4 @@ C++ imports needs no C++ compiler.
   watch in `extraCopyPaths`; `frameworks` and `linkLibraries` likewise
   (entries under `macos` are added).
 
-Worked example: `~/inca/tests/samples/cxx/`, and `std/game`.
+Worked example: `tests/samples/cxx/`, and `std/game`.

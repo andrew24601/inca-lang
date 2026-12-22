@@ -1,6 +1,6 @@
 # Inca
 
-A statically typed language close to [doof](../../doof-lang/spec), compiled to
+A statically typed language close to [doof](https://github.com/doof-lang/doof-lang/tree/main/spec), compiled to
 plain C11. The aim is the smallest possible incremental rebuild: an edit
 recompiles only the C files whose meaning changed.
 
@@ -58,8 +58,8 @@ too, and the tests check that no object is left.
 
 ## A real program
 
-A large game written for doof compiles as it is, its Metal viewer included,
-with the C++ and Objective-C++ code of `std/game` and `std/image`. Drawn without
+A large game written for doof compiles as it is, its Metal viewer included, with
+the C++ and Objective-C++ code of `std/game` and `std/image`. Drawn without
 a window, 13 frames from six points in the game are the same PNG files, byte
 for byte, as with doof. The program has not been played in its window yet.
 

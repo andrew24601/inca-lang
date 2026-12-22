@@ -18,14 +18,16 @@ collections, JSON), the `doof-language` skill's references are correct for Inca
 too. This skill covers what is different, the `inca` command line, Inca's
 standard library, interop and threads.
 
-The compiler's repository is `~/inca` (spec in `~/inca/spec/`). When exact
+Paths such as `spec/`, `std/` and `tests/` are in the compiler's repository, if
+there is a checkout. An installed release has `std/` and `runtime/` in
+`~/.inca/current/`. When exact
 behavior matters, `spec/differences.md` is authoritative.
 
 ## The command line
 
 The compiler is `inca` if on `PATH` (an installed release is
-`~/.inca/bin/inca`), otherwise `~/inca/build/inca` (built with
-`scripts/bootstrap.sh` in `~/inca`). `inca --version` names its version. Full details: [references/cli-and-projects.md](./references/cli-and-projects.md).
+`~/.inca/bin/inca`), otherwise `build/inca` in a checkout of its
+repository (built with `scripts/bootstrap.sh`). `inca --version` names its version. Full details: [references/cli-and-projects.md](./references/cli-and-projects.md).
 
 ```bash
 inca run                       # build and run the project around this directory
@@ -164,7 +166,7 @@ With `doof.json` = `{ "name": "demo", "build": { "entry": "main.inca" } }`,
 | Test files, `Assert`, test runner, sanitizers and leak checks | [references/testing.md](./references/testing.md) |
 | General language syntax and semantics | the `doof-language` skill (`core-language.md`, `type-system.md`, `classes-and-memory.md`, `error-handling.md`, `json-and-metadata.md`) |
 
-## Working on the compiler itself (`~/inca`)
+## Working on the compiler itself
 
 The compiler (`src/*.do`) builds itself, without Doof. `scripts/bootstrap.sh`
 builds `build/inca`, starting from the C code in `bootstrap/seed.tar.xz`; `scripts/release.sh [--sign]` makes the
