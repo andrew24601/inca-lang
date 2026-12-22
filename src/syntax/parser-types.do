@@ -78,6 +78,8 @@ function parseTypeMemberAt(parser: Parser, weakOperandStart: AstLocation | none)
     }
   }
   if readonlyPrefix { parser.fail("Unexpected readonly type modifier; expected an array, Map<K, V>, or Set<T> type") }
+  // The span of a type that was given up says nothing.
+  if parser.failed() { return result }
   if weakStart := weakOperandStart && (arraySuffix || !parenthesized) { rejectBareWeakCollection(parser, result, weakStart, memberStart) }
   return result
 }

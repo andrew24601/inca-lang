@@ -430,3 +430,17 @@ export function testResultsHaveNoValueYet(): none {
   Assert.equal(errors(f + "println(f().trim()) }"), "2: Result<string, string> may be a failure; use \"?.\", \"!.\" or bind it first")
   Assert.equal(errors(f + "println(f().length) }"), "2: Result<string, string> may be a failure; use \"?.\", \"!.\" or bind it first")
 }
+
+export function testAFileThatChangesDuringTheBuildIsAnError(): none {
+  loader := (path: string): Result<SourceFile | none, Diagnostic> => Success(none)
+  check := (complete: (source: SourceFile): string | none): string => {
+    sources: SourceFile[] := [SourceFile { path: "/main.inca", source: "function main(): none {}", stub: true }]
+    program := loadProgram(ModuleResolver { sources, loader, complete }, "/main.inca")
+    _ := checkProgram(program)
+    return if program.diagnostics.length == 0 then "" else program.diagnostics[0].message
+  }
+  Assert.equal(check((source) => "function main(): none { println(1) }"), "")
+  Assert.equal(check((source) => none), "This file disappeared during the build")
+  Assert.equal(check((source) => "function other(): none { }"), "This file changed during the build")
+  Assert.equal(check((source) => "function main(): none { ) }"), "This file changed during the build")
+}

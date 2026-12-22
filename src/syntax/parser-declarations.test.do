@@ -1,11 +1,12 @@
 import { Assert } from "std/assert"
-import { Parser, parse } from "./parser"
+import { Parser } from "./parser"
+import { parse } from "./parsed"
 import { Block, ClassDeclaration, ConstDeclaration, ExportList, ForStatement, FunctionDeclaration, ImmutableBinding, ImportDeclaration, LetDeclaration, YieldBlockExpression } from "./ast"
 
 function parseFailure(source: string): Parser {
   parser := Parser { source }
-  case catchPanic(=> parser.parse()) {
-    _: Failure<string> -> { }
+  case parser.parse() {
+    _: Failure -> { }
     _ -> { panic("expected parse failure for: " + source) }
   }
   return parser
@@ -47,8 +48,8 @@ export function testIsolatedClassMemberModifiers(): none {
   Assert.equal(class_.methods[3].private_ && class_.methods[3].static_, true)
   Assert.equal(class_.methods[4].private_ && !class_.methods[4].isolated_, true)
 
-  Assert.equal(parseFailure("class Bad { isolated value: int }").errorMessage, "Expected class method after 'isolated'")
-  Assert.equal(parseFailure("class Bad { private isolated value: int }").errorMessage, "Expected class method after 'private isolated'")
+  Assert.equal(parseFailure("class Bad { isolated value: int }").failure!.message, "Expected class method after 'isolated'")
+  Assert.equal(parseFailure("class Bad { private isolated value: int }").failure!.message, "Expected class method after 'private isolated'")
 }
 
 export function testStaticMembersAfterTheStaticKeyword(): none {
@@ -58,8 +59,8 @@ export function testStaticMembersAfterTheStaticKeyword(): none {
 }
 
 export function testFieldModifierDiagnostics(): none {
-  Assert.stringContains(parseFailure("class Bad { let static value: int }").errorMessage, "order without duplicates")
-  Assert.equal(parseFailure("class Bad { readonly const value: int = 1 }").errorMessage, "Field declarations accept only one of 'let', 'readonly', or 'const'")
+  Assert.stringContains(parseFailure("class Bad { let static value: int }").failure!.message, "order without duplicates")
+  Assert.equal(parseFailure("class Bad { readonly const value: int = 1 }").failure!.message, "Field declarations accept only one of 'let', 'readonly', or 'const'")
 }
 
 export function testNativeDeclarationsReadHeaderAndCppName(): none {
@@ -89,8 +90,8 @@ export function testLetDeclaratorsAcrossStatementsAndForInitializers(): none {
   loop := program.statements[2] as ForStatement else { panic("expected for") }
   Assert.equal(loop.init.length, 2)
 
-  Assert.equal(parseFailure("for let i <- { yield 0 }; i < 1; i += 1 { }").errorMessage, "Expected '=' in declaration")
-  Assert.equal(parseFailure("let missing").errorMessage, "Expected '=' or '<-' in declaration")
+  Assert.equal(parseFailure("for let i <- { yield 0 }; i < 1; i += 1 { }").failure!.message, "Expected '=' in declaration")
+  Assert.equal(parseFailure("let missing").failure!.message, "Expected '=' or '<-' in declaration")
 }
 
 export function testConstDeclarationKeepsKeywordSpan(): none {
@@ -121,8 +122,8 @@ export function testFromIsContextualOutsideSourceClauses(): none {
   Assert.equal(local.name, "from")
   Assert.equal(program.statements.length, 7)
 
-  Assert.equal(parseFailure("import { a } \"./m\"").errorMessage, "Expected 'from' before './m'")
-  Assert.equal(parseFailure("import { a } fromm \"./m\"").errorMessage, "Expected 'from' before 'fromm'")
+  Assert.equal(parseFailure("import { a } \"./m\"").failure!.message, "Expected 'from' before './m'")
+  Assert.equal(parseFailure("import { a } fromm \"./m\"").failure!.message, "Expected 'from' before 'fromm'")
 }
 
 export function testNativeClassMethodModifiersAndOptionalBodies(): none {
@@ -159,5 +160,5 @@ export function testParsesFieldInclusionsAtTheirFieldPosition(): none {
 
 export function testRejectsFieldInclusionWithoutATypeName(): none {
   parser := parseFailure("class Broken { ... }")
-  Assert.equal(parser.errorMessage != "", true)
+  Assert.equal(parser.failure!.message != "", true)
 }

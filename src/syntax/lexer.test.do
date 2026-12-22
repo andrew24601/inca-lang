@@ -314,3 +314,10 @@ export function testCharactersThatDoNotBelong(): none {
   Assert.equal(saidAbout("é := 1"), "1:1 Unexpected character: 'é'")
   Assert.equal(saidAbout("a \0"), "1:3 Unexpected character with code 0")
 }
+
+export function testALoneLessThanInATagIsText(): none {
+  source := "x := <A>1 < 2 <"
+  tokens := Lexer { source }.tokenize()
+  Assert.equal(tokens[tokens.length - 2].kind, TokenType.TagText)
+  Assert.equal(tokenValue(tokens[tokens.length - 2], source), "1 < 2 <")
+}

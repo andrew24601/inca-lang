@@ -331,7 +331,7 @@ isolated function parsePostfix(parser: Parser): Expression {
       optional := parser.check(TokenType.QuestionDot)
       force := parser.check(TokenType.BangDot)
       parser.advance()
-      completionPoint := parser.editorMode && !parser.check(TokenType.Identifier)
+      completionPoint := parser.recovering && !parser.check(TokenType.Identifier)
       property := if completionPoint then "" else parser.text(parser.expect(TokenType.Identifier, "Expected member name"))
       if completionPoint { parser.reportIssue("Expected member name") }
       expression = MemberExpression { kind: "member-expression", object: expression, property, optional, force, shortCircuit: optionalChain && !optional && !force, completionPoint, span: SourceSpan { start: expression.span.start, end: parser.previousEnd() } }

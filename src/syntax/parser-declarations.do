@@ -163,7 +163,7 @@ function bodylessBlock(parser: Parser, start: AstLocation): Block {
 function parseBodyBlock(parser: Parser): Block {
   start := parser.location()
   block := parser.parseBlock()
-  parser.bodies.push(BodyRange { start: start.offset, end: parser.previousEnd().offset, block: true })
+  addBody(parser, start, true)
   return block
 }
 
@@ -171,9 +171,14 @@ function parseExpressionBody(parser: Parser): Expression {
   parser.expect(TokenType.Arrow)
   start := parser.location()
   value := parser.parseExpression()
-  parser.bodies.push(BodyRange { start: start.offset, end: parser.previousEnd().offset, block: false })
+  addBody(parser, start, false)
   parser.consumeSemicolon()
   return value
+}
+
+function addBody(parser: Parser, start: AstLocation, block: bool): none {
+  if parser.failed() { return }
+  parser.bodies.push(BodyRange { start: start.offset, end: parser.previousEnd().offset, block })
 }
 
 function parseTypeParameters(parser: Parser): ParsedTypeParameters {

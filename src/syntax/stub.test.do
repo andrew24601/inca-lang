@@ -4,7 +4,7 @@ import { declarationsOnly } from "./stub"
 
 function stubOf(source: string): string {
   parser := Parser { source }
-  _ := parser.parse()
+  _ := parser.parse()!
   return declarationsOnly(source, parser.bodies)
 }
 

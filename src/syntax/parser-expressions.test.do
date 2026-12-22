@@ -3,7 +3,7 @@ import { Parser as EditorParser } from "./parser"
 import { Assert } from "std/assert"
 import { ActorCreationExpression, ArrayLiteral, BinaryExpression, BindingCondition, CallExpression, IfExpression, IfStatement, ImmutableBinding, IndexExpression, ConstructExpression, DoubleLiteral, ExpressionStatement, LambdaExpression, LetDeclaration, MemberExpression, ObjectLiteral, StringLiteral, TupleLiteral, UnaryExpression } from "./ast"
 import type { Expression } from "./ast"
-import { parse } from "./parser"
+import { parse } from "./parsed"
 
 export function testInterfaceBoundNestedExplicitCallClosers(): none {
   program := parse("function main(): none { use<Box<Reader<int>>>(value) }")
@@ -28,8 +28,8 @@ export function testUppercaseSpacedConstructionParsing(): none {
 }
 
 export function testEditorPostfixRecoveryKeepsLiteralReceiver(): none {
-  parser := EditorParser { source: "function main(): none {\n\"name\".\n}", editorMode: true }
-  program := parser.parse()
+  parser := EditorParser { source: "function main(): none {\n\"name\".\n}" }
+  program := parser.parseWithRecovery()
   EditorAssert.equal(program.statements.length, 1)
   EditorAssert.equal(parser.issues.length, 1)
 }
@@ -123,8 +123,8 @@ export function testFloatingLiteralValuesIgnoreDigitSeparators(): none {
 
 function expressionFailure(source: string): EditorParser {
   parser := EditorParser { source }
-  case catchPanic(=> parser.parse()) {
-    _: Failure<string> -> { }
+  case parser.parse() {
+    _: Failure -> { }
     _ -> { panic("expected parse failure for: " + source) }
   }
   return parser
@@ -136,11 +136,11 @@ export function testObjectLiteralsAndConstructionsAcceptOneSpread(): none {
   Assert.equal(object.properties.length, 1)
   // A second spread used to replace the first silently.
   objectFailure := expressionFailure("x := { ...a, ...b }")
-  Assert.equal(objectFailure.errorMessage, "Object literals support only one field spread")
-  Assert.equal(objectFailure.errorOffset, "x := { ...a, ".length)
+  Assert.equal(objectFailure.failure!.message, "Object literals support only one field spread")
+  Assert.equal(objectFailure.failure!.span.start.offset, "x := { ...a, ".length)
   constructFailure := expressionFailure("x := Box { ...a, ...b }")
-  Assert.equal(constructFailure.errorMessage, "Named construction supports only one field spread")
-  Assert.equal(constructFailure.errorOffset, "x := Box { ...a, ".length)
+  Assert.equal(constructFailure.failure!.message, "Named construction supports only one field spread")
+  Assert.equal(constructFailure.failure!.span.start.offset, "x := Box { ...a, ".length)
 }
 
 export function testTemplateLiteralsAlternateTextAndInterpolations(): none {
@@ -216,16 +216,16 @@ export function testConditionsWithoutBindingsKeepOrdinaryPrecedence(): none {
 
 export function testBindingClausesRejectOrAndCoalescingOperands(): none {
   trailing := expressionFailure("if user := find() || ready { }")
-  Assert.stringContains(trailing.errorMessage, "A binding clause cannot appear under \"||\"")
-  Assert.equal(trailing.errorOffset, "if user := find() ".length)
+  Assert.stringContains(trailing.failure!.message, "A binding clause cannot appear under \"||\"")
+  Assert.equal(trailing.failure!.span.start.offset, "if user := find() ".length)
   coalescing := expressionFailure("if user := find() ?? backup { }")
-  Assert.stringContains(coalescing.errorMessage, "A binding clause cannot appear under \"??\"")
+  Assert.stringContains(coalescing.failure!.message, "A binding clause cannot appear under \"??\"")
   leading := expressionFailure("if ready || user := find() { }")
-  Assert.stringContains(leading.errorMessage, "A binding clause cannot appear under \"||\"")
-  Assert.equal(leading.errorOffset, "if ready || ".length)
+  Assert.stringContains(leading.failure!.message, "A binding clause cannot appear under \"||\"")
+  Assert.equal(leading.failure!.span.start.offset, "if ready || ".length)
   // Outside a condition, `:=` is not an expression operator.
   nested := expressionFailure("if (user := find()) { }")
-  Assert.stringContains(nested.errorMessage, "':='")
+  Assert.stringContains(nested.failure!.message, "':='")
 }
 
 export function testOptionalChainMarksLaterPlainSteps(): none {

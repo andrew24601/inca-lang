@@ -422,11 +422,12 @@ export class Lexer {
     tagMode = "tag-expression"
   }
 
+  // Up to a tag or an expression. Any other "<" is text.
   private readTagText(): none {
     start := pos
     tokenLine := line
     tokenColumn := column
-    while pos < source.length && peek() != '<' && peek() != '{' { advance() }
+    while pos < source.length && peek() != '{' && !(peek() == '<' && (peek(1) == '/' || isIdentStart(peek(1)))) { advance() }
     if pos > start { addToken(TokenType.TagText, start, pos - start, start, pos - start, false, tokenLine, tokenColumn) }
   }
 

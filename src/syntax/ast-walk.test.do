@@ -1,5 +1,5 @@
 import { Assert } from "std/assert"
-import { parse } from "./parser"
+import { parse } from "./parsed"
 import { Block, CallExpression, Expression, FunctionDeclaration, IfStatement, MemberExpression, TypeAliasDeclaration } from "./ast"
 import { collectBlockExpressions, collectNestedExpressions, conditionClauses, hasBindingClause } from "./ast-walk"
 

@@ -1,6 +1,7 @@
 import { Assert as EditorAssert } from "std/assert"
 import { Assert } from "std/assert"
-import { Parser, parse } from "./parser"
+import { Parser } from "./parser"
+import { parse } from "./parsed"
 import { Lexer, TokenType } from "./lexer"
 import {
   ArrayType, IntLiteral, LongLiteral, DoubleLiteral, BinaryExpression, CallExpression, Identifier,
@@ -58,7 +59,7 @@ export function testGenericCloserCursorPreservesLookaheadAndSpans(): none {
 
 export function testGenericCloserCursorKeepsNestedTypeSpansAndExpressionShifts(): none {
   parser := Parser { source: "type Deep = Box<Box<Box<int>>>\nfunction shift(): int => 64 >>> 2 >> 1" }
-  program := parser.parse()
+  program := parser.parse()!
   alias := program.statements[0] as TypeAliasDeclaration else { panic("expected alias") }
   outer := alias.type_ as NamedType else { panic("expected outer type") }
   middle := outer.typeArgs[0] as NamedType else { panic("expected middle type") }
@@ -71,15 +72,15 @@ export function testGenericCloserCursorKeepsNestedTypeSpansAndExpressionShifts()
   left := shift.left as BinaryExpression else { panic("expected unsigned shift") }
   Assert.equal(left.operator, ">>>")
   // Parser reuse must reset the virtual cursor and previous token state.
-  Assert.equal(parser.parse().statements.length, 2)
+  Assert.equal(parser.parse()!.statements.length, 2)
 }
 
 export function testGenericCloserCursorReportsExtraCloserAtExactOffset(): none {
   parser := Parser { source: "type Broken = Box<Box<int>>>" }
-  parsed := catchPanic(=> parser.parse())
-  case parsed { _: Failure<string> -> { } _ -> { panic("expected parse failure") } }
-  Assert.equal(parser.errorOffset, parser.source.length - 1)
-  Assert.equal(parser.errorMessage, "Expected an expression")
+  parsed := parser.parse()
+  case parsed { _: Failure -> { } _ -> { panic("expected parse failure") } }
+  Assert.equal(parser.failure!.span.start.offset, parser.source.length - 1)
+  Assert.equal(parser.failure!.message, "Expected an expression")
   Assert.equal(parser.tokens[parser.pos].kind, TokenType.GreaterGreaterGreater)
 }
 
@@ -252,9 +253,9 @@ export function testRejectsWeakUnionArmsAndBareWeakCollections(): none {
   assertFieldParseError("class Bad { f: weak Set<int> }", "'weak Set<int>' is ambiguous; write 'weak (Set<int>)' for a weak reference to the set")
 
   parser := Parser { source: "class Bad { f: weak A | B[] }" }
-  parsed := catchPanic(=> parser.parse())
-  case parsed { _: Failure<string> -> { } _ -> { panic("expected parse failure") } }
-  Assert.equal(parser.errorColumn, 25)
+  parsed := parser.parse()
+  case parsed { _: Failure -> { } _ -> { panic("expected parse failure") } }
+  Assert.equal(parser.failure!.span.start.column, 25)
 }
 
 export function testParsesFixedConstClassFields(): none {
@@ -315,28 +316,28 @@ export function testParsesLetFieldsAcrossNominalInterfaceAndNativeDeclarations()
 
 export function testRejectsConflictingFieldMutabilityModifiers(): none {
   parser := Parser { source: "class Bad { let readonly value: int }" }
-  result := catchPanic(=> parser.parse())
+  result := parser.parse()
   case result {
-    _: Failure<string> -> { }
+    _: Failure -> { }
     _ -> { panic("expected parse failure") }
   }
-  Assert.equal(parser.errorMessage, "Field declarations accept only one of 'let', 'readonly', or 'const'")
+  Assert.equal(parser.failure!.message, "Field declarations accept only one of 'let', 'readonly', or 'const'")
 
   interfaceParser := Parser { source: "interface Bad { readonly let value: int }" }
-  interfaceResult := catchPanic(=> interfaceParser.parse())
+  interfaceResult := interfaceParser.parse()
   case interfaceResult {
-    _: Failure<string> -> { }
+    _: Failure -> { }
     _ -> { panic("expected interface parse failure") }
   }
-  Assert.equal(interfaceParser.errorMessage, "Interface fields accept only one of 'let' or 'readonly'")
+  Assert.equal(interfaceParser.failure!.message, "Interface fields accept only one of 'let' or 'readonly'")
 
   duplicateParser := Parser { source: "class Bad { static static value: int }" }
-  duplicateResult := catchPanic(=> duplicateParser.parse())
+  duplicateResult := duplicateParser.parse()
   case duplicateResult {
-    _: Failure<string> -> { }
+    _: Failure -> { }
     _ -> { panic("expected duplicate modifier parse failure") }
   }
-  Assert.stringContains(duplicateParser.errorMessage, "without duplicates")
+  Assert.stringContains(duplicateParser.failure!.message, "without duplicates")
 }
 
 export function testRetainsDeclarationDescriptions(): none {
@@ -730,24 +731,24 @@ export function testParsesDirectDotShorthandTagAttributes(): none {
 
 export function testDiagnosesMalformedTypedTags(): none {
   mismatch := Parser { source: "value := <Foo></Bar>" }
-  mismatchResult := catchPanic(=> mismatch.parse())
-  case mismatchResult { _: Failure<string> -> { } _ -> { panic("expected mismatched tag failure") } }
-  Assert.stringContains(mismatch.errorMessage, "does not match")
+  mismatchResult := mismatch.parse()
+  case mismatchResult { _: Failure -> { } _ -> { panic("expected mismatched tag failure") } }
+  Assert.stringContains(mismatch.failure!.message, "does not match")
 
   duplicate := Parser { source: "value := <Foo id=1 id=2/>" }
-  duplicateResult := catchPanic(=> duplicate.parse())
-  case duplicateResult { _: Failure<string> -> { } _ -> { panic("expected duplicate attribute failure") } }
-  Assert.equal(duplicate.errorMessage, "Duplicate tag attribute 'id'")
+  duplicateResult := duplicate.parse()
+  case duplicateResult { _: Failure -> { } _ -> { panic("expected duplicate attribute failure") } }
+  Assert.equal(duplicate.failure!.message, "Duplicate tag attribute 'id'")
 
   children := Parser { source: "value := <Foo children={items}>text</Foo>" }
-  childrenResult := catchPanic(=> children.parse())
-  case childrenResult { _: Failure<string> -> { } _ -> { panic("expected children conflict failure") } }
-  Assert.stringContains(children.errorMessage, "both a 'children' attribute")
+  childrenResult := children.parse()
+  case childrenResult { _: Failure -> { } _ -> { panic("expected children conflict failure") } }
+  Assert.stringContains(children.failure!.message, "both a 'children' attribute")
 
   bareExpression := Parser { source: "value := <Foo id=value/>" }
-  bareResult := catchPanic(=> bareExpression.parse())
-  case bareResult { _: Failure<string> -> { } _ -> { panic("expected bare expression failure") } }
-  Assert.stringContains(bareExpression.errorMessage, "requires a scalar literal, dot shorthand, or '{expression}'")
+  bareResult := bareExpression.parse()
+  case bareResult { _: Failure -> { } _ -> { panic("expected bare expression failure") } }
+  Assert.stringContains(bareExpression.failure!.message, "requires a scalar literal, dot shorthand, or '{expression}'")
 }
 
 export function testParsesConsecutiveTypedTagStatements(): none {
@@ -1012,12 +1013,12 @@ export function testPreservesTemplateInterpolationParts(): none {
 
 export function testRequiresTemplateInterpolationEndToken(): none {
   parser := Parser { source: "function message(): string => \"value: \${42" }
-  result := catchPanic(=> parser.parse())
+  result := parser.parse()
   case result {
-    _: Failure<string> -> { }
+    _: Failure -> { }
     _ -> { panic("expected parse failure") }
   }
-  Assert.equal(parser.errorMessage, "Expected end of string interpolation")
+  Assert.equal(parser.failure!.message, "Expected end of string interpolation")
 }
 
 export function testParsesBindingsFunctionsAndClasses(): none {
@@ -1091,7 +1092,7 @@ export function testParsesTypesCollectionsAndIfStatements(): none {
 
 export function testTracksSourceSpans(): none {
   parser := Parser { source: "let value = 42" }
-  program := parser.parse()
+  program := parser.parse()!
   Assert.equal(program.span.start.line, 1)
   Assert.equal(program.span.start.column, 1)
   Assert.equal(program.statements[0].span.start.offset, 0)
@@ -1329,9 +1330,9 @@ export function testParsesDiscardTargetsInLocalBindingContexts(): none {
 
 export function testKeepsDiscardTargetsOutOfNamedParameters(): none {
   parameterParser := Parser { source: "function consume(_: int): none {}" }
-  parameterResult := catchPanic(=> parameterParser.parse())
-  case parameterResult { _: Failure<string> -> { } _ -> { panic("expected named parameter parse failure") } }
-  Assert.equal(parameterParser.errorMessage, "Expected named function parameter name")
+  parameterResult := parameterParser.parse()
+  case parameterResult { _: Failure -> { } _ -> { panic("expected named parameter parse failure") } }
+  Assert.equal(parameterParser.failure!.message, "Expected named function parameter name")
 }
 
 export function testParsesStandaloneDiscardBinding(): none {
@@ -1353,15 +1354,15 @@ export function testParsesStandaloneDiscardBinding(): none {
 
 export function testRetainsStructuredParseFailureLocation(): none {
   parser := Parser { source: "value := (path: string): int => path\nnext :=" }
-  result := catchPanic(=> parser.parse())
+  result := parser.parse()
   case result {
-    _: Failure<string> -> { }
+    _: Failure -> { }
     _ -> { panic("expected parse failure") }
   }
-  Assert.equal(parser.errorMessage, "Expected an expression")
-  Assert.equal(parser.errorLine, 2)
-  Assert.equal(parser.errorColumn, 8)
-  Assert.equal(parser.errorOffset > 0, true)
+  Assert.equal(parser.failure!.message, "Expected an expression")
+  Assert.equal(parser.failure!.span.start.line, 2)
+  Assert.equal(parser.failure!.span.start.column, 8)
+  Assert.equal(parser.failure!.span.start.offset > 0, true)
 }
 
 export function testParsesMemberComparisonInWhile(): none {
@@ -1677,22 +1678,22 @@ export function testInterfaceBoundAdjacentGenericClosers(): none {
   Assert.equal(program.statements.length, 3)
 }
 
-export function testEditorParserRecoversMissingClosingBraceButStrictRejects(): none {
+export function testRecoversFromAMissingClosingBraceButStrictRejects(): none {
   source := "function main(): none { println(\"x\")"
-  strict := catchPanic(=> Parser { source }.parse())
+  strict := Parser { source }.parse()
   let rejected = false
   _ := strict else { rejected = true }
   EditorAssert.isTrue(rejected)
-  editor := Parser { source, editorMode: true }
-  program := editor.parse()
+  editor := Parser { source }
+  program := editor.parseWithRecovery()
   EditorAssert.equal(program.statements.length, 1)
   EditorAssert.equal(editor.issues.length, 1)
 }
 
 export function testRejectsIntegerLiteralsOutsideTheirRange(): none {
   for source of ["2147483648", "3_000_000_000", "0x80000000", "99999999999999999999L"] {
-    parser := Parser { source, editorMode: true }
-    parser.parse()
+    parser := Parser { source }
+    parser.parseWithRecovery()
     Assert.equal(parser.issues.length, 1)
     Assert.stringContains(parser.issues[0].message, "out of range")
   }
@@ -1712,20 +1713,20 @@ export function testStrictParseRejectsMisplacedNumericSeparators(): none {
   for index of 0..<sources.length {
     source := sources[index]
     parser := Parser { source }
-    result := catchPanic(=> parser.parse())
+    result := parser.parse()
     case result {
-      _: Failure<string> -> { }
+      _: Failure -> { }
       _ -> { panic("expected parse failure for " + source) }
     }
-    Assert.equal(parser.errorMessage, "Numeric separators must appear between digits")
-    Assert.equal(parser.errorLine, 1)
-    Assert.equal(parser.errorColumn, columns[index])
+    Assert.equal(parser.failure!.message, "Numeric separators must appear between digits")
+    Assert.equal(parser.failure!.span.start.line, 1)
+    Assert.equal(parser.failure!.span.start.column, columns[index])
   }
 }
 
 export function testStrictParseAcceptsNumericSeparatorsBetweenDigits(): none {
   parser := Parser { source: "x := 1_000_000\ny := 0xFF_FF\nz := 1_0.5_0" }
-  Assert.equal(parser.parse().statements.length, 3)
+  Assert.equal(parser.parse()!.statements.length, 3)
 }
 
 export function testParsesLiteralValuedFields(): none {
@@ -1771,12 +1772,12 @@ export function testRejectsInvalidLiteralValuedFields(): none {
 
 function assertFieldParseError(source: string, message: string): none {
   parser := Parser { source }
-  result := catchPanic(=> parser.parse())
+  result := parser.parse()
   case result {
-    _: Failure<string> -> { }
+    _: Failure -> { }
     _ -> { panic("expected parse failure for: " + source) }
   }
-  Assert.equal(parser.errorMessage, message)
+  Assert.equal(parser.failure!.message, message)
 }
 
 export function testParsesEnumMemberLiteralFields(): none {
@@ -1797,12 +1798,12 @@ export function testParsesEnumMemberLiteralFields(): none {
   // Dotted names that continue like a type, or follow a modifier, stay on the type path.
   for source of ["class Bad { let kind: Kind.Circle }", "class Bad { kind: Kind.Circle = Kind.Circle }", "class Bad { kind: Kind.Circle | none }"] {
     parser := Parser { source }
-    result := catchPanic(=> parser.parse())
+    result := parser.parse()
     case result {
-      _: Failure<string> -> { }
+      _: Failure -> { }
       _ -> { panic("expected parse failure for: " + source) }
     }
-    Assert.isFalse(parser.errorMessage.contains("Literal-valued"))
+    Assert.isFalse(parser.failure!.message.contains("Literal-valued"))
   }
 }
 
@@ -1846,12 +1847,12 @@ export function testParsesStaticInterfaceMembersSeparatelyFromInstanceMembers():
 
 export function testRejectsMutableStaticInterfaceFields(): none {
   parser := Parser { source: "interface Shape { static let sides: int }" }
-  result := catchPanic(=> parser.parse())
+  result := parser.parse()
   case result {
-    _: Failure<string> -> { }
+    _: Failure -> { }
     _ -> { panic("expected parse failure") }
   }
-  Assert.equal(parser.errorMessage, "Static interface fields are read-only; 'let' is not allowed")
+  Assert.equal(parser.failure!.message, "Static interface fields are read-only; 'let' is not allowed")
 }
 
 export function testSemicolonsMayFollowBlockEndedStatements(): none {
@@ -1928,8 +1929,8 @@ export function testParsesExplicitGenericStaticReceivers(): none {
 }
 
 function issuesOf(source: string): string {
-  parser := Parser { source, editorMode: true }
-  _ := parser.parse()
+  parser := Parser { source }
+  _ := parser.parseWithRecovery()
   let text = ""
   for issue of parser.issues { text += (if text == "" then "" else "; ") + "${issue.span.start.line}:${issue.span.start.column} ${issue.message}" }
   return text
@@ -1963,4 +1964,40 @@ export function testNestingHasALimit(): none {
   Assert.isTrue(issuesOf("function f(a: int" + repeated("[]", 5000) + "): none { }").contains(message), "arrays")
   // What follows is not nested any more.
   Assert.equal(issuesOf(repeated("x := (((1 + 1) * 2) ?? 3)\n", 3000)), "")
+}
+
+export function testAMistakeLeavesNothingBehind(): none {
+  // What an arm, a loop or a tag sets aside while parsing must be back in place
+  // after a mistake inside it.
+  arms := Parser { source: "case a {\n  1 -> f(=> )\n  2 -> g()\n}\nx := 1" }.parseWithRecovery()
+  Assert.equal(arms.statements[arms.statements.length - 1].kind, "immutable-binding")
+  parser := Parser { source: "for a of ) { }\nb := Point { x: 1 }" }
+  program := parser.parseWithRecovery()
+  Assert.equal(parser.issues.length, 1)
+  binding := program.statements[0] as ImmutableBinding else { panic("expected a binding") }
+  Assert.equal(binding.value.kind, "construct-expression")
+  Assert.equal(issuesOf("a := <Foo b=> ) />\nc := 1 > 2"), "1:15 Expected an expression")
+}
+
+export function testKeepsNoBodyOfAMistakenFunction(): none {
+  parser := Parser { source: "function f(): int => )\nfunction g(): int { return 1 }" }
+  program := parser.parseWithRecovery()
+  Assert.equal(program.statements.length, 1)
+  Assert.equal(parser.bodies.length, 1)
+}
+
+export function testAMistakenWeakTypeIsReported(): none {
+  Assert.equal(issuesOf("function f(a: weak ): int { }\nlet y: weak"), "1:20 Expected a type name; 2:12 Expected a type name")
+}
+
+// An editor asks for the tree after every key.
+export function testEveryPrefixOfASourceParses(): none {
+  source := "import { a } from \"./a\"\nclass B<T: C> implements D { weak e: F | none = none; private static g(h: (i: int): string = (i) => \"\${i}\"): int { try j := k[0]!.l; for m of n { } then { } return if o then 1 else 2 } destructor { } }\nfunction p(): none { case q { 1 | 2..3 -> r(<S t={1}>u {v}</S>), _: Map<string, weak W[]> -> { x <- { yield 1 } } } }"
+  for length of 0..<source.length {
+    parser := Parser { source: source.substring(0, length) }
+    _ := parser.parseWithRecovery()
+    _ := Parser { source: source.substring(0, length) }.parse()
+    // And with the rest of the file after what is being typed.
+    _ := Parser { source: source.substring(0, length) + "\n" + source.substring(length, source.length) }.parseWithRecovery()
+  }
 }

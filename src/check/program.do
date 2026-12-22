@@ -267,8 +267,10 @@ export class Program {
 
   private laterBody(module: Module, name: string): Expression | Block {
     if module.bodies.size == 0 {
-      source := resolver.reread(module.file) else { panic("${module.file} disappeared during the build") }
-      syntax := Parser { source, editorMode: true }.parse()
+      source := resolver.reread(module.file) else { return lostBody(module, "disappeared") }
+      parser := Parser { source }
+      syntax := parser.parseWithRecovery()
+      if parser.issues.length > 0 { return lostBody(module, "changed") }
       for statement of syntax.statements {
         case statement {
           function_: FunctionDeclaration -> { module.bodies.set(function_.name, function_.body) }
@@ -280,8 +282,15 @@ export class Program {
         }
       }
     }
-    found := module.bodies.get(name) else { panic("${module.file} changed during the build") }
+    found := module.bodies.get(name) else { return lostBody(module, "changed") }
     return found
+  }
+
+  // Files can change at any time. A build that relied on what it knew of them
+  // gives up because of this error, and starts again without.
+  private lostBody(module: Module, what: string): Block {
+    error(module, module.syntax.span, "This file ${what} during the build")
+    return Block { kind: "block", statements: [], span: module.syntax.span }
   }
 
   // Reports why a file could not be loaded, if it is there at all.
@@ -696,12 +705,12 @@ export function loadProgram(resolver: ModuleResolver, entry: string): Program {
   return program
 }
 
-function parsePosition(): SourceSpan => Parser { source: "" }.parse().span
+function parsePosition(): SourceSpan => Parser { source: "" }.parseWithRecovery().span
 
 function loadModule(program: Program, source: SourceFile): Module | none {
   if module := program.byFile.get(source.path) { return module }
-  parser := Parser { source: source.source, editorMode: true }
-  syntax := parser.parse()
+  parser := Parser { source: source.source }
+  syntax := parser.parseWithRecovery()
   for issue of parser.issues { program.errorAt(source.path, issue.span, issue.message) }
   module := Module {
     path: moduleKey(source.path), file: source.path, syntax, stub: source.stub,

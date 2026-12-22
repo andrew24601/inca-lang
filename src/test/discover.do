@@ -18,8 +18,8 @@ export function isTestFile(name: string): bool => name.endsWith(".test.do") || n
 // wrong with the file, or with a test in it, is added to `problems`.
 export function testsIn(file: string, source: string, problems: string[]): Test[] {
   let tests: Test[] = []
-  parser := Parser { source, editorMode: true }
-  statements := parser.parse().statements
+  parser := Parser { source }
+  statements := parser.parseWithRecovery().statements
   for issue of parser.issues { problems.push("${file}:${issue.span.start.line}:${issue.span.start.column}: error: ${issue.message}") }
   add := (function_: FunctionDeclaration, name: string): none => {
     if problem := unfit(function_) {

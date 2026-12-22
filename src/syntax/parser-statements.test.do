@@ -1,5 +1,6 @@
 import { Assert as EditorAssert } from "std/assert"
-import { Parser as EditorParser, parse } from "./parser"
+import { Parser as EditorParser } from "./parser"
+import { parse } from "./parsed"
 import {
   BinaryExpression, BindingCondition, IfStatement, Block, BreakStatement, CaseExpression, CaseStatement, ContinueStatement, ForOfStatement, ForStatement, FunctionDeclaration, ImmutableBinding,
   ExpressionStatement, LambdaExpression, LetDeclaration, MemberExpression, NamedType, TryStatement, UnaryExpression, ValuePattern, RangePattern, DotShorthand, WhileStatement,
@@ -7,8 +8,8 @@ import {
 } from "./ast"
 
 export function testEditorStatementRecoveryKeepsLaterDeclarations(): none {
-  parser := EditorParser { source: "function main(): int {\nlet broken = ;\nreturn 42\n}", editorMode: true }
-  program := parser.parse()
+  parser := EditorParser { source: "function main(): int {\nlet broken = ;\nreturn 42\n}" }
+  program := parser.parseWithRecovery()
   EditorAssert.equal(program.statements.length, 1)
   EditorAssert.equal(parser.issues.length, 1)
 }
@@ -20,7 +21,7 @@ export function testNormalizesNestedNamedFunctionsToImmutableLambdas(): none {
     "action(\"Lights, camera, action!\")\n" +
     "}",
   }
-  program := parser.parse()
+  program := parser.parse()!
   case program.statements[0] {
     outer: FunctionDeclaration -> { case outer.body {
       body: Block -> {
@@ -50,7 +51,7 @@ export function testNormalizesNestedNamedFunctionsToImmutableLambdas(): none {
 
 export function testDefaultsOmittedNestedFunctionReturnToNone(): none {
   parser := EditorParser { source: "function main(): none { function action() {}\naction() }" }
-  program := parser.parse()
+  program := parser.parse()!
   case program.statements[0] {
     outer: FunctionDeclaration -> { case outer.body {
       body: Block -> { case body.statements[0] {
@@ -71,25 +72,24 @@ export function testDefaultsOmittedNestedFunctionReturnToNone(): none {
 
 export function testDiagnosesNestedFunctionFeaturesWithoutLambdaSemantics(): none {
   genericParser := EditorParser { source: "function main(): none { function identity<T>(value: T): T => value }" }
-  genericResult := catchPanic(=> genericParser.parse())
-  case genericResult { _: Failure<string> -> { } _ -> { panic("expected nested generic function parse failure") } }
-  EditorAssert.equal(genericParser.errorMessage, "Nested generic functions are not supported; use a non-generic local function or a top-level generic function")
+  genericResult := genericParser.parse()
+  case genericResult { _: Failure -> { } _ -> { panic("expected nested generic function parse failure") } }
+  EditorAssert.equal(genericParser.failure!.message, "Nested generic functions are not supported; use a non-generic local function or a top-level generic function")
 
   isolatedParser := EditorParser { source: "function main(): none { isolated function action(): none {} }" }
-  isolatedResult := catchPanic(=> isolatedParser.parse())
-  case isolatedResult { _: Failure<string> -> { } _ -> { panic("expected nested modified function parse failure") } }
-  EditorAssert.equal(isolatedParser.errorMessage, "Nested function modifiers are not supported; local functions use lambda semantics")
+  isolatedResult := isolatedParser.parse()
+  case isolatedResult { _: Failure -> { } _ -> { panic("expected nested modified function parse failure") } }
+  EditorAssert.equal(isolatedParser.failure!.message, "Nested function modifiers are not supported; local functions use lambda semantics")
 
   defaultParser := EditorParser { source: "function main(): none { function action(value: int = 1): none {} }" }
-  defaultResult := catchPanic(=> defaultParser.parse())
-  case defaultResult { _: Failure<string> -> { } _ -> { panic("expected nested default parameter parse failure") } }
-  EditorAssert.equal(defaultParser.errorMessage, "Nested function default parameters are not supported; handle defaults inside the function body or use a top-level function")
+  defaultResult := defaultParser.parse()
+  case defaultResult { _: Failure -> { } _ -> { panic("expected nested default parameter parse failure") } }
+  EditorAssert.equal(defaultParser.failure!.message, "Nested function default parameters are not supported; handle defaults inside the function body or use a top-level function")
 
   editorParser := EditorParser {
     source: "function main(): none { function identity<T>(value: T): T => value\nprintln(\"still parsing\") }",
-    editorMode: true,
   }
-  editorProgram := editorParser.parse()
+  editorProgram := editorParser.parseWithRecovery()
   EditorAssert.equal(editorProgram.statements.length, 1)
   EditorAssert.equal(editorParser.issues.length, 1)
   EditorAssert.equal(editorParser.issues[0].message, "Nested generic functions are not supported; use a non-generic local function or a top-level generic function")
@@ -109,15 +109,15 @@ export function testRejectsModuleDeclarationsInsideBlocks(): none {
   ]
   for entry of cases {
     parser := EditorParser { source: "function main(): none {\n  if true {\n    " + entry[0] + "\n  }\n}" }
-    result := catchPanic(=> parser.parse())
-    case result { _: Failure<string> -> { } _ -> { panic("expected module directive parse failure: " + entry[0]) } }
-    EditorAssert.equal(parser.errorMessage, entry[1])
-    EditorAssert.equal(parser.errorLine, 3)
-    EditorAssert.equal(parser.errorColumn, 5)
+    result := parser.parse()
+    case result { _: Failure -> { } _ -> { panic("expected module directive parse failure: " + entry[0]) } }
+    EditorAssert.equal(parser.failure!.message, entry[1])
+    EditorAssert.equal(parser.failure!.span.start.line, 3)
+    EditorAssert.equal(parser.failure!.span.start.column, 5)
   }
 
-  editorParser := EditorParser { source: "function main(): none {\nimport { Helper } from \"./helper\"\nprintln(\"still parsing\")\n}", editorMode: true }
-  program := editorParser.parse()
+  editorParser := EditorParser { source: "function main(): none {\nimport { Helper } from \"./helper\"\nprintln(\"still parsing\")\n}" }
+  program := editorParser.parseWithRecovery()
   EditorAssert.equal(program.statements.length, 1)
   EditorAssert.equal(editorParser.issues.length, 1)
   EditorAssert.equal(editorParser.issues[0].message, "Import declarations are only valid at module level")
@@ -125,8 +125,8 @@ export function testRejectsModuleDeclarationsInsideBlocks(): none {
 }
 
 function parsedCaseExpression(source: string): CaseExpression {
-  parser := EditorParser { source, editorMode: true }
-  program := parser.parse()
+  parser := EditorParser { source }
+  program := parser.parseWithRecovery()
   EditorAssert.equal(parser.issues.length, 0)
   case program.statements[0] {
     binding: ImmutableBinding -> { case binding.value {
@@ -185,8 +185,8 @@ export function testCaseArmBodyStillContinuesAcrossLines(): none {
 }
 
 export function testLineSeparatedCaseStatementArmsStartingWithDot(): none {
-  parser := EditorParser { source: "case direction {\n  .North -> go(1)\n  .South -> go(2)\n  -1 -> go(3)\n}", editorMode: true }
-  program := parser.parse()
+  parser := EditorParser { source: "case direction {\n  .North -> go(1)\n  .South -> go(2)\n  -1 -> go(3)\n}" }
+  program := parser.parseWithRecovery()
   EditorAssert.equal(parser.issues.length, 0)
   case program.statements[0] {
     statement: CaseStatement -> { EditorAssert.equal(statement.arms.length, 3) }
@@ -196,8 +196,8 @@ export function testLineSeparatedCaseStatementArmsStartingWithDot(): none {
 
 function parseFailure(source: string): EditorParser {
   parser := EditorParser { source }
-  case catchPanic(=> parser.parse()) {
-    _: Failure<string> -> { }
+  case parser.parse() {
+    _: Failure -> { }
     _ -> { panic("expected parse failure for: " + source) }
   }
   return parser
@@ -220,8 +220,8 @@ export function testTryBindingsCannotHandleFailureWithElse(): none {
   message := "A 'try' binding cannot have an 'else' block; use 'try' to propagate the failure or 'name := expr else { ... }' to handle it"
   for source of ["try value := load() else { return }", "try value: int := load() else failure { return }"] {
     parser := parseFailure(source)
-    EditorAssert.equal(parser.errorMessage, message)
-    EditorAssert.equal(parser.errorOffset, source.indexOf(" else") + 1)
+    EditorAssert.equal(parser.failure!.message, message)
+    EditorAssert.equal(parser.failure!.span.start.offset, source.indexOf(" else") + 1)
   }
   for source of ["try value := load()", "try value: int := load()"] {
     statement := parse(source).statements[0] as TryStatement else { panic("expected try statement") }
@@ -287,8 +287,8 @@ export function testRemovedTryPrefixesParseAsWholeExpressionStatements(): none {
 
 export function testPositionalDestructuringBindingDiagnostic(): none {
   parser := parseFailure("(a, 1) := pair")
-  EditorAssert.equal(parser.errorMessage, "Expected destructuring binding name or '_'")
-  EditorAssert.equal(parser.errorOffset, "(a, ".length)
+  EditorAssert.equal(parser.failure!.message, "Expected destructuring binding name or '_'")
+  EditorAssert.equal(parser.failure!.span.start.offset, "(a, ".length)
 }
 
 export function testYieldBlocksShareOneParser(): none {
@@ -298,7 +298,7 @@ export function testYieldBlocksShareOneParser(): none {
   assignment := program.statements[1] as YieldBlockAssignmentStatement else { panic("expected yield-block assignment") }
   EditorAssert.equal(assignment.value.body.statements.length, 1)
   for source of ["let a <- 1", "b <- 2"] {
-    EditorAssert.equal(parseFailure(source).errorMessage, "Expected block after '<-'")
+    EditorAssert.equal(parseFailure(source).failure!.message, "Expected block after '<-'")
   }
 }
 

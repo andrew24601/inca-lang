@@ -2,7 +2,7 @@
 //
 // Syntax-specific parsing lives in parser-declarations.do,
 // parser-statements.do, parser-types.do, and parser-expressions.do.  Keeping
-// token state here preserves the existing Parser { source }.parse() API while
+// token state here keeps Parser { source }.parse() in one place while
 // allowing each grammar area to stay independently focused.
 
 import { Lexer, LexerDiagnostic, Token, TokenType, isContextualKeyword, isNumericLiteral, tokenValue } from "./lexer"
@@ -42,9 +42,17 @@ readonly DEEPEST = 2000
 
 export class BodyRange { start: int; end: int; block: bool }
 
+// Mistakes in the source are ordinary results here, never panics: an editor
+// parses unfinished code all the time, and a caught panic leaks what the calls
+// it abandons hold. `fail` notes the first mistake, and from then on every read
+// sees the end of the input. All loops stop there and nothing more is consumed,
+// so the grammar functions simply return, with nodes that nobody will use, to
+// the statement that contains the mistake. They need no checks of their own,
+// unless they use positions or change something that outlives the statement.
 export class Parser {
   readonly source: string
-  editorMode: bool = false
+  // Whether to go on after a mistake; see `parseWithRecovery`.
+  let recovering: bool = false
   let issues: ParserIssue[] = []
   let tokens: Token[] = []
   let pos: int = 0
@@ -64,22 +72,31 @@ export class Parser {
   // Whether a literal or comment runs to the end of the file, which makes all
   // that is missing there a consequence.
   private let unterminated: bool = false
-  let errorMessage: string = ""
-  let errorLine: int = 0
-  let errorColumn: int = 0
-  let errorOffset: int = 0
+  // The mistake that the statement being parsed is given up for.
+  let failure: ParserIssue | none = none
 
-  parse(): Program {
+  // Stops at the first mistake.
+  parse(): Result<Program, ParserIssue> {
+    recovering = false
+    program := parseProgram()
+    if mistake := failure { return Failure(mistake) }
+    return Success(program)
+  }
+
+  // Leaves out statements with mistakes and puts those in `issues`.
+  parseWithRecovery(): Program {
+    recovering = true
+    return parseProgram()
+  }
+
+  private parseProgram(): Program {
     issues = []
+    failure = none
     depth = 0
     unterminated = false
-    errorMessage = ""
-    errorLine = 0
-    errorColumn = 0
-    errorOffset = 0
     lexer := Lexer { source }
     tokens = lexer.tokenize()
-    if editorMode {
+    if recovering {
       for diagnostic of lexer.diagnostics {
         location := diagnosticLocation(diagnostic)
         issues.push(ParserIssue { message: diagnostic.message, span: SourceSpan { start: location, end: location } })
@@ -93,7 +110,7 @@ export class Parser {
     let statements: Statement[] = []
     while !atEnd() { appendStatement(statements) }
     // Strict callers see parser errors first; lexer diagnostics fail an otherwise valid parse.
-    if !editorMode && lexer.diagnostics.length > 0 {
+    if !recovering && lexer.diagnostics.length > 0 {
       diagnostic := lexer.diagnostics[0]
       failAt(diagnosticLocation(diagnostic), diagnostic.message)
     }
@@ -112,37 +129,30 @@ export class Parser {
     return AstLocation { line: diagnostic.line, column: diagnostic.column, offset }
   }
 
-  // Recovery is opt-in. Strict callers retain the fail-fast parser contract.
+  // While recovering, a statement with a mistake is reported and left out, and
+  // parsing goes on after it. Otherwise the first mistake ends everything.
   appendStatement(statements: Statement[], inBlock: bool = false): none {
     // A semicolon may follow any statement, including block-ended ones that
     // do not consume their own terminator (`if c { };`, `class A {};`).
     if match(TokenType.Semicolon) { return }
-    if !editorMode {
-      statements.push(if inBlock then parseLocalStatement(this) else parseStatement())
-      return
-    }
     start := pos
-    outer := depth
-    parsed := catchPanic(=> {
-      return if inBlock then parseLocalStatement(this) else parseStatement()
-    })
-    statement := parsed else failure {
-      if errorMessage == "" { panic(failure) }
-      failure_ := AstLocation { line: errorLine, column: errorColumn, offset: errorOffset }
-      if !unterminated || !atEnd() { issues.push(ParserIssue { message: errorMessage, span: SourceSpan { start: failure_, end: failure_ } }) }
-      errorMessage = ""
-      depth = outer
-      // Make progress, then synchronize at a delimiter or a later source line.
-      if pos == start && !atEnd() { advance() }
-      while !atEnd() {
-        if inBlock && check(TokenType.RightBrace) { break }
-        if match(TokenType.Semicolon) { break }
-        if pos > start && current().line > tokens[start].line { break }
-        advance()
-      }
+    statement := if inBlock then parseLocalStatement(this) else parseStatement()
+    mistake := failure else {
+      statements.push(statement)
       return
     }
-    statements.push(statement)
+    if !recovering { return }
+    // Tokens can be read again from here on.
+    failure = none
+    if !unterminated || !atEnd() { issues.push(mistake) }
+    // Make progress, then synchronize at a delimiter or a later source line.
+    if pos == start && !atEnd() { advance() }
+    while !atEnd() {
+      if inBlock && check(TokenType.RightBrace) { break }
+      if match(TokenType.Semicolon) { break }
+      if pos > start && current().line > tokens[start].line { break }
+      advance()
+    }
   }
 
   reportIssue(message: string): none {
@@ -160,15 +170,18 @@ export class Parser {
   }
 
   // Shared parser state operations are public to the focused parser modules;
-  // callers should continue to use parse() or the top-level parse() function.
+  // callers should use parse() or parseWithRecovery().
   current(): Token {
+    if failure != none { return endAt(tokens[pos]) }
     if remainingTypeClosers > 0 { return typeCloser(tokens[pos].length - remainingTypeClosers) }
     if caseArmBoundary >= 0 && pos >= caseArmBoundary { return caseArmEnd() }
     return tokens[pos]
   }
 
-  private caseArmEnd(): Token {
-    token := tokens[caseArmBoundary]
+  private caseArmEnd(): Token => endAt(tokens[caseArmBoundary])
+
+  // Stands for the end of the input, before a token.
+  private endAt(token: Token): Token {
     return Token { kind: TokenType.EndOfFile, length: 0, valueOffset: token.offset, valueLength: 0, needsDecode: false, line: token.line, column: token.column, offset: token.offset }
   }
 
@@ -178,6 +191,7 @@ export class Parser {
   }
 
   peek(offset: int = 0): Token {
+    if failure != none { return endAt(tokens[pos]) }
     if remainingTypeClosers > 0 && offset < remainingTypeClosers {
       return typeCloser(tokens[pos].length - remainingTypeClosers + offset)
     }
@@ -228,6 +242,7 @@ export class Parser {
   }
 
   expect(kind: TokenType, message: string = ""): Token {
+    if failure != none { return current() }
     // The lexer retains shift operators. Split only when the grammar expects
     // a closing type delimiter, preserving offsets for subsequent diagnostics.
     if kind == TokenType.Greater && (check(TokenType.GreaterGreater) || check(TokenType.GreaterGreaterGreater)) {
@@ -239,7 +254,7 @@ export class Parser {
     if check(kind) { return advance() }
     let expectedMessage = message
     if expectedMessage == "" { expectedMessage = "Expected " + expectedLabel(kind) + " before " + described() }
-    if editorMode && atEnd() && (kind == TokenType.RightBrace || kind == TokenType.RightParen || kind == TokenType.RightBracket) {
+    if recovering && atEnd() && (kind == TokenType.RightBrace || kind == TokenType.RightParen || kind == TokenType.RightBracket) {
       if !unterminated { reportIssue(expectedMessage) }
       return current()
     }
@@ -249,12 +264,13 @@ export class Parser {
 
   fail(message: string): none { failAt(location(), message) }
 
+  // Whether what is being parsed is given up.
+  failed(): bool => failure != none
+
   failAt(location: AstLocation, message: string): none {
-    errorMessage = message
-    errorLine = location.line
-    errorColumn = location.column
-    errorOffset = location.offset
-    panic("Parse error at ${location.line}:${location.column}: ${message}")
+    // Whatever comes after the first mistake is a consequence of it.
+    if failure != none { return }
+    failure = ParserIssue { message, span: SourceSpan { start: location, end: location } }
   }
 
   private expectedLabel(kind: TokenType): string {
@@ -376,5 +392,3 @@ export class Parser {
   parseAdditive(): Expression { return parseAdditiveImpl(this) }
   parseUnary(): Expression { return parseUnaryImpl(this) }
 }
-
-export function parse(source: string): Program { return Parser { source }.parse() }
