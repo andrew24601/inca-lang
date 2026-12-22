@@ -6,6 +6,7 @@
 #   ~/.inca/bin/inca              link to current/inca; put ~/.inca/bin on PATH
 #
 #   ./install.sh                          from an unpacked release, install it
+#                                         from the source, build and install it
 #   install.sh inca-0.0.1-macos-arm64.tar.gz
 #                                         install an archive; a .sha256 file
 #                                         beside it is checked if there is one
@@ -41,6 +42,18 @@ if [ $# -eq 1 ]; then
   source=$1
 else
   source=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+  # This is the source and not a release, so there is no compiler yet. It is
+  # packaged apart from build/inca-release, where a signed release may be.
+  if [ ! -e "$source/inca" ] && [ -f "$source/scripts/bootstrap.sh" ]; then
+    echo "Building Inca from source"
+    "$source/scripts/bootstrap.sh" || fail "cannot build Inca"
+    stack=; [ "$(uname -s)" != Darwin ] || stack=-Wl,-stack_size,0x10000000
+    # It follows a program's structure with recursion; see DEEPEST in the parser.
+    INCA_LDFLAGS="${INCA_LDFLAGS:-} $stack" "$source/build/inca" package "$source" --distdir "$work/built" >"$work/said" 2>&1 ||
+      { cat "$work/said" >&2; fail "cannot package Inca"; }
+    for part in README.md LICENSE THIRD_PARTY.md install.sh; do cp "$source/$part" "$work/built/"; done
+    source="$work/built"
+  fi
 fi
 for part in inca std runtime; do [ -e "$source/$part" ] || fail "$source has no $part"; done
 

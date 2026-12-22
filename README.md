@@ -69,6 +69,12 @@ earlier Inca is in `bootstrap/seed.tar.xz`.
 ```sh
 git clone https://github.com/andrew24601/inca-lang.git
 cd inca-lang
+./install.sh                 # builds Inca and installs it in ~/.inca
+```
+
+To work on Inca itself:
+
+```sh
 scripts/bootstrap.sh         # makes build/inca
 scripts/release.sh           # an archive in build/inca-release, built by Inca
 ```
