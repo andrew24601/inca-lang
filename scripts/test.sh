@@ -9,7 +9,7 @@ trap 'rm -rf "$logs"' EXIT
 # The samples and the benchmark both run this compiler.
 doof build . >"$logs/build" 2>&1 || { cat "$logs/build"; exit 1; }
 
-groups="unit layouts runtime samples std incremental random cxx runner package selfhost selftests"
+groups="unit layouts runtime samples std incremental random cxx runner package project selfhost selftests"
 doof test . >"$logs/unit" 2>&1 & unit=$!
 scripts/test-layouts.sh >"$logs/layouts" 2>&1 & layouts=$!
 scripts/test-runtime.sh >"$logs/runtime" 2>&1 & runtime=$!
@@ -20,6 +20,7 @@ INCA_SKIP_BUILD=1 INCA_TEST_JOBS=4 scripts/test-incremental.sh 60 "$(date +%j)" 
 scripts/test-cxx.sh >"$logs/cxx" 2>&1 & cxx=$!
 scripts/test-runner.sh >"$logs/runner" 2>&1 & runner=$!
 scripts/test-package.sh >"$logs/package" 2>&1 & package=$!
+scripts/test-project.sh >"$logs/project" 2>&1 & project=$!
 INCA_SKIP_BUILD=1 scripts/self-host.sh >"$logs/selfhost" 2>&1 & selfhost=$!
 scripts/test-self.sh >"$logs/selftests" 2>&1 & selftests=$!
 

@@ -40,6 +40,8 @@ mv "$work/tool/dist" "$work/elsewhere"
 [ "$(cat "$work/elsewhere/linked/far.txt")" = linked ] && [ ! -L "$work/elsewhere/linked" ] || fail "a linked directory"
 [ ! -e "$work/elsewhere/data/.DS_Store" ] || fail "a file of Finder's was packaged"
 
+[ "$(wc -c <"$work/elsewhere/team-tool")" -lt "$(wc -c <build/inca-package/release/program)" ] || fail "the program was not stripped"
+
 # What the last package left behind goes, and nothing else does.
 package || fail "a second time"
 echo mine >dist/data/mine.txt; rm data/old.txt

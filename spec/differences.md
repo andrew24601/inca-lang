@@ -21,6 +21,18 @@ These parse, and are reported as "not supported":
 - `mock import`. There is no plan to add it: give the code under test its
   dependency as an interface or a function instead.
 
+## Projects
+
+`inca run`, `build`, `check` and `emit` take a file, a directory, or nothing for
+the project around the working directory, as `doof` does.
+
+- For a project, everything goes in `build/inca-program`. For a file it goes in
+  `build` beside that file.
+- For the target `macos-app`, `build` also makes `<executable>.app` beside the
+  program, and `run` runs that. Its resources are links into the project, so
+  changes to them need no build. It has no signature of its own and ignores
+  entitlements; `inca package` makes the one to give away.
+
 ## Running tests
 
 `inca test` finds, names and chooses tests as `doof test` does, and runs each in
@@ -256,6 +268,9 @@ resources in `dist`, or for the target `macos-app` a signed and archived bundle.
 
 - The program is built in `build/inca-package`, without link-time optimization.
   That made Inca itself 3% faster, but the build of a large game six times slower.
+- Code that nothing uses is left out, and so are the names of local functions.
+  `build/inca-package/release/program` still has them, for reading crash reports
+  of that package. The next package replaces it.
 - Resources that an earlier package put into `dist`, and that are no longer
   listed, are deleted from there. `.DS_Store` files are left out.
 - An application is compiled for its `minimumSystemVersion`, so the compiler

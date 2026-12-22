@@ -16,11 +16,15 @@ readonly OWN = [
 readonly SANDBOX = "com\\.apple\\.security\\.app-sandbox"
 
 // What is wrong with the settings, before anything is built.
-export function appProblem(app: App, signing: Signing): string | none {
+export function appProblem(app: App): string | none {
   if app.executable == "" || app.executable.contains("/") { return "\"executable\" in doof.json must be a file name" }
   if app.icon != "" && !app.icon.toLowerCase().endsWith(".png") { return "The icon \"${app.icon}\" must be a PNG file" }
   if app.embedsLibraries { return "\"embeddedLibraries\" are not supported" }
   for key, _ of app.information { if OWN.contains(key) { return "\"infoPlist\" in doof.json cannot set ${key}" } }
+  return none
+}
+
+export function signingProblem(signing: Signing): string | none {
   if !["developer-id", "ad-hoc"].contains(signing.kind) { return "Signing must be \"developer-id\" or \"ad-hoc\", not \"${signing.kind}\"" }
   if signing.kind == "ad-hoc" && signing.notaryProfile != "" { return "An application that is signed ad hoc cannot be notarized" }
   return none
@@ -40,7 +44,7 @@ export function assemble(directory: string, program: string, icon: string, app: 
   return Success(bundle)
 }
 
-function makeIcon(icon: string, to: string, work: string): Result<none, string> {
+export function makeIcon(icon: string, to: string, work: string): Result<none, string> {
   try removeTree(work)
   makeDirectory(work)
   for size of [16, 32, 128, 256, 512] {

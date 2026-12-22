@@ -2,6 +2,7 @@
 // chosen test in a process of its own, so that none can affect another.
 
 import { BuildOptions, build } from "../build/build"
+import { parent, projectAround } from "../build/project"
 import { executeAll, fileExists, fullPath, isDirectory, isLink, listFiles, readFile, workingDirectory } from "../host/host"
 import { compareText } from "../layout/layout-file"
 import { Selection, Test, isTestFile, testProgram, testsIn } from "./discover"
@@ -33,7 +34,8 @@ export function runTests(options: TestOptions): int {
       start = if isDirectory(named) then named else parent(named)
     } else { selection.filters.push(options.selector) }
   }
-  root := projectAround(start)
+  around := projectAround(start)
+  root := if around == "" then start else around
   if named != "" && named != root { selection.path = named.substring(root.length + 1) }
   output := if options.directory == "" then root + "/build/inca-tests" else fullPath(options.directory)
 
@@ -80,16 +82,6 @@ export function runTests(options: TestOptions): int {
   return if failed == 0 then 0 else 1
 }
 
-// The nearest directory with a doof.json, or `start` if there is none.
-function projectAround(start: string): string {
-  let directory = start
-  while directory != "" {
-    if fileExists(directory + "/doof.json") { return directory }
-    directory = parent(directory)
-  }
-  return start
-}
-
 // Adds the test files in a directory, relative to `root`. Another project
 // within this one has its own tests, and what builds left behind has none.
 function collect(root: string, directory: string, skipped: string[], files: string[]): none {
@@ -116,12 +108,6 @@ function silent(exitCode: int): string {
     _ -> "",
   }
   return "The test was stopped by signal ${exitCode - 128}${name}"
-}
-
-function parent(path: string): string {
-  let end = path.length - 1
-  while end > 0 && path[end] != '/' { end -= 1 }
-  return path.substring(0, if end < 0 then 0 else end)
 }
 
 function withoutSlash(path: string): string => if path.length > 1 && path.endsWith("/") then path.substring(0, path.length - 1) else path

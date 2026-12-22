@@ -19,6 +19,7 @@ import {
 } from "../host/host"
 import { LayoutOptions, LayoutStore } from "../layout/layout"
 import { compareText, parseLayoutStore, renderLayoutStore } from "../layout/layout-file"
+import { planLinks, placeLinks } from "../package/resources"
 import { ModuleResolver, STANDARD, locate } from "../syntax/resolver"
 import { Diagnostic, SourceFile } from "../syntax/semantic"
 import { Compiling } from "./compile"
@@ -36,6 +37,8 @@ export class BuildOptions {
   timings: Timings = Timings {}
   // More for the C and C++ compilers, and for linking.
   flags: string = ""
+  // For linking alone.
+  linkFlags: string = ""
   // The text of the entry file, if it is not a file but made up. It stands for
   // the project in whose directory it seems to be.
   generated: string | none = none
@@ -334,13 +337,12 @@ function placeResources(entry: string, options: BuildOptions): bool {
     return packages.problem == ""
   }
   // The manifest may be that of something else around this file.
-  if options.generated == none && fullPath(package_.directory + package_.manifest.entry) != entry { return true }
-  for resource_ of package_.manifest.resources {
-    from := package_.directory + resource_.from
-    to := resource_.to else { replaceLink(from, "${directory}/${resource_.from}"); continue }
-    if fileExists(from + "/.") { for name of listFiles(from) { replaceLink("${from}/${name}", "${directory}/${to}/${name}") } }
-    else { replaceLink(from, "${directory}/${to}/${from.substring(lastSlash(from) + 1)}") }
-  }
+  let named = package_.manifest.entry
+  if named == "" { named = if fileExists(package_.directory + "main.do") then "main.do" else "main.inca" }
+  if options.generated == none && fullPath(package_.directory + named) != entry { return true }
+  project := package_.directory.substring(0, package_.directory.length - 1)
+  links := planLinks(project, package_.manifest.resources) else problem { println("error: ${problem}"); return false }
+  placeLinks(links, directory)
   return true
 }
 
@@ -386,9 +388,10 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   if writeIfChanged(options.directory + "/libraries.txt", libraries) { deleteFile(executable) }
   if !placeResources(entry, options) { return BuildReport { ok: false, compiled, checked } }
   objectsChanged := writeIfChanged(options.directory + "/objects.txt", objects)
-  if objectsChanged || !fileExists(executable) {
+  script := "${if emitted.cxx.size > 0 then compilerCxx else compiler} ${extra} ${options.linkFlags} -o program @objects.txt ${environment("INCA_LDFLAGS")}${libraries} -lm -pthread"
+  scriptChanged := writeIfChanged(options.directory + "/link.txt", script)
+  if objectsChanged || scriptChanged || !fileExists(executable) {
     deleteFile(executable)
-    script := "${if emitted.cxx.size > 0 then compilerCxx else compiler} ${extra} -o program @objects.txt ${environment("INCA_LDFLAGS")}${libraries} -lm -pthread"
     if execute("/bin/sh", ["-c", script], options.directory) != 0 { return BuildReport { ok: false, compiled, checked } }
   }
   options.timings.mark("link")
