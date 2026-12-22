@@ -49,15 +49,14 @@ class Bench {
   }
 
   build(output: string): Outcome => execute(compiler, ["build", source() + "/main.do", "-o", "${directory}/${output}", "--verbose", "--timings"])
-  program(output: string): Outcome => execute("${directory}/${output}/dev/program", [], true)
+  program(output: string): Outcome => execute("${directory}/${output}/dev/program", [])
 
   fail(message: string): none { failures += 1; println("  FAILED: ${message}") }
 }
 
-// Only the generated programs are checked for leaks. The compiler never frees
-// its declarations, which refer to each other.
-function execute(command: string, args: string[], leaks: bool = false): Outcome {
-  env: readonly Map<string, string> := { "INCA_CHECK_LEAKS": if leaks then "1" else "" }
+// The compiler and the programs it makes must free every object.
+function execute(command: string, args: string[]): Outcome {
+  env: readonly Map<string, string> := { "INCA_CHECK_LEAKS": "1" }
   start := MonotonicInstant.now()
   result := run(command, args, ExecOptions { mergeStderrIntoStdout: true, env }) else error { panic("Cannot run ${command}: ${error}") }
   millis := MonotonicInstant.now().durationSince(start).toNanos() \ 1000000L

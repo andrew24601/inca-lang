@@ -180,9 +180,9 @@ export class Module {
   file: string
   syntax: Syntax
   // Declared here, and everything visible here including imports.
-  own: Map<string, Entity> = {}
-  visible: Map<string, Entity> = {}
-  exports: Map<string, Entity> = {}
+  let own: Map<string, Entity> = {}
+  let visible: Map<string, Entity> = {}
+  let exports: Map<string, Entity> = {}
   let imports: Module[] = []
   // Whether `syntax` has no function bodies, and the bodies once they have
   // been read after all. Keys are "function", "Class.method" and "Class.~".
@@ -210,7 +210,7 @@ export class Program {
   classInstances: ClassInfo[] = []
   functionInstances: FunctionInfo[] = []
   // Checks that need every class to be known, run last.
-  deferred: ((): none)[] = []
+  let deferred: ((): none)[] = []
   log: Recorder = Recorder {}
   private conformity: Map<string, bool> = {}
   let entry: Module | none = none
@@ -218,6 +218,24 @@ export class Program {
   let prelude: Module | none = none
   // The directory that holds the standard packages, as an absolute path.
   let library: string = ""
+
+  // Declarations refer to their module and class, which refer to them. Weak
+  // references would cost time wherever a name is looked up. Nothing uses
+  // declarations without their program, so they come apart when it goes.
+  destructor {
+    for module of modules {
+      module.own = {}
+      module.visible = {}
+      module.exports = {}
+      module.imports = []
+    }
+    for _, class_ of classes { class_.methods = [] }
+  }
+
+  // Never frees this program. For a process that soon ends, as freeing a large
+  // one takes a tenth of the time of checking it.
+  private let kept: Program | none = none
+  keep(): none { kept = this }
 
   // Where a module's file really is.
   physical(file: string): string => if file.startsWith(STANDARD) then "${library}/${file.substring(STANDARD.length)}" else locate(root, file)

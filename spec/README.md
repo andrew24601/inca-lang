@@ -52,8 +52,9 @@ single runs on one machine):
 | Add a field to `FunctionInfo`, used throughout | 7.1 s | 0.14 s |
 
 The self-built compiler is about as fast as the doof-built one, and uses about
-half the memory. It never frees its declarations, which refer to each other in
-cycles, so it is not itself checked for leaks.
+half the memory. It leaves its declarations to the end of the process, as freeing
+those of a large program takes 10 to 30 ms. With `INCA_CHECK_LEAKS` it frees them
+too, and the tests check that no object is left.
 
 ## A real program
 

@@ -22,12 +22,11 @@ panics() {
   done
   [ "$wrong" = 0 ] && echo "passed: panics ($count cases)"
 }
-# Builds a program and runs it, checking it for leaks. The compiler itself is
-# not checked: its declarations refer to each other, and it frees none of that.
-# Nor are tests that say "// Cycles:" and why they leave objects behind.
+# Builds a program and runs it, checking it and the compiler for leaks. Tests
+# that say "// Cycles:" and why they leave objects behind are not checked.
 run_checked() {
   leaks=1; if grep -q '^// Cycles:' tests.do; then leaks=; fi
-  "$compiler" build "$1" -o "$2" >&2 && INCA_CHECK_LEAKS=$leaks "$2/dev/program"
+  INCA_CHECK_LEAKS=1 "$compiler" build "$1" -o "$2" >&2 && INCA_CHECK_LEAKS=$leaks "$2/dev/program"
 }
 # Two programs that compete for the same file.
 locking() {

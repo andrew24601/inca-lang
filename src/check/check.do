@@ -47,7 +47,13 @@ export class Session {
   private let functions: int = 0
   private let deferred: int = 0
 
+  // These refer to the program that holds them. A program that is not checked
+  // to the end still has some.
+  destructor { program.deferred = [] }
+
   checkAll(): none {
+    // What is kept to check a unit again must not refer to this session.
+    program := this.program
     checkStructContainment(program)
     // Any unit can depend on the type of a module value or static field, and
     // that can follow from the value.
@@ -85,6 +91,7 @@ export class Session {
   }
 
   private checkNewInstances(): none {
+    program := this.program
     while !program.runaway && (classes < program.classInstances.length || functions < program.functionInstances.length) {
       if classes < program.classInstances.length {
         class_ := program.classInstances[classes]

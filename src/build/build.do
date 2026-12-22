@@ -98,6 +98,7 @@ function loadWith(entry: string, generated: string | none, saved: SavedState | n
   program.root = root
   program.library = library
   checkHeaders(program)
+  if environment("INCA_CHECK_LEAKS") == "" { program.keep() }
   return Loaded { program, stamps }
 }
 
@@ -204,9 +205,9 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
   for name of listFiles(code) { existing.add(name) }
   answers: Map<string, long> := {}
 
-  if saved != none && program.diagnostics.length > 0 { return none }
   reuse: Reuse | none := if state := saved then Reuse { program, saved: state, files: existing, fileName, answers } else none
   session := Session { program, isCurrent: (unit) => reuse?.isCurrent(unit) ?? false, savedEffects: (key) => saved!.units.get(key)!.effects }
+  if saved != none && program.diagnostics.length > 0 { return none }
   session.checkAll()
   if (reuse?.abandoned ?? false) || (saved != none && !succeeded(program)) { return none }
   session.finish()

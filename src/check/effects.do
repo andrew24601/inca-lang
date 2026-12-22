@@ -74,6 +74,8 @@ export function effectsOf(module: CheckedModule): string[] {
   // Reading a module value can lead to the functions in it.
   for global of module.globals { collectValue(global.key, global.value) }
   for collector of apart { finish(collector.key, collector) }
+  // Each collector refers to this list, which refers to them.
+  _ := apart.drainToReadonly()
   return lines
 }
 

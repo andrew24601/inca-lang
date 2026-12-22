@@ -14,10 +14,9 @@ work=${INCA_WORK:-$root/build/samples}
 mkdir -p "$work"
 export INCA_CFLAGS="-g -Wall -Wextra -Werror -Wno-unused -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 
-# Builds a program and runs it, checking it for leaks. The compiler itself is
-# not checked: its declarations refer to each other, and it frees none of that.
+# Builds a program and runs it, checking it and the compiler for leaks.
 run_checked() {
-  "$compiler" build "$1" -o "$2" >&2 && INCA_CHECK_LEAKS=1 "$2/dev/program"
+  INCA_CHECK_LEAKS=1 "$compiler" build "$1" -o "$2" >&2 && INCA_CHECK_LEAKS=1 "$2/dev/program"
 }
 
 one() {

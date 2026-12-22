@@ -1,6 +1,8 @@
 #!/bin/sh
-# Runs the compiler's own unit tests as an Inca program, under sanitizers.
+# Runs the compiler's own unit tests as an Inca program, under sanitizers and
+# with a check that no object is left alive.
 set -eu
+export INCA_CHECK_LEAKS=1
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 export INCA_CFLAGS="${INCA_CFLAGS--g -fsanitize=address,undefined -fno-sanitize-recover=undefined}"
