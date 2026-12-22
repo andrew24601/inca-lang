@@ -108,7 +108,8 @@ typedef struct { inca_function function; node *shared; inca_weak *watch; int dep
 static void drop_job(void *p) { job *j = p; __atomic_store_n(j->sum, j->result, __ATOMIC_RELAXED); inca_release(j->shared); inca_release(j->watch); }
 static const inca_type job_type = {"job", drop_job};
 static int64_t start_job(node *shared, inca_weak *watch, int depth, int64_t *sum);
-static void run_job(job *j) {
+static void run_job(inca_function *function) {
+  job *j = (job *)function;
   for (int i = 0; i < 300; i++) {
     inca_weak *weak = j->shared ? inca_weak_of(j->shared) : NULL;
     node *held = inca_weak_get(j->watch);
@@ -166,9 +167,9 @@ static void test_threads(void) {
 typedef struct { inca_function function; int64_t handler; inca_object *object; } poster;
 static void drop_poster(void *p) { poster *j = p; inca_main_drop(j->handler); inca_release(j->object); }
 static const inca_type poster_type = {"poster", drop_poster};
-static void run_poster(poster *j) { for (int i = 0; i < 100; i++) inca_main_post(j->handler, j->object); }
+static void run_poster(inca_function *f) { poster *j = (poster *)f; for (int i = 0; i < 100; i++) inca_main_post(j->handler, j->object); }
 static int received, completed;
-static void receive(inca_function *f, void *object) { (void)f; CHECK(object); received++; }
+static void receive(inca_function *f, inca_object *object) { (void)f; CHECK(object); received++; }
 static void complete(inca_function *f) { (void)f; completed++; }
 static void drop_nothing(void *p) { (void)p; }
 static const inca_type plain_type = {"plain", drop_nothing};

@@ -1399,7 +1399,7 @@ static void finish_call(call *item, bool wanted) {
     pthread_mutex_unlock(&queue_guard);
   } else {
     inca_function *function = item->handler->function;
-    if (wanted) ((void (*)(inca_function *, void *))function->call)(function, item->object);
+    if (wanted) ((void (*)(inca_function *, inca_object *))function->call)(function, item->object);
     inca_release_present(item->object);
     inca_main_drop((int64_t)(intptr_t)item->handler);
   }

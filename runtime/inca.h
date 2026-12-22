@@ -256,7 +256,7 @@ void inca_work_then(int64_t work, inca_function *function);
 // that has not begun, and ends the program here if some is still running.
 void inca_work_quit(int status);
 
-// A function of the main thread, which takes one object. Any thread may post
+// A function of the main thread, which takes one inca_object *. Any thread may post
 // objects for it, and let go of it. Only the main thread touches the function.
 int64_t inca_main_keep(inca_function *function);
 void inca_main_post(int64_t handler, void *object);
