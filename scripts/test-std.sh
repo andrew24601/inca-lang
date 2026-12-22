@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs doof's own tests of its standard library against Inca's, under
 # sanitizers and with a check that no object is left alive. With --doof they
-# run under doof instead, which shows that the tests themselves are right.
+# run under doof instead, which shows that the tests themselves are right. That
+# leaves out those of what differs on purpose; see spec/standard-library.md.
 #   scripts/test-std.sh [--doof] [name...]
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -72,6 +73,6 @@ if [ "${1:-}" = --one ]; then
   exit
 fi
 [ "${INCA_SKIP_BUILD:-}" ] || [ "$with" = doof ] || scripts/bootstrap.sh
-[ $# -gt 0 ] || [ "$with" = inca ] || set -- $(cd tests/std && ls *.do | grep -v before_1901 | sed 's/\.do$//') locking panics
+[ $# -gt 0 ] || [ "$with" = inca ] || set -- $(cd tests/std && ls *.do | grep -v -e before_1901 -e fs_streams -e '^os\.do' | sed 's/\.do$//') locking panics
 [ $# -gt 0 ] || set -- $(cd tests/std && ls *.do | sed 's/\.do$//') locking panics
 printf '%s\n' "$@" | xargs -P "${INCA_TEST_JOBS:-6}" -n 1 "$0" --one "$with"

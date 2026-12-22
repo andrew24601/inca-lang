@@ -1,6 +1,10 @@
-import { EntryKind, copy, exchange, exists, metadata, mkdir, readBlob, readBlockStream, readDir, readLineStream, readText, remove, rename, writeBlob, writeBlobStream, writeLineStream, writeText } from "std/fs"
-import { blobStreamToLineStream } from "std/stream"
+import { EntryKind, IoError, copy, exchange, exists, metadata, mkdir, readBlob, readBlockStream, readDir, readLineStream, readText, remove, rename, writeBlob, writeBlobResults, writeBlobStream, writeLineResults, writeLineStream, writeText } from "std/fs"
+import { Chain, blobStreamToLineStream, transformSuccesses } from "std/stream"
+import { GzipStream, gunzip } from "std/gzip"
+import { BlobBuilder, BlobReader } from "std/blob"
 import { platform, run } from "std/os"
+
+import function makeUnreadable(): none from "./unreadable.h" as make_unreadable
 
 function artifactPath(name: string): string {
   return "build/tests/${name}"
@@ -19,7 +23,7 @@ function collectLines(path: string, blockSize: int): string[] {
   lines: string[] := []
   stream := readLineStream(path, blockSize)!
   for line of stream {
-    lines.push(line)
+    lines.push(line!)
   }
   return lines
 }
@@ -33,10 +37,17 @@ function assertCollectedLines(path: string, blockSize: int, expected: string[]):
   }
 }
 
+// The blocks of a file that can be read.
+class PlainBlocks implements Stream<readonly byte[]> {
+  source: Stream<Result<readonly byte[], IoError>>
+  next(): bool => source.next()
+  value(): readonly byte[] => source.value()!
+}
+
 function collectDecodedLines(path: string, blockSize: int): string[] {
   lines: string[] := []
   blocks := readBlockStream(path, blockSize)!
-  let stream: Stream<string> = blobStreamToLineStream(blocks)
+  let stream: Stream<string> = blobStreamToLineStream(PlainBlocks { source: blocks })
   for line of stream {
     lines.push(line)
   }
@@ -144,11 +155,11 @@ export function testAll() {
   assertDecodedLines(trailingCrPath, 1, ["alpha"])
 
   sourceLines := readLineStream(sourcePath, 2)!
-  writeLineStream(outputPath, sourceLines)!
-  assert(readText(outputPath)! == "alpha\n\nbeta\n", "expected writeLineStream to normalize endings to LF")
+  writeLineResults(outputPath, sourceLines)!
+  assert(readText(outputPath)! == "alpha\n\nbeta\n", "expected writeLineResults to normalize endings to LF")
 
   sourceBlob := readBlockStream(blobSourcePath, 2)!
-  writeBlobStream(blobOutputPath, sourceBlob)!
+  writeBlobResults(blobOutputPath, sourceBlob)!
   assertBlobContents(blobOutputPath, [0, 1, 2, 3, 254, 255])
 
   remove(emptyPath)!
@@ -170,4 +181,109 @@ export function testAll() {
     remove(executableSourcePath)!
     remove(executableCopyPath)!
   }
+}
+
+// Gives some text in blocks, and then fails.
+class FailingBlocks implements Stream<Result<readonly byte[], IoError>> {
+  blocks: string[]
+  let index: int = -1
+
+  next(): bool {
+    index += 1
+    return index <= blocks.length
+  }
+
+  value(): Result<readonly byte[], IoError> {
+    if index == blocks.length { return Failure(IoError.Interrupted) }
+    return Success(bytes(blocks[index]))
+  }
+}
+
+function bytes(text: string): readonly byte[] {
+  builder := BlobBuilder()
+  builder.writeString(text)
+  return builder.build()
+}
+
+function text(data: readonly byte[]): string => BlobReader(data).readString(long(data.length))
+
+// The items of a stream of lines, with failures by name.
+function shown(lines: Stream<Result<string, IoError>>): string {
+  let result = ""
+  for item of lines {
+    case item {
+      s: Success -> { result += "[${s.value}]" }
+      f: Failure -> { result += "!${f.error.name}" }
+    }
+  }
+  assert(!lines.next(), "expected the stream to stay at its end")
+  return result
+}
+
+function lines(blocks: string[]): Stream<Result<string, IoError>> =>
+  transformSuccesses<readonly byte[], string, IoError>(FailingBlocks { blocks }, blobStreamToLineStream)
+
+export function testAFailureIsTheLastItemAndHidesAPartialLine(): none {
+  assert(shown(lines(["one\ntw", "o\nthr"])) == "[one][two]!Interrupted", "expected whole lines, then the failure")
+  assert(shown(lines(["one\n"])) == "[one]!Interrupted", "expected a failure after a whole line")
+  assert(shown(lines([])) == "!Interrupted", "expected a failure at once")
+  upper := transformSuccesses<string, string, IoError>(lines(["a\nb\nc\n"]), (it) => Chain<string> { source: it }.filter((line) => line != "b").map<string>((line) => line + line))
+  assert(shown(upper) == "[aa][cc]!Interrupted", "expected chains to keep the failure")
+  first := transformSuccesses<string, string, IoError>(lines(["a\nb\n"]), (it) => Chain<string> { source: it }.take(1))
+  assert(shown(first) == "[a]", "expected no failure from what was not read")
+}
+
+export function testReadingThatFailsIsNotAPanic(): none {
+  if !exists("build/tests") { mkdir("build/tests")! }
+  path := artifactPath(".line-streams.unreadable.txt")
+  writeText(path, "one\ntwo\n")!
+  blocks := readBlockStream(path, 4)!
+  lines := readLineStream(path, 6)!
+  assert(blocks.next() && text(blocks.value()!) == "one\n", "expected the first block")
+  assert(lines.next() && lines.value()! == "one", "expected the first line")
+  makeUnreadable()
+  assert(blocks.next(), "expected an item")
+  case blocks.value() {
+    _: Success -> assert(false, "expected a failure"),
+    f: Failure -> assert(f.error == IoError.IsDirectory, "expected IsDirectory, got ${f.error.name}")
+  }
+  assert(!blocks.next(), "expected the failure to be the last item")
+  assert(shown(lines) == "!IsDirectory", "expected the failure instead of half a line")
+  remove(path)!
+}
+
+export function testWritingAFailedStreamReturnsItsFailure(): none {
+  if !exists("build/tests") { mkdir("build/tests")! }
+  path := artifactPath(".line-streams.failed.txt")
+  case writeLineResults(path, lines(["one\ntw"])) {
+    _: Success -> assert(false, "expected writing lines to fail"),
+    f: Failure -> assert(f.error == IoError.Interrupted, "expected the failure of the source")
+  }
+  assert(readText(path)! == "one\n", "expected what came before the failure")
+  failing := FailingBlocks { blocks: ["ab"] }
+  case writeBlobResults(path, failing) {
+    _: Success -> assert(false, "expected writing blocks to fail"),
+    f: Failure -> assert(f.error == IoError.Interrupted, "expected the failure of the source")
+  }
+  remove(path)!
+}
+
+export function testCompressesAFileStream(): none {
+  if !exists("build/tests") { mkdir("build/tests")! }
+  path := artifactPath(".line-streams.plain.txt")
+  packed := artifactPath(".line-streams.packed.gz")
+  writeText(path, "hello hello hello")!
+  writeBlobResults(packed, transformSuccesses<readonly byte[], readonly byte[], IoError>(readBlockStream(path, 4)!, (it) => GzipStream(it)))!
+  assert(text(gunzip(readBlob(packed)!)!) == "hello hello hello", "expected the compressed file to hold the text")
+  // A cut source must not look like a complete archive.
+  let failures = 0
+  let after = false
+  cut := transformSuccesses<readonly byte[], readonly byte[], IoError>(FailingBlocks { blocks: ["ab"] }, (it) => GzipStream(it))
+  for item of cut {
+    if failures > 0 { after = true }
+    if item.isFailure() { failures += 1 }
+  }
+  assert(failures == 1 && !after, "expected one failure, at the end")
+  remove(path)!
+  remove(packed)!
 }

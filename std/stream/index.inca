@@ -202,3 +202,51 @@ export function blobStreamToLineStream(source: Stream<readonly byte[]>): Stream<
   }
   return stream
 }
+
+// The successful items of a stream whose items can fail. It ends at the first
+// failure, and keeps its error.
+class Successes<T, E> implements Stream<T> {
+  source: Stream<Result<T, E>>
+  let current: T | none = none
+  let error: E | none = none
+
+  next(): bool {
+    if error != none || !source.next() { return false }
+    case source.value() {
+      s: Success -> { current = s.value }
+      f: Failure -> { error = f.error; return false }
+    }
+    return true
+  }
+
+  value(): T => current!
+}
+
+class TransformedSuccesses<T, U, E> implements Stream<Result<U, E>> {
+  source: Successes<T, E>
+  transformed: Stream<U>
+  let failed: bool = false
+
+  next(): bool {
+    if failed { return false }
+    more := transformed.next()
+    // What comes out as the source fails was made from only a part of it, such
+    // as half of a line, so the failure takes its place.
+    failed = source.error != none
+    return more || failed
+  }
+
+  value(): Result<U, E> {
+    if error := source.error { return Failure(error) }
+    return Success(transformed.value())
+  }
+}
+
+// Applies a transformation of plain streams to a stream whose items can fail,
+// as those of files and processes can:
+//   transformSuccesses<readonly byte[], string, IoError>(blocks, blobStreamToLineStream)
+// A failure in the source is the last item of the result.
+export function transformSuccesses<T, U, E>(source: Stream<Result<T, E>>, transform: (it: Stream<T>): Stream<U>): Stream<Result<U, E>> {
+  successes := Successes<T, E> { source }
+  return TransformedSuccesses<T, U, E> { source: successes, transformed: transform(successes) }
+}

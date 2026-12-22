@@ -2,7 +2,7 @@
 
 import { basename, resourcePath } from "std/path"
 import { Instant } from "std/time"
-import { blobStreamToLineStream } from "std/stream"
+import { blobStreamToLineStream, transformSuccesses } from "std/stream"
 
 export {
   EntryKind, FileInfo, IoError,
@@ -88,48 +88,51 @@ function normalizeStreamBlockSize(blockSize: int): int {
   return 65536
 }
 
-class BlockReadStream implements Stream<readonly byte[]> {
+// Reading can fail at any time, so each item is a Result. A failure is the last.
+class BlockReadStream implements Stream<Result<readonly byte[], IoError>> {
   file: Descriptor
   blockSize: int
-  let currentValue: readonly byte[] = []
+  let currentValue: Result<readonly byte[], IoError> = Success([])
 
   next(): bool {
     if !file.isOpen() { return false }
     chunk := readChunk(file.number, long(blockSize)) else {
-      panic("fs blob stream read failed: ${problem().name}")
+      currentValue = Failure(problem())
+      _ := file.close()
+      return true
     }
-    currentValue = chunk
+    currentValue = Success(chunk)
     if chunk.length == 0 { _ := file.close() }
     return chunk.length > 0
   }
 
-  value(): readonly byte[] => currentValue
+  value(): Result<readonly byte[], IoError> => currentValue
 }
 
-export function readBlockStream(path: string, blockSize: int = 65536): Result<Stream<readonly byte[]>, IoError> {
+export function readBlockStream(path: string, blockSize: int = 65536): Result<Stream<Result<readonly byte[], IoError>>, IoError> {
   try file := open(path, 0)
   return Success(BlockReadStream { file, blockSize: normalizeStreamBlockSize(blockSize) })
 }
 
-export function readBlobStream(path: string, blockSize: int = 65536): Result<Stream<readonly byte[]>, IoError> {
+export function readBlobStream(path: string, blockSize: int = 65536): Result<Stream<Result<readonly byte[], IoError>>, IoError> {
   return readBlockStream(path, blockSize)
 }
 
-export function readLineStream(path: string, blockSize: int = 65536): Result<Stream<string>, IoError> {
+export function readLineStream(path: string, blockSize: int = 65536): Result<Stream<Result<string, IoError>>, IoError> {
   try blocks := readBlockStream(path, blockSize)
-  return Success(blobStreamToLineStream(blocks))
+  return Success(transformSuccesses<readonly byte[], string, IoError>(blocks, blobStreamToLineStream))
 }
 
-export function readResourceBlockStream(path: string, blockSize: int = 65536): Result<Stream<readonly byte[]>, IoError> {
+export function readResourceBlockStream(path: string, blockSize: int = 65536): Result<Stream<Result<readonly byte[], IoError>>, IoError> {
   try resolved := resolveResourcePath(path)
   return readBlockStream(resolved, blockSize)
 }
 
-export function readResourceBlobStream(path: string, blockSize: int = 65536): Result<Stream<readonly byte[]>, IoError> {
+export function readResourceBlobStream(path: string, blockSize: int = 65536): Result<Stream<Result<readonly byte[], IoError>>, IoError> {
   return readResourceBlockStream(path, blockSize)
 }
 
-export function readResourceLineStream(path: string, blockSize: int = 65536): Result<Stream<string>, IoError> {
+export function readResourceLineStream(path: string, blockSize: int = 65536): Result<Stream<Result<string, IoError>>, IoError> {
   try resolved := resolveResourcePath(path)
   return readLineStream(resolved, blockSize)
 }
@@ -146,6 +149,29 @@ export function writeBlobStream(path: string, chunks: Stream<readonly byte[]>): 
 export function writeLineStream(path: string, lines: Stream<string>): Result<none, IoError> {
   try writer := open(path, 1)
   for line of lines {
+    try finished(writeLine(writer.number, line))
+  }
+  try writer.close()
+  return Success()
+}
+
+// The same for streams whose items can fail, such as those that the functions
+// above give. A failure ends the writing and is returned; what came before it
+// has been written.
+export function writeBlobResults(path: string, chunks: Stream<Result<readonly byte[], IoError>>): Result<none, IoError> {
+  try writer := open(path, 1)
+  for item of chunks {
+    try chunk := item
+    try finished(writeChunk(writer.number, chunk))
+  }
+  try writer.close()
+  return Success()
+}
+
+export function writeLineResults(path: string, lines: Stream<Result<string, IoError>>): Result<none, IoError> {
+  try writer := open(path, 1)
+  for item of lines {
+    try line := item
     try finished(writeLine(writer.number, line))
   }
   try writer.close()

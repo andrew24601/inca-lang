@@ -18,7 +18,7 @@ program imports is built, and it is rebuilt by the same rules.
 | `image` | Inca, with C around ImageIO and CoreGraphics, for macOS only |
 | `game` | doof's package with its C++ and Objective-C++, for macOS only |
 
-They have the API of doof's packages. Importing any other package reports that
+They have the API of doof's packages, but for the differences below. Importing any other package reports that
 it does not exist yet. The C parts are for macOS and Linux. Only macOS has been
 tested.
 
@@ -45,6 +45,18 @@ also holds the generic functions behind generated JSON, which are private.
   - The wake handler is called on the main thread when a timer comes due or
     something is posted, and only on macOS.
   - `onMain` takes the place of `callback.post`, `tryPost` and `dispatch`.
+- Streams of files and processes yield a `Result` for each item, as reading can
+  fail at any time. A failure is the last item. In doof it is a panic.
+  - `readLineStream`, `readBlockStream` and the other readers in `std/fs` give
+    a `Stream<Result<T, IoError>>`, and `stdoutStream` and `stderrStream` in
+    `std/os` a `Stream<Result<readonly byte[], string>>`. `nextStdoutChunk` and
+    `nextStderrChunk` return a `Result` too.
+  - `writeLineResults` and `writeBlobResults` write such streams, and return the
+    failure of the source. `writeLineStream` and `writeBlobStream` still take
+    plain ones.
+  - `transformSuccesses` in `std/stream` applies what works on plain streams,
+    such as `blobStreamToLineStream` or `GzipStream`, and passes a failure on.
+    What was made from a source that broke off is left out.
 - `std/os` keeps the pipes of one child process from reaching another, so
   a child sees the end of its input as soon as it is closed.
 - `File.readBytes` and similar calls hold at most 2 GB, the limit of an array.

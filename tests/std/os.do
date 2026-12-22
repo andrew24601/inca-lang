@@ -3,14 +3,16 @@ import { tempDirectory } from "std/path"
 import { Duration } from "std/time"
 import { Exec, ExecOptions, ExecResult, ProcessGroupMode, architecture, env, pid, platform, run } from "std/os"
 
+import function makeUnreadable(): none from "./unreadable.h" as make_unreadable
+
 function bytesToString(data: readonly byte[]): string {
   return BlobReader(data).readString(long(data.length))
 }
 
-function collectStream(stream: Stream<readonly byte[]>): readonly byte[] {
+function collectStream(stream: Stream<Result<readonly byte[], string>>): readonly byte[] {
   builder := BlobBuilder()
   for chunk of stream {
-    builder.writeBytes(chunk)
+    builder.writeBytes(chunk!)
   }
   return builder.build()
 }
@@ -249,4 +251,27 @@ export function testExecStdinPushAndStreaming(): none {
   assert(stdoutText.contains("alpha"), "expected stdout to include the first stdin write")
   assert(stdoutText.contains("beta"), "expected stdout to include the second stdin write")
   assert(stderrBytes.length == 0, "expected no stderr from cat")
+}
+
+export function testReadingOutputThatFailsIsNotAPanic(): none {
+  proc := Exec.spawn("/bin/sh", ["-c", "echo out; echo err >&2"])!
+  makeUnreadable()
+  let failures = 0
+  for item of proc.stdoutStream() {
+    case item {
+      _: Success -> assert(false, "expected no output"),
+      f: Failure -> { assert(f.error.contains("Failed to read stdout"), f.error); failures += 1 }
+    }
+  }
+  assert(failures == 1, "expected one failure, at the end")
+  assert(!proc.stdoutOpen(), "expected the failure to close the output")
+  case proc.nextStderrChunk() {
+    _: Success -> assert(false, "expected reading stderr to fail"),
+    f: Failure -> assert(f.error.contains("Failed to read stderr"), f.error)
+  }
+  case proc.nextStderrChunk() {
+    s: Success -> assert(s.value == none, "expected the end after the failure"),
+    f: Failure -> assert(false, f.error)
+  }
+  _ := proc.wait()
 }

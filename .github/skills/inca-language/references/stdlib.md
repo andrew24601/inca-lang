@@ -25,7 +25,7 @@ cli, console, log, archive or zstd.
 | `std/parse` | number/bool parsing |
 | `std/path` | path manipulation and well-known directories |
 | `std/random` | secure and seeded random sources |
-| `std/stream` | `Chain<T>` combinators, `blobStreamToLineStream` |
+| `std/stream` | `Chain<T>` combinators, `blobStreamToLineStream`, `transformSuccesses` |
 | `std/string` | formatting helpers, `StringBuilder`, `join`, `splitLines` |
 | `std/time` | durations, instants, dates, zones, stopwatches |
 
@@ -37,13 +37,23 @@ cli, console, log, archive or zstd.
 ```
 readText(path): Result<string, IoError>          writeText(path, content): Result<none, IoError>
 readBlob(path): Result<readonly byte[], IoError> writeBlob(path, data) / appendText / appendBlob
-readLineStream(path, blockSize = 65536): Result<Stream<string>, IoError>
-readBlobStream / readBlockStream(path, blockSize): Result<Stream<readonly byte[]>, IoError>
+readLineStream(path, blockSize = 65536): Result<Stream<Result<string, IoError>>, IoError>
+readBlobStream / readBlockStream(path, blockSize): Result<Stream<Result<readonly byte[], IoError>>, IoError>
 writeLineStream(path, lines: Stream<string>) / writeBlobStream(path, chunks)
+writeLineResults(path, lines: Stream<Result<string, IoError>>) / writeBlobResults(path, chunks)  // what the read streams give
 exists(path): bool   isFile(path): bool   isDirectory(path): bool
 metadata(path): Result<FileInfo, IoError>        readDir(path): Result<FileInfo[], IoError>
 mkdir / remove(path)   rename / exchange / copy / copyPermissions(source, dest): Result<none, IoError>
 readTextResource / readBlobResource / readResourceDir / readResource*Stream(path)  // relative to the program's resources
+```
+
+Unlike Doof, each item of a read stream is a `Result`; a failure is the last:
+
+```inca
+for item of readLineStream("input.log")! {
+  try line := item          // or: line := item else error { ... }
+  println(line)
+}
 ```
 
 `FileInfo { name, kind: EntryKind (.File/.Directory/.Symlink/.Other), size: long, modifiedAt: Instant }`.
@@ -61,7 +71,9 @@ most 2 GB.
 env(name): Result<string, string>   pid(): int   platform(): string   architecture(): string
 run(command, args = [], options = ExecOptions {}): Result<ExecResult, string>
 Exec.spawn(command, args, options): Result<Exec, string>
-  // stdoutStream(), nextStdoutChunk(), writeStdinText(s), closeStdin(), wait(): Result<int,string>, terminate(signal = 15)
+  // stdoutStream() / stderrStream(): Stream<Result<readonly byte[], string>>
+  // nextStdoutChunk() / nextStderrChunk(): Result<readonly byte[] | none, string>, none at the end
+  // writeStdinText(s), closeStdin(), wait(): Result<int,string>, terminate(signal = 15)
 ExecResult { exitCode: int, stdout: readonly byte[], stderr: readonly byte[], ... }
 ExecOptions { cwd, env, inheritEnv = true, withStdin = true, mergeStderrIntoStdout, inheritOutput, timeout: Duration | none, maxOutputBytes }
 ```
@@ -157,7 +169,16 @@ Helpers: `rollDie`, `rollDice`, `chance(source, num, den)`, `shuffle(items, sour
 ## std/stream
 
 `Chain<T> { source: stream }` with `filter`, `map`, `take`, `collect(): T[]`.
-`blobStreamToLineStream(blocks)`. Streams are lazy and single-pass; keep the
+`blobStreamToLineStream(blocks)` takes a plain `Stream<readonly byte[]>`. To use
+it, `GzipStream` or a `Chain` on a file or process stream, whose items are
+`Result`s, wrap it (the type arguments must be written out):
+
+```inca
+errors := transformSuccesses<string, string, IoError>(lines, (it) => Chain<string> { source: it }.filter((line) => line.contains("error")))
+writeLineResults("errors.log", errors)!
+```
+
+Streams are lazy and single-pass; keep the
 backing file alive until consumed.
 
 ## std/blob

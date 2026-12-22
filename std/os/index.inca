@@ -18,7 +18,8 @@ import isolated function _spawn(
   settings: int, maxOutputBytes: long, timeoutNanos: long
 ): long from "process.h" as inca_process_spawn
 import isolated function _free(process: long): none from "process.h" as inca_process_free
-// `none` at the end, or after an error, which leaves a message in _problem.
+// `none` at the end, or after an error, which leaves a message in _problem and
+// closes the output.
 import isolated function _next(process: long, stderr: bool): byte[] | none from "process.h" as inca_process_next
 import isolated function _isOpen(process: long, stderr: bool): bool from "process.h" as inca_process_is_open
 import isolated function _write(process: long, value: string): bool from "process.h" as inca_process_write
@@ -47,14 +48,13 @@ function finished(succeeded: bool): Result<none, string> {
 class NativeExecProcess {
   handle: long
 
-  nextStdoutChunk(): readonly byte[] | none => next(false)
-  nextStderrChunk(): readonly byte[] | none => next(true)
-  private next(stderr: bool): readonly byte[] | none {
+  // `none` at the end. A failure closes the output, so it comes only once.
+  next(stderr: bool): Result<readonly byte[] | none, string> {
     chunk := _next(handle, stderr) else {
-      if _problem() != "" { panic(_problem()) }
-      return none
+      if _problem() != "" { return Failure(_problem()) }
+      return Success(none)
     }
-    return chunk.drainToReadonly()
+    return Success(chunk.drainToReadonly())
   }
 
   writeStdinText(value: string): Result<none, string> {
@@ -135,34 +135,28 @@ isolated function spawnNative(command: string, args: string[], options: ExecOpti
   return Success(NativeExecProcess { handle })
 }
 
-class ExecStdoutStream implements Stream<readonly byte[]> {
+class ExecOutputStream implements Stream<Result<readonly byte[], string>> {
   process: NativeExecProcess
-  let currentValue: readonly byte[] = []
+  stderr: bool
+  let currentValue: Result<readonly byte[], string> = Success([])
 
   next(): bool {
-    chunk := this.process.nextStdoutChunk() else {
-      return false
+    case process.next(stderr) {
+      s: Success -> {
+        if chunk := s.value {
+          currentValue = Success(chunk)
+          return true
+        }
+        return false
+      }
+      f: Failure -> {
+        currentValue = Failure(f.error)
+        return true
+      }
     }
-    this.currentValue = chunk
-    return true
   }
 
-  value(): readonly byte[] => this.currentValue
-}
-
-class ExecStderrStream implements Stream<readonly byte[]> {
-  process: NativeExecProcess
-  let currentValue: readonly byte[] = []
-
-  next(): bool {
-    chunk := this.process.nextStderrChunk() else {
-      return false
-    }
-    this.currentValue = chunk
-    return true
-  }
-
-  value(): readonly byte[] => this.currentValue
+  value(): Result<readonly byte[], string> => currentValue
 }
 
 export class Exec {
@@ -181,25 +175,14 @@ export class Exec {
     }
   }
 
-  stdoutStream(): Stream<readonly byte[]> {
-    return ExecStdoutStream {
-      process: this.native
-    }
-  }
+  // Reading can fail at any time, so each item is a Result. A failure is the
+  // last.
+  stdoutStream(): Stream<Result<readonly byte[], string>> => ExecOutputStream { process: this.native, stderr: false }
+  stderrStream(): Stream<Result<readonly byte[], string>> => ExecOutputStream { process: this.native, stderr: true }
 
-  stderrStream(): Stream<readonly byte[]> {
-    return ExecStderrStream {
-      process: this.native
-    }
-  }
-
-  nextStdoutChunk(): readonly byte[] | none {
-    return this.native.nextStdoutChunk()
-  }
-
-  nextStderrChunk(): readonly byte[] | none {
-    return this.native.nextStderrChunk()
-  }
+  // `none` at the end of the output.
+  nextStdoutChunk(): Result<readonly byte[] | none, string> => this.native.next(false)
+  nextStderrChunk(): Result<readonly byte[] | none, string> => this.native.next(true)
 
   writeStdinText(value: string): Result<none, string> {
     return this.native.writeStdinText(value)

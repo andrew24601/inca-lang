@@ -277,7 +277,7 @@ inca_array *inca_process_next(int64_t handle, bool from_stderr) {
     return chunk;
   }
   if (count < 0) failed(from_stderr ? "Failed to read stderr" : "Failed to read stdout", errno);
-  else close_end(from);
+  close_end(from);
   INCA_RELEASE(chunk);
   return NULL;
 }
