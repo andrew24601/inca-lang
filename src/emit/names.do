@@ -26,6 +26,9 @@ export function globalName(key: string): string {
   return name
 }
 
+// A function generated alongside a declaration, such as its allocator.
+export function helperName(key: string, what: string): string => "${globalName(key)}_7${what}"
+
 function underscoreIsPlain(key: string, index: int): bool {
   if index + 1 >= key.length { return false }
   next := key[index + 1]

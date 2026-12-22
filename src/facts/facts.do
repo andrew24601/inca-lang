@@ -5,7 +5,7 @@
 // See spec/incremental-model.md.
 
 import { LayoutStore, Slot } from "../layout/layout"
-import { Declarations, FunctionDeclaration, ValueType } from "./declarations"
+import { Declarations, FunctionDeclaration, GlobalDeclaration, ValueType } from "./declarations"
 
 export class FieldFact {
   name: string
@@ -39,6 +39,10 @@ export class Facts {
   // Types used only by name, such as a local pointer. Needs no fact: the name
   // can change only when this module's own source does.
   named: Set<string> = []
+  carriers: Map<string, ValueType> = {}
+  globalFacts: Map<string, GlobalDeclaration> = {}
+  helpers: Set<string> = []
+  pointedCarriers: Set<string> = []
 
   mention(typeKey: string): none { named.add(typeKey) }
 
@@ -52,10 +56,35 @@ export class Facts {
     if seen := view.fields.find(=> it.name == name) { return seen }
     result := FieldFact { name, type_: field.type_, slot, mutable: field.mutable }
     view.fields.push(result)
-    // Reaching into an embedded struct requires its real size.
-    if field.type_.kind == .Struct { size(field.type_.name) }
+    use(field.type_)
     return result
   }
+
+  // Holding a value of this type. Anything stored in place needs its size.
+  use(type_: ValueType): none {
+    case type_.kind {
+      .Scalar | .Runtime -> { }
+      .Reference -> { mention(type_.name) }
+      .Struct -> { size(type_.name) }
+      .Carrier -> {
+        if carriers.has(type_.name) { return }
+        carriers.set(type_.name, type_)
+        if part := type_.value { use(part) }
+        if part := type_.error { use(part) }
+      }
+    }
+  }
+
+  global(key: string): none {
+    declaration := declarations.globals.get(key) else { recorded.set("global ${key}", "missing"); return }
+    recorded.set("global ${key}", describe(declaration.type_))
+    use(declaration.type_)
+    globalFacts.set(key, declaration)
+  }
+
+  // A function the owner of a declaration always generates. Its prototype
+  // follows from the declaration's kind, so it needs no fact of its own.
+  helper(prototype: string): none { helpers.add(prototype) }
 
   // Storing, copying or indexing a struct by value; allocating a class.
   size(typeKey: string): none {
@@ -117,7 +146,12 @@ export class Facts {
       recorded.set(fact, "missing")
       return none
     }
-    if !recorded.has(fact) { functionFacts.push(declaration) }
+    if !recorded.has(fact) {
+      functionFacts.push(declaration)
+      if self := declaration.self { mention(self.name) }
+      for param of declaration.params { useInSignature(param) }
+      if result := declaration.result { useInSignature(result) }
+    }
     let signature = if declaration.isolated_ then "isolated (" else "("
     for param of declaration.params { signature += "${describe(param)}, " }
     result := declaration.result
@@ -133,6 +167,13 @@ export class Facts {
     let text = ""
     for key of keys { text += "${key} = ${recorded.get(key)!}\n" }
     return text
+  }
+
+  // Types passed by pointer need only be declared.
+  private useInSignature(type_: ValueType): none {
+    if !type_.holdsStruct() { use(type_) }
+    else if type_.kind == .Struct { mention(type_.name) }
+    else { pointedCarriers.add(type_.name) }
   }
 
   private missing(fact: string): FieldFact | none {
@@ -153,13 +194,18 @@ export class Facts {
   // the single "trivial" fact is enough.
   private isTrivial(typeKey: string): bool {
     declaration := declarations.types.get(typeKey) else { return false }
-    for item of declaration.fields {
-      case item.type_.kind {
-        .Scalar -> { }
-        .Struct -> { if !isTrivial(item.type_.name) { return false } }
-        .Runtime | .Reference -> { return false }
-      }
-    }
+    return declaration.fields.every(=> isPlain(it.type_))
+  }
+
+  private isPlain(type_: ValueType): bool => case type_.kind {
+    .Scalar -> true
+    .Struct -> isTrivial(type_.name)
+    .Runtime | .Reference -> false
+    .Carrier -> isPlainPart(type_.value) && isPlainPart(type_.error)
+  }
+
+  private isPlainPart(part: ValueType | none): bool {
+    if type_ := part { return isPlain(type_) }
     return true
   }
 }

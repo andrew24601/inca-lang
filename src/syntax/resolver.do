@@ -1,4 +1,4 @@
-// Small, deterministic module-path resolver for the Doof compiler.
+// Small, deterministic module-path resolver for the compiler.
 // Sources already present in memory are preferred, then the resolver asks its
 // loader for a logical path and caches the answer. This keeps filesystem I/O
 // outside the compiler while allowing analysis to discover only transitive
@@ -44,18 +44,13 @@ export class ModuleResolver {
     base := if specifier.startsWith(".")
       then relativeBase(importer, specifier)
       else "/${specifier}"
-    exact := withExtension(base)
-    if base.endsWith(".do") { return exact }
-    if find(exact) != none { return exact }
-    barrel := "${base}/index.do"
-    if find(barrel) != none { return barrel }
-    return exact
+    if base.endsWith(".do") || base.endsWith(".inca") { return base }
+    // Prefer the importer's own extension, so mixed projects stay predictable.
+    extensions := if importer.endsWith(".inca") then [".inca", ".do"] else [".do", ".inca"]
+    for extension of extensions { if find(base + extension) != none { return base + extension } }
+    for extension of extensions { if find("${base}/index${extension}") != none { return "${base}/index${extension}" } }
+    return base + extensions[0]
   }
-}
-
-function withExtension(path: string): string {
-  if path.endsWith(".do") { return path }
-  return "${path}.do"
 }
 
 function relativeBase(importer: string, specifier: string): string {

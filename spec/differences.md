@@ -5,7 +5,7 @@ may not exist under both names.
 
 ## Not supported
 
-These parse, and will be reported as "not supported" once there is a checker:
+These parse, and are reported as "not supported":
 
 - actors (`Actor<T>`, `retire`). There is no plan to add them.
 - `async`, `Promise<T>`
@@ -26,6 +26,18 @@ These parse, and will be reported as "not supported" once there is a checker:
   treats an omitted one as `none`.)
 - An exported binding may omit its type only when its initializer is a literal
   or a construction.
+
+## Evaluation and arguments
+
+- Operands and arguments are evaluated strictly left to right, and each keeps
+  the value it had when it was evaluated. In doof, C++ decides the order.
+- An argument cannot change during a call. Doof passes strings and structs as
+  C++ references, so `holder.replace(holder.name)` can see its own parameter
+  change when it assigns `name`. Inca keeps the original value alive instead.
+- Shifts use the low 5 bits of the count (6 for `long`), and integer overflow
+  wraps.
+
+`tests/samples/order` shows these cases.
 
 ## Unchanged on purpose
 

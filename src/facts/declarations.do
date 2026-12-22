@@ -4,7 +4,8 @@
 //
 // A declaration's key is "<module path without extension>:<name>".
 
-import { FieldRequest, LayoutOptions, LayoutStore, TypeKind } from "../layout/layout"
+import { globalName } from "../emit/names"
+import { FieldRequest, LayoutOptions, LayoutStore, TypeKind, alignUp } from "../layout/layout"
 
 export enum ValueKind {
   // A C type of known size; `name` is its spelling.
@@ -15,12 +16,41 @@ export enum ValueKind {
   Reference,
   // A struct stored in place; `name` is the struct key.
   Struct,
+  // A generated tagged struct for an optional or a Result; `name` is its C
+  // name, which spells out its contents. Every module defines the ones it uses.
+  Carrier,
 }
 
 export class ValueType {
   kind: ValueKind
   name: string
   size: int = 8
+  // Carriers only. A missing part holds no value, as in Result<none, E>.
+  optional_: bool = false
+  value: ValueType | none = none
+  error: ValueType | none = none
+
+  // Whether the C type depends on the layout of some user struct. Those are
+  // passed by pointer, because modules can hold different views of them.
+  holdsStruct(): bool {
+    if kind == .Struct { return true }
+    if part := value && part.holdsStruct() { return true }
+    if part := error && part.holdsStruct() { return true }
+    return false
+  }
+}
+
+// The brackets "_4", "_5" and "_6" never occur in other generated names, so
+// different contents always give different names.
+export function optionalCarrier(value: ValueType): ValueType =>
+  ValueType { kind: .Carrier, name: "inca_optional_4${carrierPart(value)}_6", size: 0, optional_: true, value }
+
+export function resultCarrier(value: ValueType | none, error: ValueType | none): ValueType =>
+  ValueType { kind: .Carrier, name: "inca_result_4${carrierPart(value)}_5${carrierPart(error)}_6", size: 0, value, error }
+
+function carrierPart(type_: ValueType | none): string {
+  if part := type_ { return if part.kind == .Reference || part.kind == .Struct then globalName(part.name) else part.name }
+  return "none"
 }
 
 export function scalar(name: string, size: int): ValueType => ValueType { kind: .Scalar, name, size }
@@ -48,13 +78,21 @@ export class EnumDeclaration {
 
 export class FunctionDeclaration {
   key: string
+  // The receiver of a method, passed first and always by pointer.
+  self: ValueType | none = none
   params: ValueType[] = []
   result: ValueType | none = none
   // Declared in source, never inferred.
   isolated_: bool = false
 }
 
+export class GlobalDeclaration {
+  key: string
+  type_: ValueType
+}
+
 export class Declarations {
+  globals: Map<string, GlobalDeclaration> = {}
   types: Map<string, TypeDeclaration> = {}
   enums: Map<string, EnumDeclaration> = {}
   functions: Map<string, FunctionDeclaration> = {}
@@ -85,17 +123,42 @@ function placeWithContents(
   path.push(key)
   let requests: FieldRequest[] = []
   for field of declaration.fields {
-    let size = field.type_.size
-    let align = size
-    if field.type_.kind == .Struct {
-      placeWithContents(field.type_.name, declarations, store, options, placed, path)
-      inner := store.types.get(field.type_.name)!
-      size = inner.capacity
-      align = inner.align
-    }
-    requests.push(FieldRequest { name: field.name, size, align })
+    placeStructsIn(field.type_, declarations, store, options, placed, path)
+    space := spaceFor(field.type_, store)
+    requests.push(FieldRequest { name: field.name, size: space.size, align: space.align })
   }
   store.placeType(key, declaration.kind, requests, options)
   placed.add(key)
   _ := path.pop()
+}
+
+function placeStructsIn(
+  type_: ValueType, declarations: Declarations, store: LayoutStore, options: LayoutOptions, placed: Set<string>, path: string[],
+): none {
+  if type_.kind == .Struct { placeWithContents(type_.name, declarations, store, options, placed, path) }
+  if part := type_.value { placeStructsIn(part, declarations, store, options, placed, path) }
+  if part := type_.error { placeStructsIn(part, declarations, store, options, placed, path) }
+}
+
+export class Space { size: int; align: int }
+
+// Follows C's rules for the carrier struct the header emitter writes: a bool,
+// then the value, or a union of the value and the error.
+export function spaceFor(type_: ValueType, store: LayoutStore): Space {
+  if type_.kind == .Struct {
+    layout := store.types.get(type_.name)!
+    return Space { size: layout.capacity, align: layout.align }
+  }
+  if type_.kind != .Carrier { return Space { size: type_.size, align: type_.size } }
+  let size = 0
+  let align = 1
+  for item of [type_.value, type_.error] {
+    if part := item {
+      space := spaceFor(part, store)
+      if space.size > size { size = space.size }
+      if space.align > align { align = space.align }
+    }
+  }
+  if size == 0 { return Space { size: 1, align: 1 } }
+  return Space { size: align + alignUp(size, align), align }
 }

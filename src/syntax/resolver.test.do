@@ -41,10 +41,19 @@ export function testLoadsCandidatesOnDemandAndCachesThem(): none {
 
   Assert.equal(resolver.resolve("/main.do", "./lib"), "/lib/index.do")
   Assert.equal(resolver.resolve("/main.do", "./lib"), "/lib/index.do")
-  Assert.equal(requested.length, 2)
-  Assert.equal(requested[0], "/lib.do")
-  Assert.equal(requested[1], "/lib/index.do")
+  Assert.equal("${requested}", "[/lib.do, /lib.inca, /lib/index.do]")
   Assert.equal(resolver.find("/lib/index.do") != none, true)
+}
+
+export function testPrefersTheImportersExtension(): none {
+  resolver := ModuleResolver { sources: [
+    SourceFile { path: "/a.do", source: "" }, SourceFile { path: "/a.inca", source: "" }, SourceFile { path: "/b.do", source: "" },
+  ], loader: noSourceLoader }
+
+  Assert.equal(resolver.resolve("/main.do", "./a"), "/a.do")
+  Assert.equal(resolver.resolve("/main.inca", "./a"), "/a.inca")
+  Assert.equal(resolver.resolve("/main.inca", "./b"), "/b.do")
+  Assert.equal(resolver.resolve("/main.inca", "./missing"), "/missing.inca")
 }
 
 export function testRecordsLoaderFailuresSeparatelyFromMissingSources(): none {
