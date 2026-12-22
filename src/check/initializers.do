@@ -6,7 +6,7 @@
 import { GlobalInfo, Program } from "./program"
 import {
   ArrayValue, AsOptional, BinaryNode, CheckedDefault, CheckedModule, Construct, Convert, EnumValue, GlobalValue, JoinText,
-  MakeResult, Node, NoneValue, ScalarLiteral, TextLiteral, UnaryNode,
+  MakeResult, Node, NoneValue, ScalarLiteral, TextLiteral, UnaryNode, Recast, Widen, LambdaNode, MapValue,
 } from "./tree"
 
 export function checkInitializers(program: Program, modules: CheckedModule[]): none {
@@ -17,15 +17,11 @@ export function checkInitializers(program: Program, modules: CheckedModule[]): n
     for key, items of module.fieldDefaults { defaults.set(key, items) }
   }
   rules := Rules { constants, defaults, visiting: [] }
-  for module of program.modules {
-    checked := modules.find(=> it.path == module.path) else { continue }
-    for global of checked.globals {
+  for module of modules {
+    for global of module.globals {
       if rules.literal(global.value) { continue }
-      for _, entity of module.own {
-        if info := entity as GlobalInfo && info.key == global.key {
-          program.error(module, info.span, "A module value must be built from literals; do this work in main() or a function it calls")
-        }
-      }
+      info := program.globals.get(global.key)!
+      program.error(info.module, info.span, "A module value must be built from literals; do this work in main() or a function it calls")
     }
   }
 }
@@ -48,6 +44,10 @@ class Rules {
     n: BinaryNode -> literal(n.left) && literal(n.right)
     n: Convert -> literal(n.value)
     n: AsOptional -> literal(n.value)
+    n: Recast -> literal(n.value)
+    n: Widen -> literal(n.value)
+    n: LambdaNode -> n.captures.length == 0 && n.this_ == none
+    n: MapValue -> n.keys.every(=> literal(it)) && n.values.every(=> literal(it))
     n: JoinText -> n.parts.every(=> literal(it))
     n: ArrayValue -> n.elements.every(=> literal(it))
     n: MakeResult -> if value := n.value then literal(value) else true

@@ -1,0 +1,218 @@
+// Bytes as numbers and text.
+
+import { EncodingError, Endian, TextEncoding } from "./types"
+export { EncodingError, Endian, TextEncoding } from "./types"
+
+import isolated function resize(bytes: byte[], length: int): none from "bytes.h" as inca_blob_resize
+import isolated function store(bytes: byte[], position: int, value: long, width: int, little: bool): none from "bytes.h" as inca_blob_store
+import isolated function storeArray(bytes: byte[], position: int, value: readonly byte[]): none from "bytes.h" as inca_blob_store_array
+import isolated function storeText(bytes: byte[], position: int, value: string): none from "bytes.h" as inca_blob_store_text
+import isolated function load(bytes: readonly byte[], position: int, width: int, little: bool): long from "bytes.h" as inca_blob_load
+import isolated function textAt(bytes: readonly byte[], position: int, length: int): string from "bytes.h" as inca_blob_text
+import isolated function find(bytes: readonly byte[], position: int, candidates: readonly byte[]): int from "bytes.h" as inca_blob_find
+import isolated function floatBits(value: float): long from "bytes.h" as inca_blob_float_bits
+import isolated function doubleBits(value: double): long from "bytes.h" as inca_blob_double_bits
+import isolated function floatFrom(bits: long): float from "bytes.h" as inca_blob_float
+import isolated function doubleFrom(bits: long): double from "bytes.h" as inca_blob_double
+import isolated function encode(value: string, encoding: int, lossy: bool): byte[] from "text.h" as inca_text_encode
+import isolated function decode(bytes: readonly byte[], position: int, length: int, encoding: int, lossy: bool): string from "text.h" as inca_text_decode
+// 0 if the last call to one of those two succeeded.
+import isolated function status(): int from "text.h" as inca_text_status
+
+readonly MOST = 2147483647L
+
+function problem(): EncodingError => case status() {
+  1 -> EncodingError.InvalidData
+  2 -> EncodingError.UnrepresentableCharacter
+  _ -> EncodingError.OutputTooLarge
+}
+
+// A count or position as an index, which arrays limit to the size of an int.
+function size(value: long, what: string): int {
+  if value < 0L { panic("blob ${what} must not be negative") }
+  if value > MOST { panic("blob ${what} exceeds the supported blob size") }
+  return int(value)
+}
+
+function aligned(position: int, width: long): long {
+  if width <= 0L { panic("blob alignment width must be positive") }
+  rest := long(position) % width
+  return if rest == 0L then long(position) else long(position) + (width - rest)
+}
+
+export class BlobBuilder {
+  private bytes: byte[] = []
+  private let at: int = 0
+  private little: bool
+
+  isolated static constructor(size: long = 0L, endianness: Endian = .LittleEndian): BlobBuilder {
+    if size < 0L { panic("blob builder size must not be negative") }
+    builder := BlobBuilder { little: endianness == .LittleEndian }
+    if size <= MOST { builder.bytes.reserve(int(size)) }
+    return builder
+  }
+
+  isolated getPosition(): long => long(at)
+  isolated length(): long => long(bytes.length)
+
+  isolated setPosition(position: long): none {
+    end := size(position, "position")
+    if bytes.length < end { resize(bytes, end) }
+    at = end
+  }
+
+  isolated align(width: long): none { setPosition(aligned(at, width)) }
+
+  // Makes room for `width` bytes and moves past them. Returns where they start.
+  private advance(width: long): int {
+    start := at
+    setPosition(long(at) + width)
+    return start
+  }
+
+  isolated writeZeroes(length: long): none {
+    count := size(length, "writeZeroes length")
+    start := advance(long(count))
+    for index of start..<start + count { bytes[index] = byte(0) }
+  }
+
+  private number(value: long, width: int): none { store(bytes, advance(long(width)), value, width, little) }
+
+  private within(value: long, least: long, most: long, operation: string): long {
+    if value < least || value > most { panic("blob ${operation} value is outside the supported range") }
+    return value
+  }
+
+  isolated writeByte(value: byte): none { number(long(value), 1) }
+  isolated writeSignedByte(value: int): none { number(within(long(value), -128L, 127L, "writeSignedByte"), 1) }
+  isolated writeBool(value: bool): none { number(if value then 1L else 0L, 1) }
+  isolated writeShort(value: int): none { number(within(long(value), -32768L, 32767L, "writeShort"), 2) }
+  isolated writeUnsignedShort(value: int): none { number(within(long(value), 0L, 65535L, "writeUnsignedShort"), 2) }
+  isolated writeInt(value: int): none { number(long(value), 4) }
+  isolated writeUnsignedInt(value: long): none { number(within(value, 0L, 4294967295L, "writeUnsignedInt"), 4) }
+  isolated writeLong(value: long): none { number(value, 8) }
+  isolated writeFloat(value: float): none { number(floatBits(value), 4) }
+  isolated writeDouble(value: double): none { number(doubleBits(value), 8) }
+  isolated writeBytes(value: readonly byte[]): none { storeArray(bytes, advance(long(value.length)), value) }
+  isolated writeString(value: string): none { storeText(bytes, advance(long(value.length)), value) }
+
+  // Returns how many bytes that took. Writes nothing on failure.
+  isolated writeText(value: string, encoding: TextEncoding = .Utf8): Result<int, EncodingError> {
+    encoded := encode(value, encoding.value, false)
+    if status() != 0 { return Failure(problem()) }
+    writeBytes(encoded.cloneReadonly())
+    return Success(encoded.length)
+  }
+
+  // Writes "?" for what the encoding cannot represent.
+  isolated writeTextLossy(value: string, encoding: TextEncoding = .Utf8): int {
+    encoded := encode(value, encoding.value, true)
+    writeBytes(encoded.cloneReadonly())
+    return encoded.length
+  }
+
+  // Everything written so far. The builder is empty afterwards.
+  isolated build(): readonly byte[] {
+    at = 0
+    return bytes.drainToReadonly()
+  }
+}
+
+export class BlobReader {
+  data: readonly byte[]
+  private let at: int = 0
+  private little: bool
+
+  isolated static constructor(data: readonly byte[], endianness: Endian = .LittleEndian): BlobReader =>
+    BlobReader { data, little: endianness == .LittleEndian }
+
+  isolated getPosition(): long => long(at)
+  isolated length(): long => long(data.length)
+  isolated remaining(): long => long(data.length - at)
+
+  isolated setPosition(position: long): none {
+    if position < 0L || position > long(data.length) {
+      panic("blob reader position ${position} is outside the blob bounds (length ${data.length})")
+    }
+    at = int(position)
+  }
+
+  // Moves past `width` bytes, which must exist. Returns where they start.
+  private advance(width: long, operation: string): int {
+    start := at
+    check(width, operation)
+    at += int(width)
+    return start
+  }
+
+  private check(width: long, operation: string): none {
+    if width > remaining() {
+      panic("blob ${operation} would read beyond the end of the blob at position ${at} (need ${width} bytes, length ${data.length})")
+    }
+  }
+
+  private count(length: long, what: string): long {
+    if length < 0L { panic("blob ${what} length must not be negative") }
+    return length
+  }
+
+  isolated peekByte(): byte {
+    check(1L, "peekByte")
+    return data[at]
+  }
+
+  isolated skip(length: long): none { _ := advance(count(length, "skip"), "skip") }
+  isolated align(width: long): none { _ := advance(aligned(at, width) - long(at), "align") }
+
+  private unsigned(width: int, operation: string): long => load(data, advance(long(width), operation), width, little)
+  // Moves the sign bit to the top and back.
+  private signed(width: int, operation: string): long => (unsigned(width, operation) << (64 - width * 8)) >> (64 - width * 8)
+
+  isolated readByte(): byte => data[advance(1L, "readByte")]
+  isolated readSignedByte(): int => int(signed(1, "readSignedByte"))
+  isolated readBool(): bool => readByte() != byte(0)
+  isolated readShort(): int => int(signed(2, "readShort"))
+  isolated readUnsignedShort(): int => int(unsigned(2, "readUnsignedShort"))
+  isolated readInt(): int => int(signed(4, "readInt"))
+  isolated readUnsignedInt(): long => unsigned(4, "readUnsignedInt")
+  isolated readLong(): long => unsigned(8, "readLong")
+  isolated readFloat(): float => floatFrom(unsigned(4, "readFloat"))
+  isolated readDouble(): double => doubleFrom(unsigned(8, "readDouble"))
+
+  isolated readBytes(length: long): readonly byte[] {
+    start := advance(count(length, "read"), "readBytes")
+    return data.slice(start, at)
+  }
+
+  isolated readString(length: long): string {
+    start := advance(count(length, "read"), "readString")
+    return textAt(data, start, at - start)
+  }
+
+  // Stays where it is on failure.
+  isolated readText(length: long, encoding: TextEncoding = .Utf8): Result<string, EncodingError> {
+    start := advance(count(length, "read"), "readText")
+    text := decode(data, start, at - start, encoding.value, false)
+    if status() != 0 {
+      at = start
+      return Failure(problem())
+    }
+    return Success(text)
+  }
+
+  isolated readTextLossy(length: long, encoding: TextEncoding = .Utf8): string {
+    start := advance(count(length, "read"), "readTextLossy")
+    return decode(data, start, at - start, encoding.value, true)
+  }
+
+  // The position of the first of these bytes, without moving.
+  isolated findNextAny(candidates: readonly byte[]): long | none {
+    found := find(data, at, candidates)
+    return if found < 0 then none else long(found)
+  }
+}
+
+export function decodeUtf8(data: readonly byte[]): Result<string, EncodingError> {
+  reader := BlobReader(data)
+  return reader.readText(long(data.length), .Utf8)
+}

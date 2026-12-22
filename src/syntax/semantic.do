@@ -25,4 +25,6 @@ export class SourceFile {
   // Physical location for debug information. The logical path stays
   // authoritative for imports and diagnostics.
   physicalPath: string = ""
+  // Function bodies are left out; see `declarationsOnly`.
+  stub: bool = false
 }

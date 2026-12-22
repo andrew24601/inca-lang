@@ -3,6 +3,7 @@
 // Every expression knows its type, conversions are explicit, and names are
 // resolved, so the emitter makes no language decisions.
 
+import { Unit } from "./units"
 import { Type } from "./types"
 
 export class Local {
@@ -12,6 +13,8 @@ export class Local {
   type_: Type
   mutable: bool = false
   parameter: bool = false
+  // Changed by, or visible to, a lambda: it lives in a cell they all share.
+  let shared: bool = false
 }
 
 // Text is a complete C literal.
@@ -35,7 +38,11 @@ export class ProgramCall { type_: Type; key: string; receiver: Node | none; args
 export class RuntimeCall { type_: Type; name: string; args: Node[]; located: bool = false; line: int = 0 }
 export class ArrayPush { type_: Type; array: Node; value: Node }
 export class ArrayPop { type_: Type; array: Node }
+// `Kind.fromName(...)` and `Kind.fromValue(...)`.
+export class EnumLookup { type_: Type; what: string; value: Node }
 export class ArrayFind { type_: Type; array: Node; value: Node; contains: bool }
+// `call` calls `callback`.
+export class CatchPanic { type_: Type; callback: Node; call: ValueCall }
 export class PanicCall { type_: Type; message: Node; line: int }
 
 export class SetField { name: string; value: Node }
@@ -63,18 +70,43 @@ export class Coalesce { type_: Type; value: Node; present: Local; result: Node; 
 export class Chain { type_: Type; receiver: Node; present: Local; body: Node }
 export class AsOptional { type_: Type; value: Node }
 
+// The same C representation under another type.
+export class Recast { type_: Type; value: Node }
+// Puts a value into a mixed union.
+export class Widen { type_: Type; value: Node }
+// Whether a number converts to `target` and back unchanged.
+export class NumberFits { type_: Type; value: Node; target: Type }
+export class MakeWeak { type_: Type; value: Node }
+// `T | none`, or `Result<T, none>` to tell expired from absent.
+export class ReadWeak { type_: Type; value: Node }
+
+// Steps to run before a value exists.
+export class BlockValue { type_: Type; steps: Step[]; value: Node }
+// `value` is evaluated when the lambda is made; without one, the enclosing
+// function's local is copied, or shared if it can change.
+export class Capture { local: Local; value: Node | none = none }
+export class LambdaNode { type_: Type; params: Local[]; captures: Capture[]; this_: Type | none; body: Step[] }
+export class ValueCall { type_: Type; callee: Node; args: Node[] }
+
+// A set is a map whose keys have no values.
+export class MapValue { type_: Type; keys: Node[]; values: Node[] }
+export enum MapAction { Has, Get, Set, Delete }
+export class MapCall { type_: Type; action: MapAction; map: Node; args: Node[] }
+export class ArraySort { type_: Type; array: Node; compare: Node }
+
 export type Node =
   ScalarLiteral | TextLiteral | NoneValue | EnumValue | LocalValue | ThisValue | GlobalValue | FieldValue | IndexValue |
-  PayloadValue | RangeValue | RangeBound | ProgramCall | RuntimeCall | ArrayPush | ArrayPop | ArrayFind | PanicCall |
+  PayloadValue | RangeValue | RangeBound | ProgramCall | RuntimeCall | ArrayPush | ArrayPop | EnumLookup | ArrayFind | PanicCall | CatchPanic |
   Construct | MakeResult | ArrayValue | Convert | ToText | JoinText | UnaryNode | BinaryNode | Equality | IsAbsent |
-  ShortCircuit | Choice | CaseValue | Unwrap | Coalesce | Chain | AsOptional
+  ShortCircuit | Choice | CaseValue | Unwrap | Coalesce | Chain | AsOptional | Recast |
+  Widen | NumberFits | MakeWeak | ReadWeak | BlockValue | LambdaNode | ValueCall | MapValue | MapCall | ArraySort
 
 // One `&&` operand of a condition: a plain test, or a binding that holds when
 // its value is present.
 export class Clause { value: Node; binding: Local | none = none }
 
-export enum PatternKind { Any, Equal, Between, Absent, Present, Success, Failure }
-export class PatternTest { kind: PatternKind; low: Node | none = none; high: Node | none = none; inclusive: bool = true }
+export enum PatternKind { Any, Equal, Between, Absent, Present, Success, Failure, Is }
+export class PatternTest { kind: PatternKind; low: Node | none = none; high: Node | none = none; inclusive: bool = true; type_: Type | none = none }
 export class CaseValueArm { tests: PatternTest[]; binding: Local | none; value: Node }
 export class CaseArmStep { tests: PatternTest[]; binding: Local | none; body: Step[] }
 
@@ -89,12 +121,13 @@ export class CaseStep { subject: Node; local: Local; arms: CaseArmStep[] }
 export class While { id: int; clauses: Clause[]; body: Step[]; update: Step[]; then_: Step[] }
 export class ForRange { id: int; local: Local; range: Node; body: Step[]; then_: Step[] }
 export class ForArray { id: int; local: Local; array: Node; body: Step[]; then_: Step[] }
+export class ForMap { id: int; key: Local; value: Local | none; map: Node; body: Step[]; then_: Step[] }
 export class Return { value: Node | none }
 export class Leave { loop: int; again: bool }
 export class Group { body: Step[] }
 
 export type Step =
-  Declare | Evaluate | Assign | Update | If | Guard | CaseStep | While | ForRange | ForArray | Return | Leave | Group
+  Declare | Evaluate | Assign | Update | If | Guard | CaseStep | While | ForRange | ForArray | ForMap | Return | Leave | Group
 
 export class CheckedFunction {
   key: string
@@ -113,10 +146,18 @@ export class CheckedModule {
   // Module path without extension; also the first half of declaration keys.
   path: string
   file: string
+  // One instance of a generic declaration, in a C file of its own.
+  instance: bool = false
+  // Its body is C, so it is an adapter and nothing else.
+  native_: bool = false
+  // Its C from an earlier build is still right, so bodies were not checked.
+  reused: bool = false
+  unit: Unit
   let functions: CheckedFunction[] = []
   // Defaults of fields by type key, and of parameters by function key.
   fieldDefaults: Map<string, CheckedDefault[]> = {}
   paramDefaults: Map<string, CheckedDefault[]> = {}
+  destructors: Map<string, Step[]> = {}
   let globals: CheckedGlobal[] = []
   let types: Type[] = []
 }

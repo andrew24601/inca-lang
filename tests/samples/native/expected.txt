@@ -1,0 +1,10 @@
+5
+true
+4
+hello world x2
+none
+value
+6
+18
+10
+exit 0

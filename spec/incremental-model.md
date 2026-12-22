@@ -55,3 +55,46 @@ The store is saved only after a successful build.
   different views passed by value could disagree.
 - Offsets, sizes and alignments are asserted in the header at compile time.
 - Everything is compiled with `-fno-strict-aliasing`.
+
+## Reusing checked modules
+
+A unit is a module, or one instance of a generic. While a unit is checked and
+emitted, every question it asks about other declarations is recorded
+(`src/check/units.do`). The next build answers the same questions again
+(`src/check/answers.do`) and reuses the unit's C file if no answer changed.
+
+| Question | Asked by |
+|---|---|
+| `declared`, `imports` | every module, about how its own declarations and imports resolve |
+| `template` | using a generic |
+| `member` | naming a field, method or static |
+| `shape`, `required` | destructuring; constructing |
+| `variant`, `variants`, `texts` | naming a variant; an exhaustive `case`; `.value` |
+| `hashable`, `conforms` | map keys; use as an interface |
+| `implementors` | an exhaustive `case` over an interface |
+| `fact` | emitting C; one for each recorded fact |
+
+Rules:
+
+- `@caller` is filled in by the caller, so the answers about a function, a
+  field or a class tell such a default apart from an ordinary one. The default
+  of an ordinary one stays with its owner and is not part of any answer.
+- A question must cover everything the code that asked it looked at. Covering
+  more only causes extra checking. Covering less is a bug that leaves stale C.
+- A changed file is always checked. An unchanged one is loaded without its
+  function bodies, which are read again only if it needs checking.
+- `implementors` and `fact` can only be answered once all types and layouts are
+  known. Units for which one changed are then checked in a second pass.
+- A reused unit also lists the generic instances it needs, since nothing else
+  would ask for them.
+- If the program has an error, or something relied on turns out differently, no
+  file has been touched yet. The build starts again from the full sources, which
+  also gives messages their exact positions.
+
+`units.txt` (questions, fingerprints of the answers, units) and `sources.txt`
+(declarations) hold this between builds. `units.txt` is deleted before the first
+generated file changes and written last, so an interrupted build is followed by
+a full one. So is a change of compiler.
+
+Files are recognized by size and modification time. Answers are compared by
+64-bit fingerprints.

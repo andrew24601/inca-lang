@@ -4,7 +4,7 @@ import { ClassInfo, FunctionInfo, GlobalInfo, Program } from "../check/program"
 import { Type } from "../check/types"
 import {
   Declarations, EnumDeclaration, FieldDeclaration, FunctionDeclaration, GlobalDeclaration, TypeDeclaration, ValueType,
-  optionalCarrier, reference, resultCarrier, runtimePointer, scalar, structValue,
+  anyValue, optionalCarrier, reference, resultCarrier, runtimePointer, scalar, structValue,
 } from "../facts/declarations"
 
 // `none` for types that hold no value.
@@ -19,6 +19,11 @@ export function storage(type_: Type): ValueType | none => case type_.kind {
   .Char -> scalar("uint32_t", 4)
   .String -> runtimePointer("inca_string")
   .Array -> runtimePointer("inca_array")
+  .Map | .Set -> runtimePointer("inca_map")
+  .Function -> runtimePointer("inca_function")
+  .Weak -> runtimePointer("inca_weak")
+  .Interface -> runtimePointer("inca_object")
+  .Union -> if type_.isObject() then runtimePointer("inca_object") else anyValue()
   .Range -> scalar("inca_range", 8)
   .Class -> reference(type_.key)
   .Struct -> structValue(type_.key)
@@ -36,7 +41,7 @@ function optionalStorage(value: ValueType | none): ValueType | none {
 
 // Whether an absent value of this optional type is a null pointer.
 export function isNullable(type_: Type): bool =>
-  type_.kind == .Optional && (storage(type_)?.kind ?? .Scalar) != .Carrier
+  type_.kind == .Weak || type_.kind == .Optional && (storage(type_)?.kind ?? .Scalar) != .Carrier
 
 export function buildDeclarations(program: Program): Declarations {
   declarations := Declarations {}
@@ -45,11 +50,18 @@ export function buildDeclarations(program: Program): Declarations {
     declarations.enums.set(key, EnumDeclaration { key, variants: enum_.declaration.variants.map((variant): string => variant.name) })
   }
   for key, function_ of program.functions { declarations.functions.set(key, functionDeclaration(function_)) }
-  for module of program.modules {
-    for _, entity of module.own {
-      if global := entity as GlobalInfo {
-        if type_ := global.type_ { if stored := storage(type_) { declarations.globals.set(global.key, GlobalDeclaration { key: global.key, type_: stored }) } }
-      }
+  for key, global of program.globals {
+    if type_ := global.type_ { if stored := storage(type_) { declarations.globals.set(key, GlobalDeclaration { key, type_: stored }) } }
+  }
+  for key, interface_ of program.interfaces {
+    declarations.implementors.set(key, program.implementors(interface_.type_))
+    self := storage(interface_.type_)
+    for field of interface_.fields {
+      type_ := storage(field.type_) else { continue }
+      getter := "${key}.${field.name}.get"
+      declarations.functions.set(getter, FunctionDeclaration { key: getter, self, params: [], result: type_ })
+      setter := "${key}.${field.name}.set"
+      if field.mutable { declarations.functions.set(setter, FunctionDeclaration { key: setter, self, params: [type_], result: none }) }
     }
   }
   return declarations
@@ -69,6 +81,6 @@ function functionDeclaration(function_: FunctionInfo): FunctionDeclaration {
   let params: ValueType[] = []
   for param of function_.params { if type_ := storage(param.type_) { params.push(type_) } }
   let self: ValueType | none = none
-  if owner := function_.owner && !function_.static_ { self = storage(owner.type_) }
+  if type_ := function_.self { self = storage(type_) }
   return FunctionDeclaration { key: function_.key, self, params, result: storage(function_.result), isolated_: function_.declaration.isolated_ }
 }

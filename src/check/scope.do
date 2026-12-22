@@ -1,7 +1,7 @@
 // Shared state while checking one function body.
 
-import { SourceSpan } from "../syntax/ast"
-import { ClassInfo, Module, Program } from "./program"
+import { SourceSpan, TypeAnnotation } from "../syntax/ast"
+import { Bindings, ClassInfo, Module, Program } from "./program"
 import { Local, Node, ScalarLiteral } from "./tree"
 import { Type, simple, typeName } from "./types"
 
@@ -16,7 +16,16 @@ export class Body {
   // The class whose members are visible without `this`.
   class_: ClassInfo | none = none
   hasThis: bool = false
-  result: Type
+  // The function being checked, as `Class.method` for methods.
+  name: string = "<module>"
+  // Not known yet while a lambda's result is being inferred.
+  let result: Type
+  let inferring: bool = false
+  bindings: Bindings = {}
+  // The body a lambda is written in, and what the lambda uses from it.
+  outer: Body | none = none
+  captures: Local[] = []
+  let usesThis: bool = false
   // Innermost last.
   scopes: Map<string, Local>[] = []
   loops: LoopScope[] = []
@@ -30,12 +39,26 @@ export class Body {
     return ScalarLiteral { type_: simple(.Unknown), text: "0" }
   }
 
+  // Stands in for an expression whose problem is already reported.
+  unknown(): Node => ScalarLiteral { type_: simple(.Unknown), text: "0" }
+
   unsupported(span: SourceSpan, what: string): Node => bad(span, "${what} not supported yet")
+
+  // The function this is in, looking out of lambdas.
+  functionName(): string => outer?.functionName() ?? name
 
   open(): none { scopes.push({}) }
   close(): none { _ := scopes.pop() }
 
+  resolve(annotation: TypeAnnotation): Type => program.resolveType(annotation, module, bindings)
+
+  useThis(): none {
+    usesThis = true
+    if enclosing := outer { enclosing.useThis() }
+  }
+
   freshId(): int {
+    if enclosing := outer { return enclosing.freshId() }
     nextId += 1
     return nextId
   }
@@ -59,7 +82,11 @@ export class Body {
       if local := scopes[index].get(name) { return local }
       index -= 1
     }
-    return none
+    enclosing := outer else { return none }
+    local := enclosing.find(name) else { return none }
+    if local.mutable { local.shared = true }
+    if !captures.some(=> it.id == local.id) { captures.push(local) }
+    return local
   }
 
   mismatch(span: SourceSpan, actual: Type, expected: Type): Node =>

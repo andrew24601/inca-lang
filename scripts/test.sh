@@ -6,11 +6,19 @@ cd "$root"
 logs=$(mktemp -d "${TMPDIR:-/tmp}/inca-test.XXXXXX")
 trap 'rm -rf "$logs"' EXIT
 
-groups="unit layouts runtime samples"
+# The samples and the benchmark both run this compiler.
+doof build . >"$logs/build" 2>&1 || { cat "$logs/build"; exit 1; }
+
+groups="unit layouts runtime samples std incremental random selfhost selftests"
 doof test . >"$logs/unit" 2>&1 & unit=$!
 scripts/test-layouts.sh >"$logs/layouts" 2>&1 & layouts=$!
 scripts/test-runtime.sh >"$logs/runtime" 2>&1 & runtime=$!
-scripts/test-samples.sh >"$logs/samples" 2>&1 & samples=$!
+INCA_SKIP_BUILD=1 scripts/test-samples.sh >"$logs/samples" 2>&1 & samples=$!
+INCA_SKIP_BUILD=1 INCA_TEST_JOBS=4 scripts/test-std.sh >"$logs/std" 2>&1 & std=$!
+INCA_BENCH_COMPILER="$root/build/inca" scripts/bench.sh 200 >"$logs/incremental" 2>&1 & incremental=$!
+INCA_SKIP_BUILD=1 INCA_TEST_JOBS=4 scripts/test-incremental.sh 60 "$(date +%j)" >"$logs/random" 2>&1 & random=$!
+INCA_SKIP_BUILD=1 scripts/self-host.sh >"$logs/selfhost" 2>&1 & selfhost=$!
+scripts/test-self.sh >"$logs/selftests" 2>&1 & selftests=$!
 
 failed=""
 for group in $groups; do

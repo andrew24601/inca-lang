@@ -63,7 +63,7 @@ export class Facts {
   // Holding a value of this type. Anything stored in place needs its size.
   use(type_: ValueType): none {
     case type_.kind {
-      .Scalar | .Runtime -> { }
+      .Scalar | .Runtime | .Any -> { }
       .Reference -> { mention(type_.name) }
       .Struct -> { size(type_.name) }
       .Carrier -> {
@@ -148,7 +148,7 @@ export class Facts {
     }
     if !recorded.has(fact) {
       functionFacts.push(declaration)
-      if self := declaration.self { mention(self.name) }
+      if self := declaration.self { useInSignature(self) }
       for param of declaration.params { useInSignature(param) }
       if result := declaration.result { useInSignature(result) }
     }
@@ -158,6 +158,27 @@ export class Facts {
     signature += ") " + (if result == none then "none" else describe(result!))
     recorded.set(fact, signature)
     return declaration
+  }
+
+  // Repeats a question by the name it was recorded under.
+  ask(fact: string): string {
+    space := fact.indexOf(" ")
+    subject := fact.substring(space + 1)
+    let dot = subject.length - 1
+    while dot > 0 && subject[dot] != '.' { dot -= 1 }
+    case fact.substring(0, space) {
+      "field" -> { _ := field(subject.substring(0, dot), subject.substring(dot + 1)) }
+      "variant" -> { _ := variant(subject.substring(0, dot), subject.substring(dot + 1)) }
+      "global" -> { global(subject) }
+      "size" -> { size(subject) }
+      "trivial" -> { _ := trivial(subject) }
+      "required" -> { _ := required(subject) }
+      "variants" -> { _ := variants(subject) }
+      "implementors" -> { _ := implementors(subject) }
+      "function" -> { _ := function_(subject) }
+      _ -> { panic("unknown fact ${fact}") }
+    }
+    return recorded.get(fact)!
   }
 
   // The record as text, independent of the order questions were asked in.
@@ -200,7 +221,7 @@ export class Facts {
   private isPlain(type_: ValueType): bool => case type_.kind {
     .Scalar -> true
     .Struct -> isTrivial(type_.name)
-    .Runtime | .Reference -> false
+    .Runtime | .Reference | .Any -> false
     .Carrier -> isPlainPart(type_.value) && isPlainPart(type_.error)
   }
 

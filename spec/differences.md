@@ -10,7 +10,12 @@ These parse, and are reported as "not supported":
 - actors (`Actor<T>`, `retire`). There is no plan to add them.
 - `async`, `Promise<T>`
 - generated `toSerialObject` / `fromSerialValue`, and `.metadata`
-- `<tag/>` calls, `Stream<T>`, and `...Source` field inclusion
+- `<tag/>` calls, and `...Source` field inclusion
+- static interface members, static fields of generic
+  classes, defaults on interface methods, spread, and top-level statements
+- `import class`
+- `as` on a `Result`
+- `Result.unwrapOr`
 
 `isolated` and `async` are likely to return, without actors. Until then:
 
@@ -27,6 +32,12 @@ These parse, and are reported as "not supported":
 - An exported binding may omit its type only when its initializer is a literal
   or a construction.
 
+## Modules
+
+- Module paths start from the entry file's folder, not from a package. A
+  relative import may leave that folder; messages then show the file as
+  `../lib/a.inca`.
+
 ## Evaluation and arguments
 
 - Operands and arguments are evaluated strictly left to right, and each keeps
@@ -39,6 +50,49 @@ These parse, and are reported as "not supported":
 
 `tests/samples/order` shows these cases.
 
+## Types
+
+- `readonly` fields and bindings make their collections read-only all the way
+  in, as in doof. Inca does not yet reject one that holds a class with `let`
+  fields, or change the arguments of a generic class.
+- A generic body is checked once for each set of type arguments it is used
+  with, not on its own. An unused generic function is not checked, and an
+  operation is allowed if every type actually used supports it.
+- Elements of different types do not make a union by themselves:
+  `xs: (int | string)[] := [1, "a"]` needs its annotation.
+- Looping over a mutable array, map or set visits the elements it had when the
+  loop began.
+
+- `catchPanic` works as in doof, but objects held by the calls that a panic
+  abandons are never freed, and their destructors do not run.
+- The error bound by `value := result else error { }` is `E | none` when the
+  success value can itself be `none`, as `none` also reaches the block.
+
+## C imports
+
+    import function hypotenuse(a: double, b: double): double from "<math.h>" as hypot
+    import function greet(name: string): string from "greet.h"
+
+- A quoted header is found relative to the importing file, and a `.c` file with
+  the same name beside it is compiled into the program. Without `from`, the
+  function is declared from its Inca signature.
+- Numbers, `bool`, `char` and enums pass as their C types. A `string` argument
+  is a `const char *` lent for the call. A returned `const char *` is copied, so
+  C keeps ownership; NULL is `none`, or an empty string if the type has no
+  `none`. Collections and functions pass as pointers from `inca.h`.
+- A C function may return an `inca_string *` or `inca_array *` that it made; the
+  caller takes it over. NULL is `none` when the type allows that.
+  `INCA_STRING_OF(text)->length` is the length of a lent string, which may
+  contain zeros.
+- A generic import, such as `function sin<T: float | double>(x: T): T from
+  "<tgmath.h>"`, calls the same C name for every type, so that name should be a
+  type-generic macro.
+- Structs, classes and other unions cannot cross.
+- Only one generated file includes the header. Editing the header or its `.c`
+  file recompiles them; editing a header that those include does not, so use a
+  clean build after that.
+- `INCA_LDFLAGS` adds linker flags.
+
 ## Unchanged on purpose
 
 Interfaces stay closed-world: a `case` that names every implementor is
@@ -48,5 +102,10 @@ implementors; ordinary calls through the interface do not.
 ## Representation
 
 - Classes are reference counted. Cycles leak unless broken with `weak`.
+- A union of classes and interfaces is one pointer. Any other union is a type
+  id and a value, with structs kept in a separate object.
+- Each generic instance is a C file of its own, and so is each interface's
+  dispatch. A new implementor recompiles the dispatch and the `case`s that name
+  every implementor, and not the callers.
 - An enum variant's C value is chosen by the layout store. The declared backing
   value is data, read through the owning module.

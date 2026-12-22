@@ -1,0 +1,95 @@
+export {
+  formatFixed,
+  formatGrouped,
+  formatPercent,
+  ordinal,
+  plural,
+  pluralWord,
+  signed,
+  zeroPad,
+} from "./format"
+
+// Collects text. Appending extends the text in place, so it takes time in
+// proportion to what is added.
+export class StringBuilder {
+  private let text: string = ""
+
+  isolated static constructor(): StringBuilder => StringBuilder {}
+  isolated append(value: string): none { text += value }
+  isolated appendLine(value: string = ""): none { text += value; text += "\n" }
+  isolated length(): int => text.length
+  // Text grows by itself. This exists for code shared with doof.
+  isolated reserve(capacity: int): none { }
+  isolated clear(): none { text = "" }
+  isolated drainToString(): string {
+    result := text
+    text = ""
+    return result
+  }
+}
+
+export isolated function join(values: readonly string[], separator: string = ""): string {
+  builder := StringBuilder()
+  let first = true
+  for value of values {
+    if !first {
+      builder.append(separator)
+    }
+    builder.append(value)
+    first = false
+  }
+  return builder.drainToString()
+}
+
+export isolated function splitLines(value: string): readonly string[] {
+  let lines: string[] = []
+  let lineStart = 0
+  let index = 0
+  while index < value.length {
+    character := value.charAt(index)
+    if character == '\n' || character == '\r' {
+      lines.push(value.substring(lineStart, index))
+      if character == '\r' && index + 1 < value.length && value.charAt(index + 1) == '\n' {
+        index += 1
+      }
+      lineStart = index + 1
+    }
+    index += 1
+  }
+  if lineStart < value.length {
+    lines.push(value.slice(lineStart))
+  }
+  return lines.drainToReadonly()
+}
+
+export isolated function formatByteRadix(value: byte, radix: int): string {
+  return formatLongRadix(long(value), radix)
+}
+
+export isolated function formatIntRadix(value: int, radix: int): string {
+  return formatLongRadix(long(value), radix)
+}
+
+export isolated function formatLongRadix(value: long, radix: int): string {
+  if radix < 2 || radix > 36 {
+    panic("radix must be between 2 and 36")
+  }
+
+  if value == 0L {
+    return "0"
+  }
+
+  digits := "0123456789abcdefghijklmnopqrstuvwxyz"
+  negative := value < 0L
+  let remaining = if negative then value else -value
+  radixLong := long(radix)
+  let output = ""
+
+  while remaining != 0L {
+    digit := int(-(remaining % radixLong))
+    output = digits.substring(digit, digit + 1) + output
+    remaining = remaining \ radixLong
+  }
+
+  return if negative then "-" + output else output
+}

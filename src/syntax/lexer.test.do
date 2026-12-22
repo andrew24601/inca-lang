@@ -1,7 +1,6 @@
 import { Assert as EditorAssert } from "std/assert"
 import { Assert } from "std/assert"
 import { Lexer, TokenType, charTokenValue, isContextualKeyword, isNumericLiteral, tokenValue } from "./lexer"
-import isolated function codePointToUtf8(value: int): string from "doof_runtime.hpp" as doof::char_to_utf8
 
 function types(source: string): TokenType[] {
   return Lexer { source }.tokenize().map(=> it.kind)
@@ -94,8 +93,8 @@ export function testPositionsAndValues(): none {
 }
 
 export function testUnicodeCharacterLiteralsAreSingleTokens(): none {
-  accent := codePointToUtf8(233)
-  face := codePointToUtf8(128578)
+  accent := "é"
+  face := "🙂"
   source := "'" + accent + "' '" + face + "'"
   tokens := Lexer { source }.tokenize()
   assertTypes(tokens.map(=> it.kind), [TokenType.CharLiteral, TokenType.CharLiteral, TokenType.EndOfFile])
@@ -106,8 +105,8 @@ export function testUnicodeCharacterLiteralsAreSingleTokens(): none {
 }
 
 export function testStringEscapeDecodingPreservesUnicodeBytes(): none {
-  accent := codePointToUtf8(233)
-  face := codePointToUtf8(128578)
+  accent := "é"
+  face := "🙂"
   source := "\"" + accent + "\\r\\n" + face + "\""
   tokens := Lexer { source }.tokenize()
   Assert.equal(tokenValue(tokens[0], source), accent + "\r\n" + face)

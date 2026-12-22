@@ -16,6 +16,8 @@ export enum ValueKind {
   Reference,
   // A struct stored in place; `name` is the struct key.
   Struct,
+  // `inca_any`: a mixed union, which knows what it holds.
+  Any,
   // A generated tagged struct for an optional or a Result; `name` is its C
   // name, which spells out its contents. Every module defines the ones it uses.
   Carrier,
@@ -55,6 +57,7 @@ function carrierPart(type_: ValueType | none): string {
 
 export function scalar(name: string, size: int): ValueType => ValueType { kind: .Scalar, name, size }
 export function runtimePointer(name: string): ValueType => ValueType { kind: .Runtime, name }
+export function anyValue(): ValueType => ValueType { kind: .Any, name: "inca_any", size: 16 }
 export function reference(key: string): ValueType => ValueType { kind: .Reference, name: key }
 export function structValue(key: string): ValueType => ValueType { kind: .Struct, name: key, size: 0 }
 
@@ -149,7 +152,7 @@ export function spaceFor(type_: ValueType, store: LayoutStore): Space {
     layout := store.types.get(type_.name)!
     return Space { size: layout.capacity, align: layout.align }
   }
-  if type_.kind != .Carrier { return Space { size: type_.size, align: type_.size } }
+  if type_.kind != .Carrier { return Space { size: type_.size, align: if type_.size > 8 then 8 else type_.size } }
   let size = 0
   let align = 1
   for item of [type_.value, type_.error] {

@@ -21,7 +21,118 @@ static bool is(inca_string *s, const char *expected) {
   return same;
 }
 
+// Orders tens only, so units show whether equal elements kept their order.
+static int32_t by_tens(inca_function *f, const void *a, const void *b) {
+  (void)f;
+  return *(const int32_t *)a / 10 - *(const int32_t *)b / 10;
+}
+
+static void test_sort(void) {
+  inca_array *numbers = inca_array_new(&inca_element_int, 0);
+  for (int32_t i = 0; i < 1000; i++) { int32_t n = (i * 37 % 100) * 10 + i / 100; inca_array_push(numbers, &n); }
+  inca_array_sort(numbers, NULL, by_tens);
+  const int32_t *sorted = numbers->data;
+  for (int32_t i = 1; i < 1000; i++) CHECK(sorted[i - 1] < sorted[i]);
+  inca_release(numbers);
+}
+
+static void test_maps(void) {
+  // Adding and deleting at random must match a plain table.
+  static bool present[512];
+  static int64_t values[512];
+  inca_map *map = inca_map_new(&inca_element_int, &inca_element_long, 0);
+  uint32_t random = 1;
+  int32_t count = 0;
+  for (int step = 0; step < 100000; step++) {
+    random = random * 1664525u + 1013904223u;
+    int32_t key = (int32_t)(random >> 16) % 512;
+    if ((random >> 8 & 3) == 0) {
+      inca_map_delete(map, &key);
+      count -= present[key];
+      present[key] = false;
+    } else {
+      int64_t value = step;
+      inca_map_put(map, &key, &value);
+      count += !present[key];
+      present[key] = true;
+      values[key] = step;
+    }
+  }
+  inca_map *copy = inca_map_clone(map);
+  for (int32_t key = 0; key < 512; key++) {
+    int64_t *found = inca_map_find(map, &key), *copied = inca_map_find(copy, &key);
+    CHECK((found != NULL) == present[key] && (copied != NULL) == present[key]);
+    CHECK(!found || (*found == values[key] && *copied == values[key]));
+  }
+  inca_array *keys = inca_map_keys(map);
+  CHECK(keys->length == count);
+  inca_release(keys);
+  inca_map *moved = inca_map_drain(map);
+  int32_t slots = 0;
+  for (int32_t i = 0; i < moved->used; i++) slots += inca_map_key(moved, i) != NULL;
+  CHECK(slots == count && map->used == 0);
+  inca_release(map);
+  inca_release(copy);
+  inca_release(moved);
+
+  // Keys and values are counted, and entries keep the order they were added in.
+  inca_map *texts = inca_map_new(&inca_element_string, &inca_element_string, 0);
+  for (int round = 0; round < 3; round++) {
+    inca_string *key = inca_append(INCA_TEXT(hello), INCA_TEXT(comma));
+    inca_string *value = inca_append(INCA_TEXT(ell), INCA_TEXT(comma));
+    inca_map_put(texts, &key, &value);
+    key = INCA_TEXT(ell);
+    value = INCA_TEXT(hello);
+    inca_map_put(texts, &key, &value);
+  }
+  CHECK(is(inca_map_text(texts), "{hello,: ell,, ell: hello}"));
+  inca_release(texts);
+}
+
+static void test_weak(void) {
+  node *target = inca_new(&node_type, sizeof(node));
+  target->next = NULL;
+  inca_weak *first = inca_weak_of(target), *second = inca_weak_of(target);
+  node *held = inca_weak_get(first);
+  CHECK(held == target && inca_weak_alive(second));
+  inca_release(held);
+  inca_release(target);
+  CHECK(!inca_weak_alive(first) && inca_weak_get(second) == NULL);
+  inca_release(first);
+  inca_release(second);
+  CHECK(inca_weak_alive(NULL) && inca_weak_get(NULL) == NULL);
+}
+
+static void test_any(void) {
+  int32_t number = 7;
+  int64_t wide = 7;
+  inca_string *text = inca_append(INCA_TEXT(hello), INCA_TEXT(comma));
+  inca_string *same = inca_append(INCA_TEXT(hello), INCA_TEXT(comma));
+  inca_any a = inca_any_of(&inca_element_int, &number), b = inca_any_of(&inca_element_long, &wide);
+  inca_any c = inca_any_of(&inca_element_string, &text), d = inca_any_of(&inca_element_string, &same);
+  CHECK(inca_any_equal(a, a) && !inca_any_equal(a, b) && !inca_any_equal(a, c));
+  CHECK(inca_any_equal(c, d) && inca_any_hash(c) == inca_any_hash(d));
+  CHECK(is(inca_any_text(a), "7") && is(inca_any_text(c), "hello,"));
+  inca_any_release(c);
+  inca_any_release(d);
+}
+
+static void test_fits(void) {
+  CHECK(inca_long_fits(255, 'b') && !inca_long_fits(256, 'b') && !inca_long_fits(-1, 'b'));
+  CHECK(inca_long_fits(INT32_MIN, 'i') && !inca_long_fits((int64_t)INT32_MAX + 1, 'i'));
+  CHECK(inca_long_fits(1 << 24, 'f') && !inca_long_fits((1 << 24) + 1, 'f'));
+  CHECK(!inca_long_fits(INT64_MAX, 'd') && !inca_long_fits(INT64_MAX, 'f'));
+  CHECK(inca_double_fits(-3.0, 'i') && !inca_double_fits(0.5, 'i') && !inca_double_fits(9223372036854775808.0, 'l'));
+  CHECK(!inca_double_fits(0.0 / 0.0, 'i') && !inca_double_fits(0.1, 'f'));
+}
+
 int main(void) {
+  test_sort();
+  test_maps();
+  test_weak();
+  test_any();
+  test_fits();
+
   // Appending to a literal copies it; appending to an unshared string reuses it.
   inca_string *s = inca_append(INCA_TEXT(hello), INCA_TEXT(comma));
   CHECK(INCA_TEXT(hello)->length == 5);

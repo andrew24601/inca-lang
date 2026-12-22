@@ -1,0 +1,69 @@
+export readonly PI = 3.141592653589793
+export readonly TAU = 6.283185307179586
+export readonly E = 2.718281828459045
+
+export import isolated function abs<T: int | long | float | double>(x: T): T from "numbers.h" as inca_abs
+export isolated function min<T: int | long | float | double>(a: T, b: T): T => if b < a then b else a
+export isolated function max<T: int | long | float | double>(a: T, b: T): T => if a < b then b else a
+
+export isolated function clamp<T: int | long | float | double>(x: T, lo: T, hi: T): T {
+    if lo > hi {
+        panic("clamp lower bound must not exceed upper bound")
+    }
+    return if x < lo then lo else if hi < x then hi else x
+}
+
+export import isolated function sin<T: float | double>(x: T): T from "<tgmath.h>" as sin
+export import isolated function cos<T: float | double>(x: T): T from "<tgmath.h>" as cos
+export import isolated function tan<T: float | double>(x: T): T from "<tgmath.h>" as tan
+export import isolated function asin<T: float | double>(x: T): T from "<tgmath.h>" as asin
+export import isolated function acos<T: float | double>(x: T): T from "<tgmath.h>" as acos
+export import isolated function atan<T: float | double>(x: T): T from "<tgmath.h>" as atan
+export import isolated function atan2<T: float | double>(y: T, x: T): T from "<tgmath.h>" as atan2
+export import isolated function sqrt<T: float | double>(x: T): T from "<tgmath.h>" as sqrt
+export import isolated function cbrt<T: float | double>(x: T): T from "<tgmath.h>" as cbrt
+export import isolated function pow<T: float | double>(base: T, exponent: T): T from "<tgmath.h>" as pow
+export import isolated function exp<T: float | double>(x: T): T from "<tgmath.h>" as exp
+export import isolated function expm1<T: float | double>(x: T): T from "<tgmath.h>" as expm1
+export import isolated function log<T: float | double>(x: T): T from "<tgmath.h>" as log
+export import isolated function log1p<T: float | double>(x: T): T from "<tgmath.h>" as log1p
+export import isolated function floor<T: float | double>(x: T): T from "<tgmath.h>" as floor
+export import isolated function ceil<T: float | double>(x: T): T from "<tgmath.h>" as ceil
+export import isolated function round<T: float | double>(x: T): T from "<tgmath.h>" as round
+export import isolated function trunc<T: float | double>(x: T): T from "<tgmath.h>" as trunc
+export import isolated function hypot<T: float | double>(x: T, y: T): T from "<tgmath.h>" as hypot
+export import isolated function log2<T: float | double>(x: T): T from "<tgmath.h>" as log2
+export import isolated function log10<T: float | double>(x: T): T from "<tgmath.h>" as log10
+export import isolated function copysign<T: float | double>(magnitude: T, sign: T): T from "<tgmath.h>" as copysign
+export import isolated function isnan<T: float | double>(x: T): bool from "<tgmath.h>" as isnan
+export import isolated function isinf<T: float | double>(x: T): bool from "<tgmath.h>" as isinf
+export import isolated function isfinite<T: float | double>(x: T): bool from "<tgmath.h>" as isfinite
+
+export function radians(degrees: double): double => degrees * (PI / 180.0)
+
+export function degrees(radiansValue: double): double => radiansValue * (180.0 / PI)
+
+export function lerp(a: double, b: double, t: double): double => a + (b - a) * t
+
+export function approxEqual(a: double, b: double, tolerance: double = 0.000001): bool {
+    if tolerance < 0.0 {
+        panic("approxEqual tolerance must not be negative")
+    }
+    if a == b {
+        return true
+    }
+    return abs(a - b) <= tolerance
+}
+
+export import isolated function fmod<T: float | double>(x: T, y: T): T from "<tgmath.h>" as fmod
+
+export function mod(x: double, y: double): double {
+    if y <= 0.0 || !isfinite(y) {
+        panic("mod divisor must be finite and greater than zero")
+    }
+    return fmod(fmod(x, y) + y, y)
+}
+
+export function wrapRadians(angle: double): double {
+    return mod(angle + PI, TAU) - PI
+}

@@ -32,13 +32,89 @@ enum { MAX_DROP_DEPTH = 500 };
 static int drop_depth = 0;
 static inca_object *waiting = NULL;
 
+// Weak references by the object they watch.
+static inca_weak **watchers = NULL;
+static size_t watcher_buckets = 0, watcher_count = 0;
+
+static inca_weak **watcher_bucket(const inca_object *target) {
+  return &watchers[((uintptr_t)target >> 4) * UINT64_C(0x9e3779b97f4a7c15) >> 20 & (watcher_buckets - 1)];
+}
+
+static void unwatch(inca_weak *weak) {
+  inca_weak **link = watcher_bucket(weak->target);
+  while (*link != weak) link = &(*link)->next;
+  *link = weak->next;
+  weak->target->refs &= ~INCA_WATCHED;
+  weak->target = NULL;
+  if (--watcher_count == 0) {
+    free(watchers);
+    watchers = NULL;
+    watcher_buckets = 0;
+  }
+}
+
+static void drop_weak(void *object) {
+  inca_weak *weak = object;
+  if (weak->target) unwatch(weak);
+}
+static const inca_type weak_type = {"weak", drop_weak};
+
+static inca_weak *watcher_of(const inca_object *target) {
+  inca_weak *weak = *watcher_bucket(target);
+  while (weak->target != target) weak = weak->next;
+  return weak;
+}
+
+inca_weak *inca_weak_of(void *pointer) {
+  inca_object *target = pointer;
+  if (!target) return NULL;
+  if (target->refs & INCA_WATCHED) {
+    inca_weak *weak = watcher_of(target);
+    inca_retain(weak);
+    return weak;
+  }
+  if (watcher_count >= watcher_buckets) {
+    size_t old_buckets = watcher_buckets;
+    inca_weak **old = watchers;
+    watcher_buckets = old_buckets ? old_buckets * 2 : 16;
+    watchers = checked_alloc(calloc(watcher_buckets, sizeof *watchers));
+    for (size_t i = 0; i < old_buckets; i++) {
+      for (inca_weak *weak = old[i], *next; weak; weak = next) {
+        next = weak->next;
+        inca_weak **bucket = watcher_bucket(weak->target);
+        weak->next = *bucket;
+        *bucket = weak;
+      }
+    }
+    free(old);
+  }
+  inca_weak *weak = inca_new(&weak_type, sizeof *weak);
+  inca_weak **bucket = watcher_bucket(target);
+  weak->target = target;
+  weak->next = *bucket;
+  *bucket = weak;
+  watcher_count++;
+  target->refs |= INCA_WATCHED;
+  return weak;
+}
+
+// A destructor may lend the object out, but the count must come back to this.
+#define DYING ((uint64_t)1 << 32)
+
 static void destroy_now(inca_object *object) {
-  if (object->type->drop) object->type->drop(object);
+  if (object->type->drop) {
+    object->refs = DYING;
+    object->type->drop(object);
+    if ((object->refs & INCA_COUNT) != DYING) inca_panic("<runtime>", 0, "A destructor kept its object alive");
+    if (object->refs & INCA_WATCHED) unwatch(watcher_of(object));
+  }
   inca_live_objects--;
   free(object);
 }
 
 void inca_destroy(inca_object *object) {
+  // Gone for weak references from this moment, even if freed later.
+  if (object->refs & INCA_WATCHED) unwatch(watcher_of(object));
   if (drop_depth >= MAX_DROP_DEPTH) {
     object->refs = (uint64_t)(uintptr_t)waiting;
     waiting = object;
@@ -56,16 +132,41 @@ void inca_destroy(inca_object *object) {
   drop_depth--;
 }
 
-_Noreturn void inca_panic(const char *file, int32_t line, const char *message) {
+static _Thread_local inca_catcher *catching;
+// Something was abandoned by a caught panic, so not everything can be freed.
+static bool abandoned;
+
+void inca_catch(inca_catcher *catcher) {
+  catcher->outer = catching;
+  catcher->drop_depth = drop_depth;
+  catching = catcher;
+}
+void inca_uncatch(inca_catcher *catcher) { catching = catcher->outer; }
+
+static _Noreturn void stop(const char *file, int32_t line, const char *prefix, const char *message, int64_t length) {
+  inca_catcher *catcher = catching;
+  if (catcher) {
+    int64_t before = (int64_t)strlen(prefix);
+    char *text = checked_alloc(malloc((size_t)(before + length) + 1));
+    memcpy(text, prefix, (size_t)before);
+    memcpy(text + before, message, (size_t)length);
+    catcher->message = inca_text_sized(text, before + length);
+    free(text);
+    drop_depth = catcher->drop_depth;
+    catching = catcher->outer;
+    abandoned = true;
+    longjmp(catcher->jump, 1);
+  }
   fflush(stdout);
-  fprintf(stderr, "panic: %s:%d: %s\n", file, line, message);
+  fprintf(stderr, "panic: %s:%d: %s%.*s\n", file, line, prefix, (int)length, message);
   abort();
 }
 
+_Noreturn void inca_panic(const char *file, int32_t line, const char *message) {
+  stop(file, line, "", message, (int64_t)strlen(message));
+}
 _Noreturn void inca_panic_text(const char *file, int32_t line, const char *prefix, const inca_string *message) {
-  fflush(stdout);
-  fprintf(stderr, "panic: %s:%d: %s%.*s\n", file, line, prefix, (int)message->length, message->bytes);
-  abort();
+  stop(file, line, prefix, message->bytes, message->length);
 }
 
 // ---- Strings ---------------------------------------------------------------
@@ -241,6 +342,8 @@ inca_string *inca_pad_end(const inca_string *s, int32_t length, uint32_t fill) {
 
 inca_string *inca_text_bool(bool value) { return value ? new_string("true", 4) : new_string("false", 5); }
 static inca_string *from_buffer(const char *buffer) { return new_string(buffer, (int64_t)strlen(buffer)); }
+inca_string *inca_text_from(const char *bytes) { return bytes ? from_buffer(bytes) : NULL; }
+inca_string *inca_text_sized(const void *bytes, int64_t length) { return new_string(bytes, length); }
 inca_string *inca_text_long(int64_t value) {
   char buffer[32];
   snprintf(buffer, sizeof buffer, "%lld", (long long)value);
@@ -422,24 +525,355 @@ SCALAR_ELEMENT(double, double)
 SCALAR_ELEMENT(char, uint32_t)
 static inca_string *text_byte(const void *p) { return inca_text_int(*(const uint8_t *)p); }
 static inca_string *text_string(const void *p) { return shared(*(inca_string *const *)p); }
-static inca_string *text_array(const void *p) { return inca_array_text(*(inca_array *const *)p); }
-static void retain_pointer(const void *p) { inca_retain(*(void *const *)p); }
-static void release_pointer(const void *p) { inca_release(*(void *const *)p); }
+void inca_retain_at(const void *p) { inca_retain(*(void *const *)p); }
+void inca_release_at(const void *p) { inca_release(*(void *const *)p); }
+inca_string *inca_array_text_at(const void *p) { return inca_array_text(*(inca_array *const *)p); }
+inca_string *inca_map_text_at(const void *p) { return inca_map_text(*(inca_map *const *)p); }
 static bool equal_string(const void *a, const void *b) { return inca_equal(*(inca_string *const *)a, *(inca_string *const *)b); }
 // Bytes would treat 0.0 and -0.0 as different and a NaN as equal to itself.
 static bool equal_float(const void *a, const void *b) { return *(const float *)a == *(const float *)b; }
 static bool equal_double(const void *a, const void *b) { return *(const double *)a == *(const double *)b; }
 
-const inca_element inca_element_bool = {sizeof(bool), NULL, NULL, NULL, text_bool};
-const inca_element inca_element_byte = {1, NULL, NULL, NULL, text_byte};
-const inca_element inca_element_int = {4, NULL, NULL, NULL, text_int};
-const inca_element inca_element_long = {8, NULL, NULL, NULL, text_long};
-const inca_element inca_element_float = {4, NULL, NULL, equal_float, text_float};
-const inca_element inca_element_double = {8, NULL, NULL, equal_double, text_double};
-const inca_element inca_element_char = {4, NULL, NULL, NULL, text_char};
-const inca_element inca_element_string = {sizeof(void *), retain_pointer, release_pointer, equal_string, text_string};
-const inca_element inca_element_array = {sizeof(void *), retain_pointer, release_pointer, NULL, text_array};
-const inca_element inca_element_object = {sizeof(void *), retain_pointer, release_pointer, NULL, NULL};
+static void retain_any(const void *p) { inca_any_retain(*(const inca_any *)p); }
+static void release_any(const void *p) { inca_any_release(*(const inca_any *)p); }
+static bool equal_any(const void *a, const void *b) { return inca_any_equal(*(const inca_any *)a, *(const inca_any *)b); }
+static inca_string *text_any(const void *p) { return inca_any_text(*(const inca_any *)p); }
+static uint64_t hash_any(const void *p) { return inca_any_hash(*(const inca_any *)p); }
+
+const inca_element inca_element_bool = {sizeof(bool), NULL, NULL, NULL, text_bool, NULL, INCA_ID_BOOL, false};
+const inca_element inca_element_byte = {1, NULL, NULL, NULL, text_byte, NULL, INCA_ID_BYTE, false};
+const inca_element inca_element_int = {4, NULL, NULL, NULL, text_int, NULL, INCA_ID_INT, false};
+const inca_element inca_element_long = {8, NULL, NULL, NULL, text_long, NULL, INCA_ID_LONG, false};
+const inca_element inca_element_float = {4, NULL, NULL, equal_float, text_float, NULL, INCA_ID_FLOAT, false};
+const inca_element inca_element_double = {8, NULL, NULL, equal_double, text_double, NULL, INCA_ID_DOUBLE, false};
+const inca_element inca_element_char = {4, NULL, NULL, NULL, text_char, NULL, INCA_ID_CHAR, false};
+const inca_element inca_element_string = {sizeof(void *), inca_retain_at, inca_release_at, equal_string, text_string, inca_hash_string, INCA_ID_STRING, false};
+const inca_element inca_element_array = {sizeof(void *), inca_retain_at, inca_release_at, NULL, inca_array_text_at, NULL, INCA_ID_ARRAY, false};
+const inca_element inca_element_map = {sizeof(void *), inca_retain_at, inca_release_at, NULL, inca_map_text_at, NULL, INCA_ID_MAP, false};
+const inca_element inca_element_object = {sizeof(void *), inca_retain_at, inca_release_at, NULL, NULL, NULL, INCA_ID_OBJECT, false};
+const inca_element inca_element_any = {sizeof(inca_any), retain_any, release_any, equal_any, text_any, hash_any, INCA_ID_ANY, false};
+
+static bool same(const inca_element *element, const void *a, const void *b) {
+  return element->equal ? element->equal(a, b) : memcmp(a, b, element->size) == 0;
+}
+
+uint64_t inca_hash_bytes(const void *bytes, size_t size) {
+  const unsigned char *at = bytes;
+  uint64_t hash = UINT64_C(0xcbf29ce484222325);
+  for (size_t i = 0; i < size; i++) hash = (hash ^ at[i]) * UINT64_C(0x100000001b3);
+  return hash ^ hash >> 32;
+}
+uint64_t inca_hash_string(const void *p) {
+  const inca_string *s = *(inca_string *const *)p;
+  return inca_hash_bytes(s->bytes, (size_t)s->length);
+}
+static uint64_t hash_of(const inca_element *element, const void *value) {
+  return element->hash ? element->hash(value) : inca_hash_bytes(value, element->size);
+}
+
+// ---- Functions and sorting -------------------------------------------------
+
+const inca_type inca_function_type = {"function", NULL};
+
+typedef struct sort_job {
+  size_t size;
+  inca_function *function;
+  int32_t (*compare)(inca_function *, const void *, const void *);
+} sort_job;
+
+static void merge_sort(const sort_job *job, char *items, char *spare, int32_t count) {
+  if (count < 2) return;
+  int32_t half = count / 2;
+  size_t size = job->size;
+  char *middle = items + (size_t)half * size, *end = items + (size_t)count * size;
+  merge_sort(job, items, spare, half);
+  merge_sort(job, middle, spare, count - half);
+  memcpy(spare, items, (size_t)half * size);
+  char *left = spare, *left_end = spare + (size_t)half * size, *right = middle, *out = items;
+  while (left < left_end && right < end) {
+    bool take_right = job->compare(job->function, right, left) < 0;
+    char **from = take_right ? &right : &left;
+    memcpy(out, *from, size);
+    *from += size;
+    out += size;
+  }
+  memcpy(out, left, (size_t)(left_end - left));
+}
+
+void inca_array_sort(inca_array *array, inca_function *function, int32_t (*compare)(inca_function *, const void *, const void *)) {
+  if (array->length < 2) return;
+  // Sort a copy, so a comparison that looks at the array sees it unchanged.
+  inca_array *sorted = inca_array_slice(array, 0, array->length);
+  char *spare = checked_alloc(malloc((size_t)array->length * array->element->size));
+  sort_job job = {array->element->size, function, compare};
+  merge_sort(&job, sorted->data, spare, sorted->length);
+  free(spare);
+  void *data = array->data;
+  int32_t length = array->length, capacity = array->capacity;
+  array->data = sorted->data;
+  array->length = sorted->length;
+  array->capacity = sorted->capacity;
+  sorted->data = data;
+  sorted->length = length;
+  sorted->capacity = capacity;
+  inca_release(sorted);
+}
+
+// ---- Mixed unions ----------------------------------------------------------
+
+static void drop_box(void *object) {
+  inca_box *box = object;
+  if (box->element->release) box->element->release(box->bytes);
+}
+static const inca_type box_type = {"box", drop_box};
+
+inca_any inca_any_of(const inca_element *type, const void *value) {
+  inca_any any = {type, {0}};
+  if (type->boxed) {
+    inca_box *box = inca_new(&box_type, sizeof(inca_box) + type->size);
+    box->element = type;
+    memcpy(box->bytes, value, type->size);
+    any.payload.pointer = box;
+  } else {
+    memcpy(&any.payload, value, type->size);
+  }
+  return any;
+}
+static const void *any_value(const inca_any *any) { return any->type->boxed ? INCA_UNBOX(*any) : (const void *)&any->payload; }
+void inca_any_retain(inca_any any) {
+  if (any.type->boxed) inca_retain(any.payload.pointer);
+  else if (any.type->retain) any.type->retain(&any.payload);
+}
+void inca_any_release(inca_any any) {
+  if (any.type->boxed) inca_release(any.payload.pointer);
+  else if (any.type->release) any.type->release(&any.payload);
+}
+bool inca_any_equal(inca_any a, inca_any b) { return a.type->id == b.type->id && same(a.type, any_value(&a), any_value(&b)); }
+uint64_t inca_any_hash(inca_any any) { return inca_hash_mix(any.type->id, hash_of(any.type, any_value(&any))); }
+inca_string *inca_any_text(inca_any any) { return any.type->text(any_value(&any)); }
+
+// ---- Maps and sets ---------------------------------------------------------
+
+static size_t padded(size_t size) { return (size + 7) & ~(size_t)7; }
+static size_t entry_size(const inca_map *map) { return 8 + padded(map->key->size) + (map->value ? padded(map->value->size) : 0); }
+static char *entry_at(const inca_map *map, int32_t slot) { return map->entries + (size_t)slot * entry_size(map); }
+static uint64_t *entry_hash(char *entry) { return (uint64_t *)(void *)entry; }
+static char *entry_key(char *entry) { return entry + 8; }
+static char *entry_value(const inca_map *map, char *entry) { return entry + 8 + padded(map->key->size); }
+
+static void drop_map(void *object) {
+  inca_map *map = object;
+  for (int32_t i = 0; i < map->used; i++) {
+    char *entry = entry_at(map, i);
+    if (!*entry_hash(entry)) continue;
+    if (map->key->release) map->key->release(entry_key(entry));
+    if (map->value && map->value->release) map->value->release(entry_value(map, entry));
+  }
+  free(map->entries);
+  free(map->index);
+}
+static const inca_type map_type = {"map", drop_map};
+
+// The index has twice as many places as there are entry slots, so that a
+// search always meets an empty one. It holds entry slots plus one.
+static int32_t *index_place(const inca_map *map, uint64_t hash) { return &map->index[hash >> 1 & (uint64_t)(map->capacity * 2 - 1)]; }
+static int32_t *next_place(const inca_map *map, int32_t *place) {
+  return ++place == map->index + map->capacity * 2 ? map->index : place;
+}
+
+// Makes room for `capacity` entries, a power of two, and drops deleted ones.
+static void rebuild(inca_map *map, int32_t capacity) {
+  size_t size = entry_size(map);
+  char *entries = checked_alloc(malloc((size_t)capacity * size));
+  int32_t count = 0;
+  for (int32_t i = 0; i < map->used; i++) {
+    char *entry = entry_at(map, i);
+    if (*entry_hash(entry)) memcpy(entries + (size_t)count++ * size, entry, size);
+  }
+  free(map->entries);
+  free(map->index);
+  map->entries = entries;
+  map->index = checked_alloc(calloc((size_t)capacity * 2, sizeof(int32_t)));
+  map->used = count;
+  map->capacity = capacity;
+  for (int32_t i = 0; i < count; i++) {
+    int32_t *place = index_place(map, *entry_hash(entry_at(map, i)));
+    while (*place) place = next_place(map, place);
+    *place = i + 1;
+  }
+}
+
+inca_map *inca_map_new(const inca_element *key, const inca_element *value, int32_t count) {
+  inca_map *map = inca_new(&map_type, sizeof(inca_map));
+  map->key = key;
+  map->value = value;
+  if (count > 0) {
+    int32_t capacity = 4;
+    while (capacity < count) capacity *= 2;
+    rebuild(map, capacity);
+  }
+  return map;
+}
+
+static char *find_entry(const inca_map *map, const void *key, uint64_t hash) {
+  if (!map->length) return NULL;
+  for (int32_t *place = index_place(map, hash); *place; place = next_place(map, place)) {
+    char *entry = entry_at(map, *place - 1);
+    if (*entry_hash(entry) == hash && same(map->key, entry_key(entry), key)) return entry;
+  }
+  return NULL;
+}
+
+void *inca_map_find(const inca_map *map, const void *key) {
+  char *entry = find_entry(map, key, hash_of(map->key, key) | 1);
+  return !entry ? NULL : map->value ? entry_value(map, entry) : entry_key(entry);
+}
+
+void *inca_map_at(const inca_map *map, const void *key, const char *file, int32_t line) {
+  void *value = inca_map_find(map, key);
+  if (!value) inca_panic(file, line, "Map key not found");
+  return value;
+}
+
+void inca_map_put(inca_map *map, void *key, void *value) {
+  uint64_t hash = hash_of(map->key, key) | 1;
+  char *entry = find_entry(map, key, hash);
+  if (entry) {
+    if (map->value) {
+      // Swap the values, so the old one is released after the map is whole.
+      char *stored = entry_value(map, entry), *given = value;
+      for (size_t i = 0; i < map->value->size; i++) {
+        char byte = stored[i];
+        stored[i] = given[i];
+        given[i] = byte;
+      }
+      if (map->value->release) map->value->release(value);
+    }
+    if (map->key->release) map->key->release(key);
+    return;
+  }
+  if (map->used == map->capacity) rebuild(map, map->capacity == 0 ? 4 : map->length * 2 > map->capacity ? map->capacity * 2 : map->capacity);
+  entry = entry_at(map, map->used);
+  *entry_hash(entry) = hash;
+  memcpy(entry_key(entry), key, map->key->size);
+  if (map->value) memcpy(entry_value(map, entry), value, map->value->size);
+  int32_t *place = index_place(map, hash);
+  while (*place) place = next_place(map, place);
+  map->used++;
+  map->length++;
+  *place = map->used;
+}
+
+void inca_map_delete(inca_map *map, const void *key) {
+  char *entry = find_entry(map, key, hash_of(map->key, key) | 1);
+  if (!entry) return;
+  // Releasing can run code that changes the map, so work from a copy.
+  size_t size = entry_size(map);
+  char *copy = checked_alloc(malloc(size));
+  memcpy(copy, entry, size);
+  *entry_hash(entry) = 0;
+  map->length--;
+  if (map->key->release) map->key->release(entry_key(copy));
+  if (map->value && map->value->release) map->value->release(entry_value(map, copy));
+  free(copy);
+}
+
+void *inca_map_key(const inca_map *map, int32_t slot) {
+  char *entry = entry_at(map, slot);
+  return *entry_hash(entry) ? entry_key(entry) : NULL;
+}
+void *inca_map_value(const inca_map *map, int32_t slot) { return entry_value(map, entry_at(map, slot)); }
+
+static inca_array *map_column(const inca_map *map, bool values) {
+  const inca_element *element = values ? map->value : map->key;
+  inca_array *result = inca_array_new(element, map->length);
+  for (int32_t i = 0; i < map->used; i++) {
+    char *entry = entry_at(map, i);
+    if (!*entry_hash(entry)) continue;
+    void *item = values ? entry_value(map, entry) : entry_key(entry);
+    if (element->retain) element->retain(item);
+    inca_array_push(result, item);
+  }
+  return result;
+}
+inca_array *inca_map_keys(const inca_map *map) { return map_column(map, false); }
+inca_array *inca_map_values(const inca_map *map) { return map_column(map, true); }
+
+inca_map *inca_map_clone(const inca_map *map) {
+  inca_map *result = inca_map_new(map->key, map->value, 0);
+  if (!map->length) return result;
+  size_t bytes = (size_t)map->capacity * entry_size(map), places = (size_t)map->capacity * 2 * sizeof(int32_t);
+  result->entries = checked_alloc(malloc(bytes));
+  memcpy(result->entries, map->entries, (size_t)map->used * entry_size(map));
+  result->index = checked_alloc(malloc(places));
+  memcpy(result->index, map->index, places);
+  result->length = map->length;
+  result->used = map->used;
+  result->capacity = map->capacity;
+  for (int32_t i = 0; i < result->used; i++) {
+    char *entry = entry_at(result, i);
+    if (!*entry_hash(entry)) continue;
+    if (map->key->retain) map->key->retain(entry_key(entry));
+    if (map->value && map->value->retain) map->value->retain(entry_value(map, entry));
+  }
+  return result;
+}
+
+inca_map *inca_map_drain(inca_map *map) {
+  inca_map *result = inca_map_new(map->key, map->value, 0);
+  inca_object object = result->object;
+  *result = *map;
+  result->object = object;
+  map->entries = NULL;
+  map->index = NULL;
+  map->length = map->used = map->capacity = 0;
+  return result;
+}
+
+static inca_string *append_bytes(inca_string *target, const char *bytes) {
+  inca_string *more = from_buffer(bytes);
+  target = inca_append(target, more);
+  inca_release(more);
+  return target;
+}
+static inca_string *append_text(inca_string *target, const inca_element *element, const void *value) {
+  inca_string *more = element->text(value);
+  target = inca_append(target, more);
+  inca_release(more);
+  return target;
+}
+inca_string *inca_map_text(const inca_map *map) {
+  inca_string *result = new_string("{", 1);
+  bool first = true;
+  for (int32_t i = 0; i < map->used; i++) {
+    char *entry = entry_at(map, i);
+    if (!*entry_hash(entry)) continue;
+    if (!first) result = append_bytes(result, ", ");
+    first = false;
+    result = append_text(result, map->key, entry_key(entry));
+    if (!map->value) continue;
+    result = append_bytes(result, ": ");
+    result = append_text(result, map->value, entry_value(map, entry));
+  }
+  return append_bytes(result, "}");
+}
+
+// ---- Checked number conversion ---------------------------------------------
+
+bool inca_long_fits(int64_t value, char target) {
+  if (target == 'b') return value >= 0 && value <= 255;
+  if (target == 'i') return value >= INT32_MIN && value <= INT32_MAX;
+  // Rounding can reach 2^63, which does not convert back.
+  double near = target == 'f' ? (double)(float)value : target == 'd' ? (double)value : 0;
+  return target == 'l' || (near < 9223372036854775808.0 && (int64_t)near == value);
+}
+
+bool inca_double_fits(double value, char target) {
+  if (target == 'd') return true;
+  if (target == 'f') return isnan(value) || isinf(value) || (fabs(value) <= 3.4028234663852886e38 && (double)(float)value == value);
+  if (!(value >= -9223372036854775808.0 && value < 9223372036854775808.0) || value != trunc(value)) return false;
+  return inca_long_fits((int64_t)value, target);
+}
 
 // ---- Program entry ---------------------------------------------------------
 
@@ -451,7 +885,8 @@ inca_array *inca_arguments(int count, char **values) {
 
 int inca_finish(int status) {
   fflush(stdout);
-  if (getenv("INCA_CHECK_LEAKS") && inca_live_objects != 0) {
+  const char *check = getenv("INCA_CHECK_LEAKS");
+  if (check && *check && !abandoned && inca_live_objects != 0) {
     fprintf(stderr, "leak: %lld objects still alive\n", (long long)inca_live_objects);
     return 86;
   }

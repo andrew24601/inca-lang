@@ -5,10 +5,17 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 [ "${INCA_SKIP_BUILD:-}" ] || doof build . >/dev/null
-work="$root/build/samples"
+# INCA_COMPILER names another one to test, such as the self-built.
+compiler=${INCA_COMPILER:-$root/build/inca}
+work=${INCA_WORK:-$root/build/samples}
 mkdir -p "$work"
-export INCA_CHECK_LEAKS=1
 export INCA_CFLAGS="-g -Wall -Wextra -Werror -Wno-unused -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+
+# Builds a program and runs it, checking it for leaks. The compiler itself is
+# not checked: its declarations refer to each other, and it frees none of that.
+run_checked() {
+  "$compiler" build "$1" -o "$2" >&2 && INCA_CHECK_LEAKS=1 "$2/dev/program"
+}
 
 one() {
   name=$1
@@ -19,7 +26,7 @@ one() {
     expect_doof
   fi
   status=0
-  build/inca run "$source" -o "$work/inca-$name" >"$work/$name.actual" 2>"$work/$name.errors" || status=$?
+  run_checked "$source" "$work/inca-$name" >"$work/$name.actual" 2>"$work/$name.errors" || status=$?
   echo "exit $status" >>"$work/$name.actual"
   if cmp -s "$work/$name.expected" "$work/$name.actual"; then echo "same output: $name"; else
     echo "DIFFERENT: $name"
@@ -33,7 +40,7 @@ one() {
 panic() {
   name=$1
   message=$(sed -n '1s|^// ||p' "tests/panics/$name.do")
-  if build/inca run "tests/panics/$name.do" -o "$work/panic-$name" >"$work/$name.out" 2>"$work/$name.err"; then
+  if run_checked "tests/panics/$name.do" "$work/panic-$name" >"$work/$name.out" 2>"$work/$name.err"; then
     echo "NO PANIC: $name"; return 1
   fi
   if [ "$(cat "$work/$name.out")" = before ] && grep -qF "panic: $name.do:" "$work/$name.err" && grep -qF "$message" "$work/$name.err"; then

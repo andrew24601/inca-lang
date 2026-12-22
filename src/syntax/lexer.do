@@ -5,7 +5,7 @@
 // C++. Tokens keep source spans instead of eagerly copying their text; callers
 // can materialize a value with tokenValue only when a parser needs it.
 
-import isolated function charFromUtf8(value: string): char from "doof_runtime.hpp" as doof::char_from_utf8
+import { charFromUtf8 } from "../host/host"
 
 export enum TokenType {
   IntLiteral,

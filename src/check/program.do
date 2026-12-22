@@ -1,21 +1,31 @@
 // Modules, names and declared types for a whole program.
 
 import {
-  ClassDeclaration, EnumDeclaration, ExportList, Expression, FunctionDeclaration, ImportDeclaration, ImmutableBinding,
+  Identifier, ClassDeclaration, EnumDeclaration, ExportList, Expression, FunctionDeclaration, ImportDeclaration, ImmutableBinding,
   InterfaceDeclaration, LetDeclaration, Program as Syntax, ReadonlyDeclaration, ConstDeclaration, SourceSpan, TypeAliasDeclaration,
-  TypeAnnotation, NamedType, ArrayType, UnionType, StringLiteral, IntLiteral, UnaryExpression,
+  TypeAnnotation, NamedType, ArrayType, UnionType, StringLiteral, CallerExpression, IntLiteral, UnaryExpression,
+  AstFunctionType, Block, WeakType, TypeParameterConstraint, MemberExpression, BoolLiteral, CharLiteral, LongLiteral, DoubleLiteral, FloatLiteral,
 } from "../syntax/ast"
-import { ModuleResolver } from "../syntax/resolver"
+import { Recorder, Unit } from "./units"
+import { declarationsOnly } from "../syntax/stub"
+import { ModuleResolver, STANDARD, locate } from "../syntax/resolver"
 import { Diagnostic, SemanticLocation, SemanticSpan, SourceFile } from "../syntax/semantic"
 import { Parser } from "../syntax/parser"
-import { Type, arrayOf, nominal, optional, primitive, resultOf, simple } from "./types"
+import { Type, arrayOf, describeType, functionOf, keyList, mapOf, nominal, optional, primitive, resultOf, setOf, simple, typeName, unionOf, weakOf, frozen } from "./types"
+
+// Used in descriptions and in the record kept between builds, so it must not
+// occur in a module's path.
+export readonly SEPARATOR = "\t"
 
 export class FieldInfo {
   name: string
   type_: Type
   mutable: bool
   private_: bool
+  readonly_: bool = false
   default_: Expression | none
+  // `kind: "Loaded"`: always this value, which tells union arms apart.
+  fixed: bool = false
 }
 
 export class ParamInfo {
@@ -23,6 +33,9 @@ export class ParamInfo {
   type_: Type
   default_: Expression | none
 }
+
+// The concrete types a generic declaration's parameters stand for.
+export type Bindings = Map<string, Type>
 
 export class FunctionInfo {
   key: string
@@ -34,23 +47,84 @@ export class FunctionInfo {
   private_: bool
   owner: ClassInfo | none
   declaration: FunctionDeclaration
+  bindings: Bindings
+  // What `this` is, for methods of classes, structs and interfaces.
+  self: Type | none = none
+  // Set on the declaration of a generic function; its instances have none.
+  generic: bool = false
 }
 
 export class ClassInfo {
   type_: Type
   module: Module
   declaration: ClassDeclaration
+  name: string
+  bindings: Bindings = {}
+  // Type arguments, in order. Tuples have these too.
+  args: Type[] = []
+  generic: bool = false
+  let declared: bool = false
+  statics: GlobalInfo[] = []
+  // Code being checked must use the functions below, which record that the
+  // answer matters. These lists are for resolving declarations.
   let fields: FieldInfo[] = []
   let methods: FunctionInfo[] = []
+  log: Recorder
 
-  field(name: string): FieldInfo | none => fields.find(=> it.name == name)
-  method(name: string): FunctionInfo | none => methods.find(=> it.name == name)
+  field(name: string): FieldInfo | none { ask("member", name); return fields.find(=> it.name == name) }
+  method(name: string): FunctionInfo | none { ask("member", name); return methods.find(=> it.name == name) }
+  static_(name: string): GlobalInfo | none { ask("member", name); return statics.find(=> it.key.endsWith("." + name)) }
+  // Every field, in order.
+  shape(): FieldInfo[] { ask("shape", ""); return fields }
+  // Names of the fields that must be given.
+  required(): string[] { ask("required", ""); return requiredFields(this) }
+
+  private ask(what: string, name: string): none {
+    // What a tuple has follows from its type, and what an instance has from
+    // the declaration it is an instance of.
+    if type_.key.startsWith("tuple:") { return }
+    log.ask(module.file, if args.length > 0 then templateQuestion(module, this.name) else what + SEPARATOR + type_.key + SEPARATOR + name)
+  }
+}
+
+export function requiredFields(class_: ClassInfo): string[] {
+  let names: string[] = []
+  for field of class_.fields { if field.default_ == none { names.push(field.name) } }
+  return names
+}
+
+// Names of the fields that say where the object was constructed.
+export function callerFields(class_: ClassInfo): string[] {
+  let names: string[] = []
+  for field of class_.fields { if isCaller(field.default_) { names.push(field.name) } }
+  return names
+}
+
+export function templateQuestion(module: Module, name: string): string => "template" + SEPARATOR + module.file + SEPARATOR + name
+
+export class InterfaceInfo {
+  type_: Type
+  module: Module
+  declaration: InterfaceDeclaration
+  bindings: Bindings = {}
+  generic: bool = false
+  let fields: FieldInfo[] = []
+  let methods: FunctionInfo[] = []
+  log: Recorder
+
+  field(name: string): FieldInfo | none { ask(name); return fields.find(=> it.name == name) }
+  method(name: string): FunctionInfo | none { ask(name); return methods.find(=> it.name == name) }
+
+  private ask(name: string): none {
+    log.ask(module.file, if bindings.size > 0 then templateQuestion(module, declaration.name) else "member" + SEPARATOR + type_.key + SEPARATOR + name)
+  }
 }
 
 export class GlobalInfo {
   key: string
   module: Module
   mutable: bool
+  frozen: bool
   annotation: TypeAnnotation | none
   value: Expression
   span: SourceSpan
@@ -64,6 +138,23 @@ export class EnumInfo {
   // Declared backing values, as C literals or source text.
   let texts: bool = false
   let values: string[] = []
+  file: string
+  log: Recorder
+
+  has(name: string): bool {
+    log.ask(file, "variant" + SEPARATOR + type_.key + SEPARATOR + name)
+    return declaration.variants.some((variant): bool => variant.name == name)
+  }
+
+  names(): string[] {
+    log.ask(file, "variants" + SEPARATOR + type_.key)
+    return declaration.variants.map((variant): string => variant.name)
+  }
+
+  hasTexts(): bool {
+    log.ask(file, "texts" + SEPARATOR + type_.key)
+    return texts
+  }
 }
 
 export class AliasInfo {
@@ -72,7 +163,7 @@ export class AliasInfo {
   let resolving: bool = false
 }
 
-export type Entity = ClassInfo | EnumInfo | FunctionInfo | GlobalInfo | AliasInfo
+export type Entity = InterfaceInfo | ClassInfo | EnumInfo | FunctionInfo | GlobalInfo | AliasInfo
 
 export class Module {
   // Without the extension or a leading slash.
@@ -84,10 +175,18 @@ export class Module {
   visible: Map<string, Entity> = {}
   exports: Map<string, Entity> = {}
   let imports: Module[] = []
+  // Whether `syntax` has no function bodies, and the bodies once they have
+  // been read after all. Keys are "function", "Class.method" and "Class.~".
+  stub: bool = false
+  bodies: Map<string, Expression | Block> = {}
+  // The text without function bodies, for the next build.
+  declarations: string
 }
 
 export class Program {
   resolver: ModuleResolver
+  // The directory that module files are relative to, as an absolute path.
+  let root: string = ""
   diagnostics: Diagnostic[] = []
   // Dependencies first, which is also initialization order.
   modules: Module[] = []
@@ -95,7 +194,68 @@ export class Program {
   classes: Map<string, ClassInfo> = {}
   enums: Map<string, EnumInfo> = {}
   functions: Map<string, FunctionInfo> = {}
+  interfaces: Map<string, InterfaceInfo> = {}
+  globals: Map<string, GlobalInfo> = {}
+  // Instances of generic declarations, in the order they were first needed.
+  // Each becomes a C file of its own.
+  classInstances: ClassInfo[] = []
+  functionInstances: FunctionInfo[] = []
+  // Checks that need every class to be known, run last.
+  deferred: ((): none)[] = []
+  log: Recorder = Recorder {}
+  private conformity: Map<string, bool> = {}
   let entry: Module | none = none
+  // Declares what every module can see without an import.
+  let prelude: Module | none = none
+  // The directory that holds the standard packages, as an absolute path.
+  let library: string = ""
+
+  // Where a module's file really is.
+  physical(file: string): string => if file.startsWith(STANDARD) then "${library}/${file.substring(STANDARD.length)}" else locate(root, file)
+
+  // Queues a check, which records its questions for the unit that needs it.
+  defer(check: (): none): none {
+    owner := log.unit
+    deferred.push((): none => {
+      paused := log.pause()
+      log.resume(owner)
+      check()
+      log.resume(paused)
+    })
+  }
+
+  // ---- Function bodies ----
+
+  // A module that has not changed is loaded without its bodies.
+  body(function_: FunctionInfo): Expression | Block {
+    if !function_.module.stub { return function_.declaration.body }
+    return laterBody(function_.module, if class_ := function_.owner then "${class_.name}.${function_.name}" else function_.name)
+  }
+
+  destructor_(class_: ClassInfo): Block | none {
+    block := class_.declaration.destructor_ else { return none }
+    if !class_.module.stub { return block }
+    case laterBody(class_.module, class_.name + ".~") { found: Block -> { return found }, _ -> { return none } }
+  }
+
+  private laterBody(module: Module, name: string): Expression | Block {
+    if module.bodies.size == 0 {
+      source := resolver.reread(module.file) else { panic("${module.file} disappeared during the build") }
+      syntax := Parser { source, editorMode: true }.parse()
+      for statement of syntax.statements {
+        case statement {
+          function_: FunctionDeclaration -> { module.bodies.set(function_.name, function_.body) }
+          class_: ClassDeclaration -> {
+            for method of class_.methods { module.bodies.set("${class_.name}.${method.name}", method.body) }
+            if block := class_.destructor_ { module.bodies.set(class_.name + ".~", block) }
+          }
+          _ -> { }
+        }
+      }
+    }
+    found := module.bodies.get(name) else { panic("${module.file} changed during the build") }
+    return found
+  }
 
   error(module: Module, span: SourceSpan, message: string): none { errorAt(module.file, span, message) }
 
@@ -109,49 +269,58 @@ export class Program {
     diagnostics.push(Diagnostic { severity: "error", message, module: file, span: SemanticSpan { start, end } })
   }
 
-  resolveType(annotation: TypeAnnotation, module: Module): Type {
+  resolveType(annotation: TypeAnnotation, module: Module, bindings: Bindings): Type {
     case annotation {
-      array: ArrayType -> { return arrayOf(resolveType(array.elementType, module), array.readonly_) }
-      union: UnionType -> {
-        let present: Type | none = none
-        let absent = false
-        for member of union.types {
-          type_ := resolveType(member, module)
-          if type_.kind == .None { absent = true; continue }
-          if type_.isUnknown() { return type_ }
-          if existing := present {
-            if !existing.is_(type_) { return unsupported(module, union.span, "Unions other than \"T | none\" are") }
-          }
-          present = type_
-        }
-        type_ := present ?? simple(.None)
-        return if absent then optional(type_) else type_
+      array: ArrayType -> { return arrayOf(resolveType(array.elementType, module, bindings), array.readonly_) }
+      union: UnionType -> { return unionOf(union.types.map<Type>((member): Type => resolveType(member, module, bindings))) }
+      named: NamedType -> { return resolveNamed(named, module, bindings) }
+      function_: AstFunctionType -> {
+        return functionOf(
+          function_.params.map<Type>((param): Type => resolveType(param.type_, module, bindings)),
+          resolveType(function_.returnType, module, bindings), function_.params.map<string>((param): string => param.name),
+        )
       }
-      named: NamedType -> { return resolveNamed(named, module) }
-      other: TypeAnnotation -> { return unsupported(module, other.span, "Function and weak types are") }
+      held: WeakType -> {
+        target := resolveType(held.type_, module, bindings)
+        present := if target.kind == .Optional then target.args[0] else target
+        if !present.isUnknown() && !present.isObject() && !present.isCollection() {
+          error(module, held.span, "${typeName(target)} cannot be held weakly")
+          return simple(.Unknown)
+        }
+        return weakOf(target)
+      }
     }
   }
 
-  private resolveNamed(named: NamedType, module: Module): Type {
-    if type_ := primitive(named.name) { return type_ }
-    if named.name == "Result" && named.typeArgs.length == 2 {
-      return resultOf(resolveType(named.typeArgs[0], module), resolveType(named.typeArgs[1], module))
-    }
-    if named.typeArgs.length > 0 { return unsupported(module, named.span, "Generic type \"${named.name}\" is") }
+  private resolveNamed(named: NamedType, module: Module, bindings: Bindings): Type {
+    if bound := bindings.get(named.name) { return bound }
+    args := named.typeArgs.map<Type>((argument): Type => resolveType(argument, module, bindings))
+    if args.some(=> it.isUnknown()) { return simple(.Unknown) }
+    if type_ := builtinType(named, args, module) { return type_ }
     entity := module.visible.get(named.name) else {
       error(module, named.span, "Unknown type \"${named.name}\"")
       return simple(.Unknown)
     }
     case entity {
-      class_: ClassInfo -> { return class_.type_ }
+      class_: ClassInfo -> {
+        if !class_.generic && args.length == 0 { return class_.type_ }
+        if !takes(named, class_.declaration.typeParams.length, args.length, module) { return simple(.Unknown) }
+        return instantiateClass(class_, args, named.span, module).type_
+      }
+      interface_: InterfaceInfo -> {
+        if !interface_.generic && args.length == 0 { return interface_.type_ }
+        if !takes(named, interface_.declaration.typeParams.length, args.length, module) { return simple(.Unknown) }
+        return instantiateInterface(interface_, args).type_
+      }
       enum_: EnumInfo -> { return enum_.type_ }
       alias: AliasInfo -> {
+        if !takes(named, alias.declaration.typeParams.length, args.length, module) { return simple(.Unknown) }
         if alias.resolving {
           error(alias.module, alias.declaration.span, "Type \"${named.name}\" refers to itself")
           return simple(.Unknown)
         }
         alias.resolving = true
-        type_ := resolveType(alias.declaration.type_, alias.module)
+        type_ := resolveType(alias.declaration.type_, alias.module, bind(alias.declaration.typeParams, args))
         alias.resolving = false
         return type_
       }
@@ -162,10 +331,280 @@ export class Program {
     }
   }
 
+  private takes(named: NamedType, wanted: int, given: int, module: Module): bool {
+    if wanted == given { return true }
+    error(module, named.span, "\"${named.name}\" takes ${wanted} type arguments, got ${given}")
+    return false
+  }
+
+  private builtinType(named: NamedType, args: Type[], module: Module): Type | none {
+    if args.length == 0 {
+      // Without arguments, a literal beside the annotation supplies them.
+      open := simple(.Unknown)
+      case named.name {
+        "Map" | "ReadonlyMap" -> { return mapOf(open, open, named.name == "ReadonlyMap") }
+        "Set" | "ReadonlySet" -> { return setOf(open, named.name == "ReadonlySet") }
+        _ -> { return primitive(named.name) }
+      }
+    }
+    case named.name {
+      "Result" -> { if takes(named, 2, args.length, module) { return resultOf(args[0], args[1]) } }
+      "Map" | "ReadonlyMap" -> {
+        if takes(named, 2, args.length, module) && isKey(args[0], named, module) { return mapOf(args[0], args[1], named.name == "ReadonlyMap") }
+      }
+      "Set" | "ReadonlySet" -> {
+        if takes(named, 1, args.length, module) && isKey(args[0], named, module) { return setOf(args[0], named.name == "ReadonlySet") }
+      }
+      "Tuple" -> { return tupleOf(args, module) }
+      _ -> { return none }
+    }
+    return simple(.Unknown)
+  }
+
+  private isKey(type_: Type, named: NamedType, module: Module): bool {
+    // A struct's fields may not be declared yet, so look when they are.
+    defer((): none => {
+      if !hashable(type_) { error(module, named.span, "${typeName(type_)} cannot be a ${if named.name.endsWith("Map") then "map key" else "set element"}") }
+    })
+    return true
+  }
+
+  // Whether values can be map keys: equality must be exact and never change.
+  hashable(type_: Type): bool => case type_.kind {
+    .Bool | .Byte | .Int | .Long | .Char | .String | .Enum | .Class | .Interface | .Unknown -> true
+    .Union | .Optional -> type_.args.every(=> hashable(it))
+    .Struct -> structHashable(classes.get(type_.key)!)
+    _ -> false
+  }
+
+  private structHashable(class_: ClassInfo): bool {
+    // Asked even about a unit's own struct, whose fields may hold others.
+    if unit := log.unit { unit.questions.add("hashable" + SEPARATOR + class_.type_.key) }
+    paused := log.pause()
+    answer := class_.fields.every(=> hashable(it.type_))
+    log.resume(paused)
+    return answer
+  }
+
+  classOf(type_: Type): ClassInfo | none {
+    if class_ := classes.get(type_.key) { return class_ }
+    return none
+  }
+
+  // ---- Instances ----
+
+  bind(names: readonly string[], args: Type[]): Bindings {
+    bindings: Bindings := {}
+    for index of 0..<names.length { if index < args.length { bindings.set(names[index], args[index]) } }
+    return bindings
+  }
+
+  instantiateClass(template: ClassInfo, args: Type[], span: SourceSpan, module: Module): ClassInfo {
+    key := "${template.type_.key}<${keyList(args)}>"
+    log.need(instanceNeed("class", template.module, "", template.name, args))
+    log.ask(template.module.file, templateQuestion(template.module, template.name))
+    if existing := classes.get(key) { return existing }
+    checkInstanceLimit(key, span, module)
+    // The instance's own declarations are resolved again in every build.
+    paused := log.pause()
+    bindings := bind(template.declaration.typeParams, args)
+    checkConstraints(template.declaration.typeParams, template.declaration.typeParamConstraints, bindings, template.module, span, module)
+    class_ := ClassInfo {
+      type_: nominal(template.type_.kind, key), module: template.module, declaration: template.declaration, name: template.name, bindings, args, log,
+    }
+    // Known by name before its fields are, so that it can refer to itself.
+    classes.set(key, class_)
+    classInstances.push(class_)
+    if membersReady { declareClass(this, class_) }
+    log.resume(paused)
+    return class_
+  }
+
+  instantiateInterface(template: InterfaceInfo, args: Type[]): InterfaceInfo {
+    key := "${template.type_.key}<${keyList(args)}>"
+    log.need(instanceNeed("interface", template.module, "", template.declaration.name, args))
+    log.ask(template.module.file, templateQuestion(template.module, template.declaration.name))
+    if existing := interfaces.get(key) { return existing }
+    paused := log.pause()
+    interface_ := InterfaceInfo {
+      type_: nominal(.Interface, key), module: template.module, declaration: template.declaration, bindings: bind(template.declaration.typeParams, args), log,
+    }
+    interfaces.set(key, interface_)
+    declareInterface(this, interface_)
+    log.resume(paused)
+    return interface_
+  }
+
+  instantiateFunction(template: FunctionInfo, args: Type[], span: SourceSpan, module: Module): FunctionInfo {
+    key := "${template.key}<${keyList(args)}>"
+    log.need(instanceNeed("function", template.module, if class_ := template.owner then class_.type_.key else "", template.name, args))
+    // A method was looked up in its class, which asked about it already.
+    if template.owner == none { log.ask(template.module.file, templateQuestion(template.module, template.name)) }
+    if existing := functions.get(key) { return existing }
+    checkInstanceLimit(key, span, module)
+    paused := log.pause()
+    bindings: Bindings := {}
+    for name, type_ of template.bindings { bindings.set(name, type_) }
+    for name, type_ of bind(template.declaration.typeParams, args) { bindings.set(name, type_) }
+    checkConstraints(template.declaration.typeParams, template.declaration.typeParamConstraints, bindings, template.module, span, module)
+    function_ := FunctionInfo {
+      key, name: template.name, module: template.module, params: [], result: simple(.None), static_: template.static_,
+      private_: template.private_, owner: template.owner, self: template.self, declaration: template.declaration, bindings,
+    }
+    resolveSignature(this, function_)
+    functionInstances.push(function_)
+    log.resume(paused)
+    return function_
+  }
+
+  // Runs once every declaration is known.
+  private checkConstraints(
+    names: readonly string[], constraints: TypeParameterConstraint[], bindings: Bindings, owner: Module, span: SourceSpan, module: Module,
+  ): none {
+    defer((): none => {
+      for index of 0..<constraints.length {
+        annotation := constraints[index].type_ else { continue }
+        if named := annotation as NamedType && (named.name == "Serializable" || named.name == "Reflectable") {
+          _ := unsupported(owner, named.span, "${named.name} is")
+          continue
+        }
+        given := bindings.get(names[index]) else { continue }
+        wanted := resolveType(annotation, owner, bindings)
+        if !meets(given, wanted) { error(module, span, "${typeName(given)} cannot be ${names[index]}, which must be ${typeName(wanted)}") }
+      }
+    })
+  }
+
+  private meets(given: Type, wanted: Type): bool {
+    if given.is_(wanted) || given.isUnknown() || wanted.isUnknown() || sameForm(given, wanted) { return true }
+    if wanted.kind == .Union { return wanted.args.some(=> meets(given, it)) }
+    return wanted.kind == .Interface && given.kind == .Struct && conforms(given, wanted)
+  }
+
+  private checkInstanceLimit(key: string, span: SourceSpan, module: Module): none {
+    // A generic that instantiates itself with a larger type never settles.
+    let depth = 0
+    for index of 0..<key.length { if key[index] == '<' || key[index] == '[' { depth += 1 } }
+    if depth > 40 { panic("${module.file}:${span.start.line}: generic instances never settle") }
+  }
+
+  // Tuples are structs with fields _1, _2 and so on, shared by all modules.
+  tupleOf(args: Type[], module: Module): Type {
+    key := "tuple:Tuple<${keyList(args)}>"
+    log.need(instanceNeed("tuple", module, "", "", args))
+    if existing := classes.get(key) { return existing.type_ }
+    declaration := ClassDeclaration {
+      kind: "class-declaration", name: "Tuple", struct_: true, typeParams: [], implements_: [], fields: [], methods: [],
+      exported: true, private_: false, span: module.syntax.span,
+    }
+    class_ := ClassInfo { type_: Type { kind: .Struct, key, args }, module, declaration, name: "Tuple", args, declared: true, log }
+    for index of 0..<args.length {
+      class_.fields.push(FieldInfo { name: "_${index + 1}", type_: args[index], mutable: true, private_: false, default_: none })
+    }
+    classes.set(key, class_)
+    classInstances.push(class_)
+    return class_.type_
+  }
+
+  let membersReady: bool = false
+
+  // ---- Type identity at run time ----
+
+  private tags: Map<long, string> = {}
+
+  // A number that stands for a type in every module and every build. It leaves
+  // out the few small numbers the runtime library uses itself.
+  tag(type_: Type): long {
+    let high = 7L
+    let low = 11L
+    for index of 0..<type_.key.length {
+      c := long(int(type_.key[index]))
+      high = (high * 131L + c) % 2147483629L
+      low = (low * 257L + c) % 2147483587L
+    }
+    value := (high << 32) | low | (1L << 31)
+    if other := tags.get(value) { if other != type_.key { panic("types ${other} and ${type_.key} share a number") } }
+    tags.set(value, type_.key)
+    return value
+  }
+
+  // ---- Interfaces ----
+
+  // Whether values of one type can be used as another through a pointer alone.
+  sameForm(from: Type, target: Type): bool {
+    if from.is_(target) { return true }
+    if target.kind == .Optional && (target.args[0].isObject()) {
+      return if from.kind == .Optional then sameForm(from.args[0], target.args[0]) else sameForm(from, target.args[0])
+    }
+    if !from.isObject() || !target.isObject() { return false }
+    if from.kind == .Union { return from.args.every(=> sameForm(it, target)) }
+    if target.kind == .Union { return target.args.some(=> sameForm(from, it)) }
+    return target.kind == .Interface && conforms(from, target)
+  }
+
+  // Matches a class or another interface against an interface's members.
+  conforms(from: Type, target: Type): bool {
+    fact := "${from.key} ${target.key}"
+    if unit := log.unit { unit.questions.add("conforms" + SEPARATOR + from.key + SEPARATOR + target.key) }
+    if known := conformity.get(fact) { return known }
+    paused := log.pause()
+    // Members can refer back to the same question; assume yes meanwhile.
+    conformity.set(fact, true)
+    answer := mismatch(from, target) == ""
+    conformity.set(fact, answer)
+    log.resume(paused)
+    return answer
+  }
+
+  // The first member that does not match, or "".
+  mismatch(from: Type, target: Type): string {
+    wanted := interfaces.get(target.key)!
+    for field of wanted.fields {
+      found := memberField(from, field.name) else { return "has no field \"${field.name}\"" }
+      same := if field.mutable then found.type_.is_(field.type_) else sameForm(found.type_, field.type_)
+      if !same { return "field \"${field.name}\" is ${typeName(found.type_)}, not ${typeName(field.type_)}" }
+      if found.private_ { return "field \"${field.name}\" is private" }
+      if field.mutable && !found.mutable { return "field \"${field.name}\" must be declared with \"let\"" }
+      if field.readonly_ && !found.readonly_ { return "field \"${field.name}\" must be readonly" }
+    }
+    for method of wanted.methods {
+      found := memberMethod(from, method.name) else { return "has no method \"${method.name}\"" }
+      let same = found.params.length == method.params.length && !found.static_ && !found.private_ && sameForm(found.result, method.result)
+      if same { for index of 0..<method.params.length { if !found.params[index].type_.is_(method.params[index].type_) { same = false } } }
+      if !same { return "method \"${method.name}\" has a different signature" }
+    }
+    return ""
+  }
+
+  private memberField(from: Type, name: string): FieldInfo | none =>
+    if class_ := classes.get(from.key) then class_.field(name) else interfaces.get(from.key)!.field(name)
+  private memberMethod(from: Type, name: string): FunctionInfo | none =>
+    if class_ := classes.get(from.key) then class_.method(name) else interfaces.get(from.key)!.method(name)
+
+  // Every class that has the interface's members, in a stable order.
+  implementors(interface_: Type): string[] {
+    if unit := log.unit { unit.questions.add("implementors" + SEPARATOR + interface_.key) }
+    paused := log.pause()
+    let keys: string[] = []
+    for key, class_ of classes {
+      if class_.type_.kind == .Class && !class_.generic && conforms(class_.type_, interface_) { keys.push(key) }
+    }
+    keys.sort((a, b) => if a < b then -1 else if a > b then 1 else 0)
+    log.resume(paused)
+    return keys
+  }
+
   unsupported(module: Module, span: SourceSpan, what: string): Type {
     error(module, span, "${what} not supported yet")
     return simple(.Unknown)
   }
+}
+
+// An instance as text, from which a later build can create it again.
+function instanceNeed(kind: string, module: Module, owner: string, name: string, args: Type[]): string {
+  let text = if kind == "tuple" then kind else kind + SEPARATOR + module.file + SEPARATOR + owner + SEPARATOR + name
+  for type_ of args { text += SEPARATOR + describeType(type_) }
+  return text
 }
 
 export function moduleKey(file: string): string {
@@ -181,9 +620,18 @@ export function loadProgram(resolver: ModuleResolver, entry: string): Program {
     program.errorAt(entry, zero, "Cannot find \"${entry}\"")
     return program
   }
+  if known := resolver.find(STANDARD + "prelude.inca") { program.prelude = loadModule(program, known) }
   program.entry = loadModule(program, source)
   for module of program.modules { resolveImports(program, module) }
+  // Interfaces first, so that classes can be matched against them.
   for module of program.modules { declareMembers(program, module) }
+  program.membersReady = true
+  let index = 0
+  while index < program.classInstances.length {
+    declareClass(program, program.classInstances[index])
+    index += 1
+  }
+  for _, class_ of program.classes { checkImplements(program, class_) }
   return program
 }
 
@@ -194,11 +642,15 @@ function loadModule(program: Program, source: SourceFile): Module | none {
   parser := Parser { source: source.source, editorMode: true }
   syntax := parser.parse()
   for issue of parser.issues { program.errorAt(source.path, issue.span, issue.message) }
-  module := Module { path: moduleKey(source.path), file: source.path, syntax }
+  module := Module {
+    path: moduleKey(source.path), file: source.path, syntax, stub: source.stub,
+    declarations: if source.stub then source.source else declarationsOnly(source.source, parser.bodies),
+  }
   other := if source.path.endsWith(".inca") then ".do" else ".inca"
   if program.resolver.find("/" + module.path + other) != none {
     program.errorAt(source.path, syntax.span, "This module also exists as \"${module.path}${other}\"")
   }
+  if prelude := program.prelude { for name, entity of prelude.exports { module.visible.set(name, entity) } }
   // Registered before its imports, so that a cycle finds it.
   program.byFile.set(source.path, module)
   for statement of syntax.statements {
@@ -209,13 +661,13 @@ function loadModule(program: Program, source: SourceFile): Module | none {
       _ -> { }
     }
     if from := specifier {
-      if !from.startsWith(".") {
+      if !from.startsWith(".") && !from.startsWith("std/") {
         program.errorAt(source.path, statement.span, "Package import \"${from}\" is not supported yet")
         continue
       }
       target := program.resolver.resolve(source.path, from)
       dependency := program.resolver.find(target) else {
-        program.errorAt(source.path, statement.span, "Cannot find module \"${from}\"")
+        program.errorAt(source.path, statement.span, if from.startsWith("std/") then "There is no package \"${from}\" yet" else "Cannot find module \"${from}\"")
         continue
       }
       if loaded := loadModule(program, dependency) { module.imports.push(loaded) }
@@ -231,33 +683,37 @@ function declareNames(program: Program, module: Module): none {
     case statement {
       class_: ClassDeclaration -> {
         key := "${module.path}:${class_.name}"
-        info := ClassInfo { type_: nominal(if class_.struct_ then .Struct else .Class, key), module, declaration: class_ }
-        program.classes.set(key, info)
+        info := ClassInfo { type_: nominal(if class_.struct_ then .Struct else .Class, key), module, declaration: class_, name: class_.name, generic: class_.typeParams.length > 0, log: program.log }
+        if !info.generic { program.classes.set(key, info) }
         declare(program, module, class_.name, info, class_.exported, class_.span)
-        if class_.typeParams.length > 0 { _ := program.unsupported(module, class_.span, "Generic types are") }
+        if class_.native_ { _ := program.unsupported(module, class_.span, "Imported C types are") }
         if class_.inclusions.length > 0 { _ := program.unsupported(module, class_.span, "Field inclusion is") }
-        if class_.destructor_ != none { _ := program.unsupported(module, class_.span, "Destructors are") }
       }
       enum_: EnumDeclaration -> {
-        info := EnumInfo { type_: nominal(.Enum, "${module.path}:${enum_.name}"), declaration: enum_ }
+        info := EnumInfo { type_: nominal(.Enum, "${module.path}:${enum_.name}"), declaration: enum_, file: module.file, log: program.log }
         program.enums.set(info.type_.key, info)
         declareEnumValues(program, module, info)
         declare(program, module, enum_.name, info, enum_.exported, enum_.span)
       }
       function_: FunctionDeclaration -> {
-        info := declareFunction(program, module, function_, none)
+        info := declareFunction(program, module, function_, none, {})
         declare(program, module, function_.name, info, function_.exported, function_.span)
       }
       alias: TypeAliasDeclaration -> {
-        if alias.typeParams.length > 0 { _ := program.unsupported(module, alias.span, "Generic aliases are") }
         declare(program, module, alias.name, AliasInfo { module, declaration: alias }, alias.exported, alias.span)
       }
-      value: ReadonlyDeclaration -> { declareGlobal(program, module, value.name, value.type_, value.value, false, value.exported, value.span) }
-      value: ConstDeclaration -> { declareGlobal(program, module, value.name, value.type_, value.value, false, value.exported, value.span) }
-      value: ImmutableBinding -> { declareGlobal(program, module, value.name, value.type_, value.value, false, value.exported, value.span) }
-      value: LetDeclaration -> { declareGlobal(program, module, value.name, value.type_, value.value, true, false, value.span) }
+      value: ReadonlyDeclaration -> { declareGlobal(program, module, value.name, value.type_, value.value, false, true, value.exported, value.span) }
+      value: ConstDeclaration -> { declareGlobal(program, module, value.name, value.type_, value.value, false, false, value.exported, value.span) }
+      value: ImmutableBinding -> { declareGlobal(program, module, value.name, value.type_, value.value, false, false, value.exported, value.span) }
+      value: LetDeclaration -> { declareGlobal(program, module, value.name, value.type_, value.value, true, false, false, value.span) }
       _: ImportDeclaration | ExportList -> { }
-      interface_: InterfaceDeclaration -> { _ := program.unsupported(module, interface_.span, "Interfaces are") }
+      interface_: InterfaceDeclaration -> {
+        key := "${module.path}:${interface_.name}"
+        info := InterfaceInfo { type_: nominal(.Interface, key), module, declaration: interface_, generic: interface_.typeParams.length > 0, log: program.log }
+        if !info.generic { program.interfaces.set(key, info) }
+        if interface_.staticFields.length + interface_.staticMethods.length > 0 { _ := program.unsupported(module, interface_.span, "Static interface members are") }
+        declare(program, module, interface_.name, info, interface_.exported, interface_.span)
+      }
       _ -> { _ := program.unsupported(module, statement.span, "Top-level statements are") }
     }
   }
@@ -272,9 +728,11 @@ function declare(program: Program, module: Module, name: string, entity: Entity,
 
 function declareGlobal(
   program: Program, module: Module, name: string, annotation: TypeAnnotation | none, value: Expression,
-  mutable: bool, exported: bool, span: SourceSpan,
+  mutable: bool, frozen: bool, exported: bool, span: SourceSpan,
 ): none {
-  declare(program, module, name, GlobalInfo { key: "${module.path}:${name}", module, mutable, annotation, value, span }, exported, span)
+  global := GlobalInfo { key: "${module.path}:${name}", module, mutable, frozen, annotation, value, span }
+  program.globals.set(global.key, global)
+  declare(program, module, name, global, exported, span)
 }
 
 function declareEnumValues(program: Program, module: Module, info: EnumInfo): none {
@@ -315,13 +773,12 @@ function constantInt(value: Expression): int | none {
 }
 
 // Signature types are filled in later, once every name is known.
-function declareFunction(program: Program, module: Module, declaration: FunctionDeclaration, owner: ClassInfo | none): FunctionInfo {
+function declareFunction(program: Program, module: Module, declaration: FunctionDeclaration, owner: ClassInfo | none, bindings: Bindings): FunctionInfo {
   key := if class_ := owner then "${class_.type_.key}.${declaration.name}" else "${module.path}:${declaration.name}"
-  if declaration.typeParams.length > 0 { _ := program.unsupported(module, declaration.span, "Generic functions are") }
-  if declaration.native_ { _ := program.unsupported(module, declaration.span, "Native imports are") }
   return FunctionInfo {
     key, name: declaration.name, module, params: [], result: simple(.None),
-    static_: declaration.static_, private_: declaration.private_, owner, declaration,
+    static_: declaration.static_, private_: declaration.private_, owner, self: if declaration.static_ then none else owner?.type_, declaration, bindings,
+    generic: declaration.typeParams.length > 0,
   }
 }
 
@@ -382,37 +839,128 @@ function findImported(program: Program, module: Module, name: string, path: stri
 function declareMembers(program: Program, module: Module): none {
   for _, entity of module.own {
     case entity {
-      class_: ClassInfo -> { declareClass(program, class_) }
-      function_: FunctionInfo -> { resolveSignature(program, function_) }
+      interface_: InterfaceInfo -> { if !interface_.generic { declareInterface(program, interface_) } }
+      class_: ClassInfo -> { if !class_.generic { declareClass(program, class_) } }
+      function_: FunctionInfo -> { if !function_.generic { resolveSignature(program, function_) } }
       _ -> { }
     }
   }
 }
 
+function declareInterface(program: Program, interface_: InterfaceInfo): none {
+  module := interface_.module
+  for field of interface_.declaration.fields {
+    type_ := program.resolveType(field.type_, module, interface_.bindings)
+    interface_.fields.push(FieldInfo {
+      name: field.name, type_: if field.readonly_ then frozen(type_) else type_, mutable: field.let_, private_: false,
+      readonly_: field.readonly_, default_: none,
+    })
+  }
+  for method of interface_.declaration.methods {
+    info := FunctionInfo {
+      key: "${interface_.type_.key}.${method.name}", name: method.name, module, params: [], result: simple(.None), static_: false, private_: false,
+      owner: none, self: interface_.type_, declaration: method, bindings: interface_.bindings,
+    }
+    resolveSignature(program, info)
+    if info.params.some(=> it.default_ != none) { _ := program.unsupported(module, method.span, "Defaults on interface methods are") }
+    interface_.methods.push(info)
+  }
+}
+
 function declareClass(program: Program, class_: ClassInfo): none {
+  if class_.declared { return }
+  class_.declared = true
   module := class_.module
   for field of class_.declaration.fields {
-    if field.static_ { _ := program.unsupported(module, field.span, "Static fields are"); continue }
-    if field.weak_ { _ := program.unsupported(module, field.span, "Weak references are"); continue }
-    annotation := field.type_ else {
-      _ := program.unsupported(module, field.span, "Fields without a type are")
-      continue
-    }
-    type_ := program.resolveType(annotation, module)
+    let type_ = simple(.Unknown)
+    if annotation := field.type_ { type_ = program.resolveType(annotation, module, class_.bindings) }
+    else if value := field.defaultValue && fixed := literalType(program, module, value) { type_ = fixed }
+    else if !field.static_ { program.error(module, field.span, "Field \"${field.names[0]}\" needs a type"); continue }
     if type_.kind == .None || type_.kind == .Never || type_.kind == .Range { program.error(module, field.span, "A field cannot have this type") }
+    if field.readonly_ { type_ = frozen(type_) }
+    if field.weak_ && !type_.isUnknown() { type_ = weakOf(type_) }
     for name of field.names {
       if class_.field(name) != none { program.error(module, field.span, "Field \"${name}\" is already declared") }
-      class_.fields.push(FieldInfo { name, type_, mutable: field.let_, private_: field.private_, default_: field.defaultValue })
+      if field.static_ {
+        value := field.defaultValue else { program.error(module, field.span, "A static field needs a value"); continue }
+        if class_.args.length > 0 { _ := program.unsupported(module, field.span, "Static fields of generic classes are"); continue }
+        global := GlobalInfo { key: "${class_.type_.key}.${name}", module, mutable: field.let_, frozen: field.readonly_, annotation: field.type_, value, span: field.span }
+        class_.statics.push(global)
+        program.globals.set(global.key, global)
+        continue
+      }
+      class_.fields.push(FieldInfo {
+        name, type_, mutable: field.let_, private_: field.private_, readonly_: field.readonly_, default_: field.defaultValue, fixed: field.type_ == none,
+      })
     }
   }
   for method of class_.declaration.methods {
-    if method.name == "constructor" { _ := program.unsupported(module, method.span, "Custom constructors are"); continue }
     if class_.method(method.name) != none || class_.field(method.name) != none {
       program.error(module, method.span, "Member \"${method.name}\" is already declared")
     }
-    info := declareFunction(program, module, method, class_)
-    resolveSignature(program, info)
+    info := declareFunction(program, module, method, class_, class_.bindings)
+    if !info.generic { resolveSignature(program, info) }
     class_.methods.push(info)
+    if method.name == "constructor" {
+      made := if info.result.kind == .Result then info.result.args[0] else info.result
+      if !info.static_ || info.generic || !made.is_(class_.type_) {
+        program.error(module, method.span, "A constructor must be static and return ${typeName(class_.type_)}, or a Result with it")
+      }
+    }
+  }
+}
+
+// `@caller` is filled in where the call is written, not by the callee.
+export function isCaller(value: Expression | none): bool {
+  given := value else { return false }
+  return case given { _: CallerExpression -> true, _ -> false }
+}
+
+function checkImplements(program: Program, class_: ClassInfo): none {
+  for wanted of class_.declaration.implements_ {
+    target := program.resolveType(wanted, class_.module, class_.bindings)
+    if target.isUnknown() { continue }
+    if target.kind != .Interface { program.error(class_.module, wanted.span, "${typeName(target)} is not an interface"); continue }
+    problem := program.mismatch(class_.type_, target)
+    if problem != "" { program.error(class_.module, wanted.span, "${typeName(class_.type_)} does not implement ${typeName(target)}: ${problem}") }
+  }
+}
+
+// The type of a field declared by its value alone, such as `kind: "Loaded"`.
+function literalType(program: Program, module: Module, value: Expression): Type | none {
+  case value {
+    _: StringLiteral -> { return simple(.String) }
+    _: IntLiteral -> { return simple(.Int) }
+    _: LongLiteral -> { return simple(.Long) }
+    _: DoubleLiteral -> { return simple(.Double) }
+    _: FloatLiteral -> { return simple(.Float) }
+    _: BoolLiteral -> { return simple(.Bool) }
+    _: CharLiteral -> { return simple(.Char) }
+    unary: UnaryExpression -> { return literalType(program, module, unary.operand) }
+    member: MemberExpression -> {
+      name := member.object as Identifier else { return none }
+      entity := module.visible.get(name.name) else { return none }
+      enum_ := entity as EnumInfo else { return none }
+      return enum_.type_
+    }
+    _ -> { return none }
+  }
+}
+
+// What C code can be given and can return.
+function crosses(type_: Type): bool => case type_.kind {
+  .Unknown | .Bool | .Byte | .Int | .Long | .Float | .Double | .Char | .String | .Array | .Map | .Set | .Function | .Enum -> true
+  .Optional -> case type_.args[0].kind { .String | .Array | .Map | .Set -> true, _ -> false }
+  _ -> false
+}
+
+function checkNative(program: Program, info: FunctionInfo): none {
+  declaration := info.declaration
+  if declaration.nativeCppName.contains("::") { program.error(info.module, declaration.span, "C has no namespaces; give \"${info.name}\" a plain name") }
+  if info.result.kind != .None && !crosses(info.result) { program.error(info.module, declaration.span, "C cannot return a ${typeName(info.result)}") }
+  for param of info.params {
+    if !crosses(param.type_) { program.error(info.module, declaration.span, "\"${param.name}\" cannot be passed to C as a ${typeName(param.type_)}") }
+    if param.default_ != none { _ := program.unsupported(info.module, declaration.span, "Defaults on imported functions are") }
   }
 }
 
@@ -422,17 +970,18 @@ function resolveSignature(program: Program, info: FunctionInfo): none {
       program.error(info.module, param.span, "Parameter \"${param.name}\" needs a type")
       continue
     }
-    info.params.push(ParamInfo { name: param.name, type_: program.resolveType(annotation, info.module), default_: param.defaultValue })
+    info.params.push(ParamInfo { name: param.name, type_: program.resolveType(annotation, info.module, info.bindings), default_: param.defaultValue })
   }
-  if annotation := info.declaration.returnType { info.result = program.resolveType(annotation, info.module) }
+  if annotation := info.declaration.returnType { info.result = program.resolveType(annotation, info.module, info.bindings) }
   program.functions.set(info.key, info)
+  if info.declaration.native_ { checkNative(program, info) }
 }
 
 // Structs may not contain themselves, even through `| none` or a Result.
 export function checkStructContainment(program: Program): none {
   for _, class_ of program.classes {
     if class_.type_.kind == .Struct && contains(program, class_, class_.type_, []) {
-      program.error(class_.module, class_.declaration.span, "Struct \"${class_.declaration.name}\" contains itself; use a class or an array")
+      program.error(class_.module, class_.declaration.span, "Struct \"${class_.name}\" contains itself; use a class or an array")
     }
   }
 }
@@ -445,7 +994,7 @@ function contains(program: Program, in_: ClassInfo, target: Type, path: string[]
 }
 
 function embeds(program: Program, type_: Type, target: Type, path: string[]): bool {
-  if type_.kind == .Optional || type_.kind == .Result { return type_.args.some(=> embeds(program, it, target, path)) }
+  if type_.kind == .Optional || type_.kind == .Result || type_.kind == .Union { return type_.args.some(=> embeds(program, it, target, path)) }
   if type_.kind != .Struct { return false }
   if type_.is_(target) { return true }
   if inner := program.classes.get(type_.key) { return contains(program, inner, target, path) }

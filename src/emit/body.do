@@ -9,15 +9,16 @@
 // - A scope releases what it still owns at its end and on every way out.
 
 import {
-  ArrayFind, ArrayPop, ArrayPush, ArrayValue, AsOptional, Assign, BinaryNode, CaseStep, CaseValue, Chain, CheckedDefault,
-  CheckedFunction, CheckedGlobal, Choice, Clause, Coalesce, Construct, Convert, Declare, EnumValue, Equality, Evaluate,
+ ArrayFind, CatchPanic, ArrayPop, ArrayPush, ArrayValue, AsOptional, Assign, BinaryNode, CaseStep, CaseValue, Chain, CheckedDefault,
+  CheckedFunction, CheckedGlobal, Choice, Clause, Coalesce, Construct, Convert, Declare, EnumLookup, EnumValue, Equality, Evaluate,
   FieldValue, ForArray, ForRange, GlobalValue, Group, Guard, If, IndexValue, IsAbsent, JoinText, Leave, Local, LocalValue,
   MakeResult, Node, NoneValue, PanicCall, PatternTest, PayloadValue, ProgramCall, RangeBound, RangeValue, Return, RuntimeCall,
-  ScalarLiteral, ShortCircuit, Step, TextLiteral, ThisValue, ToText, UnaryNode, Unwrap, Update, While,
+  ScalarLiteral, ShortCircuit, Step, TextLiteral, ThisValue, ToText, UnaryNode, Unwrap, Update, While, ArraySort, BlockValue,
+  ForMap, LambdaNode, MakeWeak, MapCall, MapValue, NumberFits, ReadWeak, Recast, ValueCall, Widen,
 } from "../check/tree"
 import { isCompileTime } from "../check/initializers"
-import { Type } from "../check/types"
-import { ValueType } from "../facts/declarations"
+import { Type, isTuple } from "../check/types"
+import { ValueType, runtimePointer } from "../facts/declarations"
 import { declarator, prototype, valueSpelling } from "./header"
 import { fieldName, globalName, helperName } from "./names"
 import { Support, argumentPrototype } from "./support"
@@ -61,6 +62,10 @@ export class BodyEmitter {
   let scopes: Owned[][] = []
   private let temps: int = 0
   private places: Map<int, string> = {}
+  // Variables shared with lambdas, by the cell that holds each.
+  private cells: Map<int, string> = {}
+  // Where `this` is; empty means the C parameter `self`.
+  let self: string = ""
   private loopDepths: Map<int, int> = {}
   private usedLabels: Set<string> = []
 
@@ -166,7 +171,7 @@ export class BodyEmitter {
   // Gives up ownership to whatever the returned expression is stored in.
   private take(value: Value): string {
     if value.code == "" || value.permanent || !support.owns(stored(value.type_)) { return value.code }
-    if temp := value.temp && release(temp) { return temp }
+    if temp := value.temp && release(temp) { return value.code }
     name := fresh("t")
     write("${declare(value.type_, name)} = ${value.code};")
     write(support.retain(stored(value.type_), name))
@@ -251,7 +256,7 @@ export class BodyEmitter {
       n: ScalarLiteral -> { return Value { type_, code: n.text } }
       n: TextLiteral -> { return Value { type_, code: support.literal(n.value), permanent: true } }
       n: NoneValue -> {
-        if type_.kind != .Optional { return nothing(type_) }
+        if type_.kind != .Optional && type_.kind != .Weak { return nothing(type_) }
         return Value { type_, code: if isNullable(type_) then "NULL" else "((${spell(type_)}){0})", permanent: true }
       }
       n: EnumValue -> {
@@ -259,10 +264,10 @@ export class BodyEmitter {
         return Value { type_, code: globalName("${type_.key}.${n.name}") }
       }
       n: LocalValue -> {
-        risk := if mutated.has(n.local.id) then 2 else if n.local.mutable then 1 else 0
+        risk := if n.local.shared then 3 else if mutated.has(n.local.id) then 2 else if n.local.mutable then 1 else 0
         return Value { type_, code: places.get(n.local.id)!, risk }
       }
-      n: ThisValue -> { return if type_.kind == .Struct then Value { type_, code: "(*self)", risk: 3 } else Value { type_, code: "self" } }
+      n: ThisValue -> { return Value { type_, code: thisPlace(type_), risk: if type_.kind == .Struct then 3 else 0 } }
       n: GlobalValue -> {
         support.facts.global(n.key)
         return Value { type_, code: globalName(n.key), risk: 3 }
@@ -300,12 +305,39 @@ export class BodyEmitter {
         own(type_, name)
         return Value { type_, code: name, temp: name }
       }
+      n: EnumLookup -> {
+        enum_ := type_.args[0].key
+        given := emit(n.value)
+        name := fresh("t")
+        write("${declare(type_, name)};")
+        write("${name}.has = ${support.enumHelper(enum_, n.what)}(${given.code}, &${name}.value);")
+        return Value { type_, code: name }
+      }
       n: ArrayFind -> {
         values := pair(n.array, n.value)
         name := fresh("t")
         write("${declare(n.value.type_, name)} = ${values[1].code};")
         found := "inca_array_index_of(${values[0].code}, &${name})"
         return Value { type_, code: if n.contains then "(${found} >= 0)" else found, risk: 3 }
+      }
+      n: CatchPanic -> {
+        slot := openSlot(type_)
+        catcher := fresh("catcher")
+        write("inca_catcher ${catcher};")
+        write("if (INCA_CATCH(&${catcher})) {")
+        node: Node := if n.call.type_.kind == .Never then n.call else MakeResult { type_, ok: true, value: n.call }
+        inScope((): none => {
+          value := emit(node)
+          if n.call.type_.kind != .Never { write("${slot} = ${take(value)};") }
+        })
+        // A function that never returns still leaves this one through a panic.
+        dead = false
+        write("inca_uncatch(&${catcher});")
+        write("} else {")
+        write("${slot}.ok = false;")
+        write("${slot}.error = ${catcher}.message;")
+        write("}")
+        return finishSlot(type_, slot)
       }
       n: PanicCall -> {
         message := emit(n.message)
@@ -322,6 +354,54 @@ export class BodyEmitter {
         return save(type_, "{.ok = ${n.ok}${part}}")
       }
       n: ArrayValue -> { return arrayValue(n) }
+      n: MapValue -> { return mapValue(n) }
+      n: MapCall -> { return mapCall(n) }
+      n: ArraySort -> {
+        values := pair(n.array, n.compare)
+        array := hold(values[0])
+        function_ := hold(values[1])
+        write("inca_array_sort(${array.code}, ${function_.code}, ${support.comparer(n.compare.type_)});")
+        return nothing(type_)
+      }
+      n: LambdaNode -> { return lambda(n) }
+      n: ValueCall -> { return valueCall(n) }
+      n: Recast -> {
+        value := emit(n.value)
+        spelling := spell(type_)
+        same := value.permanent || spelling == spell(n.value.type_)
+        return Value { type_, code: if same then value.code else "((${spelling})${value.code})", risk: value.risk, temp: value.temp, permanent: value.permanent }
+      }
+      n: Widen -> {
+        code := take(emit(n.value))
+        if dead { return nothing(type_) }
+        name := fresh("t")
+        write("${declare(n.value.type_, name)} = ${code};")
+        return save(type_, "inca_any_of(${support.arm(n.value.type_)}, &${name})")
+      }
+      n: NumberFits -> {
+        value := emit(n.value)
+        kind := if n.value.type_.isInteger() then "long" else "double"
+        target := n.target.kind.name.toLowerCase().substring(0, 1)
+        return Value { type_, code: "inca_${kind}_fits(${value.code}, '${target}')", risk: value.risk }
+      }
+      n: MakeWeak -> { return save(type_, "inca_weak_of(${emit(n.value).code})") }
+      n: ReadWeak -> {
+        weak_ := pin(emit(n.value), false)
+        if type_.kind == .Optional { return save(type_, "inca_weak_get(${weak_.code})") }
+        return save(type_, "{.ok = inca_weak_alive(${weak_.code}), .value = inca_weak_get(${weak_.code})}")
+      }
+      n: BlockValue -> {
+        slot := openSlot(type_)
+        inner := capture((): none => {
+          steps(n.steps)
+          if !dead { fill(slot, n.value) }
+        })
+        write("{")
+        writeAll(inner)
+        write("}")
+        if inner.dead { dead = true }
+        return finishSlot(type_, slot)
+      }
       n: Convert -> {
         value := emit(n.value)
         return Value { type_, code: "((${spell(type_)})${value.code})", risk: value.risk }
@@ -357,7 +437,7 @@ export class BodyEmitter {
       n: IsAbsent -> {
         value := emit(n.value)
         // Only the outermost layer: a present Result that failed is not none.
-        absent := if isNullable(n.value.type_) then "(${value.code} == NULL)" else "(!${value.code}.has)"
+        absent := if isNullable(n.value.type_) then "(${value.code} == NULL)" else "(!${value.code}.${if n.value.type_.kind == .Result then "ok" else "has"})"
         return Value { type_, code: if n.negated then "(!${absent})" else absent, risk: value.risk }
       }
       n: ShortCircuit -> { return shortCircuit(n) }
@@ -409,6 +489,8 @@ export class BodyEmitter {
     }
   }
 
+  private thisPlace(type_: Type): string => if self != "" then self else if type_.kind == .Struct then "(*self)" else "self"
+
   // `support.equal` repeats both sides, which only some types need.
   private repeatable(value: Value): Value => case value.type_.kind {
     .Struct | .Optional | .Result -> pin(value, false)
@@ -436,11 +518,19 @@ export class BodyEmitter {
 
   private element(node: IndexValue, array: Value, index: Value): Value {
     spelling := spell(node.type_)
-    pointer := if spelling.endsWith("*") then spelling + "*" else spelling + " *"
+    pointer := support.pointerTo(node.type_)
+    if node.object.type_.kind == .Map {
+      key := address(index)
+      place := "(*(${pointer})inca_map_at(${array.code}, &${key}, INCA_FILE, ${node.line}))"
+      return Value { type_: node.type_, code: place, risk: if node.object.type_.readonly_ then worst([array, index]) else 3 }
+    }
     code := "(*(${pointer})inca_at(${array.code}, sizeof(${spelling}), ${index.code}, INCA_FILE, ${node.line}))"
     fixed := worst([array, index])
     return Value { type_: node.type_, code, risk: if node.object.type_.readonly_ then (if fixed < 1 then 0 else fixed) else 3 }
   }
+
+  // A variable holding the value, for functions that take its address.
+  private address(value: Value): string => if value.temp != none && isSimpleName(value.code) then value.code else hold(value).code
 
   private binary(operator: string, type_: Type, a: string, b: string, line: int): string {
     if type_.kind == .String { return "(inca_compare(${a}, ${b}) ${operator} 0)" }
@@ -631,11 +721,13 @@ export class BodyEmitter {
 
   private recordVariants(type_: Type): none {
     if type_.kind == .Enum { _ := support.facts.variants(type_.key) }
-    else if type_.kind == .Optional { recordVariants(type_.args[0]) }
+    else if type_.kind == .Interface { _ := support.facts.implementors(type_.key) }
+    else if type_.kind == .Optional || type_.kind == .Union { for part of type_.args { recordVariants(part) } }
   }
 
   private matches(test: PatternTest, type_: Type, place: string): string {
     if test.kind == .Equal { return support.equal(type_, place, repeatable(emit(test.low!)).code) }
+    if test.kind == .Is { return support.isType(type_, test.type_!, place) }
     if test.kind == .Between {
       let range = ""
       if low := test.low { range = "${place} >= ${emit(low).code}" }
@@ -647,6 +739,7 @@ export class BodyEmitter {
   }
 
   private payloadPlace(test: PatternTest, type_: Type, place: string): string {
+    if test.kind == .Is { return support.narrow(type_, test.type_!, place) }
     if test.kind == .Failure { return "${place}.error" }
     if test.kind == .Success || (test.kind == .Present && !isNullable(type_)) { return "${place}.value" }
     return place
@@ -693,13 +786,7 @@ export class BodyEmitter {
       list += (if list == "" then "" else ", ") + code
     }
     for index of first..<values.length {
-      if declaration.params[index - first].holdsStruct() {
-        if values[index].risk >= 3 { values[index] = hold(values[index]) }
-        list += (if list == "" then "" else ", ") + "&${values[index].code}"
-      } else {
-        if values[index].risk >= 3 && isCounted(values[index]) { values[index] = hold(values[index]) }
-        list += (if list == "" then "" else ", ") + values[index].code
-      }
+      list += (if list == "" then "" else ", ") + argumentCode(values[index], declaration.params[index - first])
     }
     call := "${globalName(node.key)}(${list})"
     if node.type_.kind == .Never {
@@ -765,8 +852,8 @@ export class BodyEmitter {
     values := operands(items)
     call := "${node.name}(${codes(values)}${if node.located then ", INCA_FILE, ${node.line}" else ""})"
     if node.type_.kind == .None { write("${call};"); return nothing(node.type_) }
-    if node.type_.kind == .String || node.type_.kind == .Array { return save(node.type_, call) }
-    changes := node.args[0].type_.kind == .Array && !node.args[0].type_.readonly_
+    if support.owns(stored(node.type_)) { return save(node.type_, call) }
+    changes := node.args[0].type_.isCollection() && !node.args[0].type_.readonly_
     return Value { type_: node.type_, code: if call.startsWith("(") then "(${call})" else call, risk: if changes then 3 else worst(values) }
   }
 
@@ -792,7 +879,8 @@ export class BodyEmitter {
     let mask = ""
     for word of words { mask += (if mask == "" then "" else ", ") + "UINT64_C(${unsigned(word)})" }
     given := if mask == "" then "NULL, 0" else "(const uint64_t[]){${mask}}, ${words.length}"
-    write("${support.structHelper(key, "defaults")}(${if pointer then name else "&" + name}, ${given});")
+    // A tuple has no defaults, and its parts never change.
+    if !isTuple(node.type_) { write("${support.structHelper(key, "defaults")}(${if pointer then name else "&" + name}, ${given});") }
     own(node.type_, name)
     return Value { type_: node.type_, code: name, temp: name }
   }
@@ -814,6 +902,134 @@ export class BodyEmitter {
       write("inca_array_push(${array.code}, &${name});")
     }
     return array
+  }
+
+  private mapValue(node: MapValue): Value {
+    descriptor := if node.type_.kind == .Set then "NULL" else support.element(node.type_.args[1])
+    map := save(node.type_, "inca_map_new(${support.element(node.type_.args[0])}, ${descriptor}, ${node.keys.length})")
+    for index of 0..<node.keys.length {
+      let items: Operand[] = [(): Value => emit(node.keys[index])]
+      if index < node.values.length { items.push((): Value => emit(node.values[index])) }
+      putEntry(map.code, operands(items))
+    }
+    return map
+  }
+
+  // Moves a key, and a value unless it is a set, into the map.
+  private putEntry(map: string, values: Value[]): none {
+    if dead { return }
+    let names: string[] = []
+    let codes_: string[] = []
+    for value of values { codes_.push(take(value)) }
+    for index of 0..<values.length {
+      name := fresh("t")
+      write("${declare(values[index].type_, name)} = ${codes_[index]};")
+      names.push(name)
+    }
+    write("inca_map_put(${map}, &${names[0]}, ${if names.length > 1 then "&" + names[1] else "NULL"});")
+  }
+
+  private mapCall(node: MapCall): Value {
+    let items: Operand[] = [(): Value => emit(node.map)]
+    for argument of node.args { items.push((): Value => emit(argument)) }
+    values := operands(items)
+    if dead { return nothing(node.type_) }
+    case node.action {
+      .Has -> { return Value { type_: node.type_, code: "(inca_map_find(${values[0].code}, &${address(values[1])}) != NULL)", risk: 3 } }
+      .Get -> {
+        found := fresh("p")
+        value := node.type_.args[0]
+        name := fresh("t")
+        write("void *${found} = inca_map_find(${values[0].code}, &${address(values[1])});")
+        write("${declare(node.type_, name)};")
+        write("${name}.ok = ${found} != NULL;")
+        write("if (${found}) {")
+        write("  ${name}.value = *(${support.pointerTo(value)})${found};")
+        retained := support.retain(stored(value), name + ".value")
+        if retained != "" { write("  " + retained) }
+        write("} else {")
+        write("  ${name}.error = ${support.literal("Map key not found")};")
+        write("}")
+        own(node.type_, name)
+        return Value { type_: node.type_, code: name, temp: name }
+      }
+      _ -> { }
+    }
+    // Releasing an old value can run a destructor, which could free the map.
+    map := if values[0].risk >= 3 then hold(values[0]) else values[0]
+    if node.action == .Delete { write("inca_map_delete(${map.code}, &${address(values[1])});") }
+    else { putEntry(map.code, values.slice(1, values.length)) }
+    return nothing(node.type_)
+  }
+
+  // ---- Functions as values ----
+
+  private lambda(node: LambdaNode): Value {
+    type_ := node.type_
+    name := lambdaCode(support, node)
+    if node.captures.length == 0 && node.this_ == none { return Value { type_, code: "(&${name}_value)", permanent: true } }
+    let parts: string[] = []
+    for capture of node.captures {
+      if value := capture.value { parts.push(take(emit(value))) }
+      else if capture.local.shared {
+        cell := cells.get(capture.local.id)!
+        write("INCA_RETAIN(${cell});")
+        parts.push(cell)
+      } else { parts.push(take(Value { type_: capture.local.type_, code: places.get(capture.local.id)!, risk: 3 })) }
+    }
+    if this_ := node.this_ { parts.push(take(Value { type_: this_, code: thisPlace(this_), risk: 3 })) }
+    if dead { return nothing(type_) }
+    env := fresh("t")
+    write("${name} *${env} = inca_new(&${name}_type, sizeof(${name}));")
+    write("${env}->function.call = (void (*)(void))${name}_call;")
+    for index of 0..<parts.length { write("${env}->${if index < node.captures.length then "c${index}" else "self"} = ${parts[index]};") }
+    return save(type_, "&${env}->function")
+  }
+
+  // Lets a lambda's body reach what it captured.
+  openEnvironment(node: LambdaNode, name: string): none {
+    if node.captures.length == 0 && node.this_ == none { return }
+    write("${name} *env = (${name} *)function;")
+    for index of 0..<node.captures.length {
+      local := node.captures[index].local
+      if local.shared {
+        cells.set(local.id, "env->c${index}")
+        places.set(local.id, "env->c${index}->value")
+      } else { places.set(local.id, "env->c${index}") }
+    }
+    if node.this_ != none { self = "env->self" }
+  }
+
+  private valueCall(node: ValueCall): Value {
+    let items: Operand[] = [(): Value => emit(node.callee)]
+    for argument of node.args { items.push((): Value => emit(argument)) }
+    values := operands(items)
+    if dead { return nothing(node.type_) }
+    function_ := if values[0].risk >= 3 || !isSimpleName(values[0].code) then hold(values[0]) else values[0]
+    let list = ""
+    let outName = ""
+    if result := storage(node.type_) && result.holdsStruct() {
+      outName = fresh("t")
+      write("${declare(node.type_, outName)};")
+      list = "&${outName}, "
+    }
+    list += function_.code
+    for index of 0..<node.args.length { list += ", " + argumentCode(values[index + 1], stored(node.args[index].type_)) }
+    call := "((${support.signature(node.callee.type_, "(*)", [])})${function_.code}->call)(${list})"
+    if outName != "" || node.type_.kind == .None || node.type_.kind == .Never {
+      write("${call};")
+      if node.type_.kind == .Never { write("__builtin_unreachable();"); dead = true }
+      if outName == "" { return nothing(node.type_) }
+      own(node.type_, outName)
+      return Value { type_: node.type_, code: outName, temp: outName }
+    }
+    return save(node.type_, call)
+  }
+
+  // The callee must not be able to free or change what it was lent.
+  private argumentCode(value: Value, type_: ValueType): string {
+    if type_.holdsStruct() { return "&" + (if value.risk >= 3 then hold(value) else value).code }
+    return (if value.risk >= 3 && isCounted(value) then hold(value) else value).code
   }
 
   // ---- Places that can be stored to ----
@@ -842,7 +1058,7 @@ export class BodyEmitter {
     case node {
       n: LocalValue -> { return places.get(n.local.id)! }
       n: GlobalValue -> { return emit(n).code }
-      n: ThisValue -> { return "(*self)" }
+      n: ThisValue -> { return thisPlace(n.type_) }
       n: FieldValue -> {
         object := if n.owner.kind == .Struct then Value { type_: n.owner, code: buildPlace(n.object, values, next) } else take_()
         return field(n, object).code
@@ -863,6 +1079,15 @@ export class BodyEmitter {
 
   private declareLocal(local: Local, code: string): none {
     name := localName(local)
+    if local.shared {
+      cell := support.cell(local.type_)
+      write("${cell} *${name} = inca_new(&${cell}_type, sizeof(${cell}));")
+      write("${name}->value = ${code};")
+      scopes[scopes.length - 1].push(Owned { name, type_: runtimePointer("inca_object") })
+      cells.set(local.id, name)
+      places.set(local.id, name + "->value")
+      return
+    }
     write("${declare(local.type_, name)} = ${code};")
     own(local.type_, name)
     places.set(local.id, name)
@@ -897,6 +1122,7 @@ export class BodyEmitter {
       s: While -> { while_(s) }
       s: ForRange -> { forRange(s) }
       s: ForArray -> { forArray(s) }
+      s: ForMap -> { forMap(s) }
       s: Return -> { inScope((): none => { return_(s) }) }
       s: Leave -> { jump("${if s.again then "next" else "done"}${s.loop}", loopDepths.get(s.loop)!) }
       s: Group -> {
@@ -966,7 +1192,17 @@ export class BodyEmitter {
       if dead { return }
       found := present(step.value.type_, subject.code)
       else_ := capture((): none => {
-        if failure := step.failure { bind(failure, "${subject.code}.error") }
+        if failure := step.failure {
+          // A present none has no error to bind.
+          mixed := failure.type_.kind == .Optional && !step.value.type_.args[1].is_(failure.type_)
+          error := "${subject.code}.error"
+          let place = error
+          if mixed {
+            place = fresh("t")
+            write("${declare(failure.type_, place)} = ${if isNullable(failure.type_) then "${subject.code}.ok ? NULL : ${error}" else "{.has = !${subject.code}.ok, .value = ${error}}"};")
+          }
+          bind(failure, place)
+        }
         steps(step.else_)
       })
       writeIf(found.test, Lines { lines: [], dead: false }, else_)
@@ -1091,24 +1327,49 @@ export class BodyEmitter {
       else { array = save(step.array.type_, "inca_array_slice(${array.code}, 0, INT32_MAX)") }
       loopDepths.set(step.id, scopes.length)
       body := capture((): none => {
-        spelling := spell(element)
-        pointer := if spelling.endsWith("*") then spelling + "*" else spelling + " *"
-        item := "((${pointer})${array.code}->data)[${index}]"
-        if step.local.name != "_" {
-          if stored(element).holdsStruct() {
-            // Struct elements are used where they are.
-            name := "e${step.id}"
-            write("${spelling} *${name} = &${item};")
-            bind(step.local, "(*${name})")
-          } else {
-            name := localName(step.local)
-            write("${declare(element, name)} = ${item};")
-            places.set(step.local.id, name)
-          }
-        }
+        bindItem(step.local, "((${support.pointerTo(element)})${array.code}->data)[${index}]")
         steps(step.body)
       })
       write("for (int32_t ${index} = 0; ${index} < ${array.code}->length; ${index}++) {")
+      writeAll(body)
+      loopEnd(step.id)
+      write("}")
+      steps(step.then_)
+      mark("done${step.id}")
+    })
+  }
+
+  // Struct elements are used where they are; others are read once.
+  private bindItem(local: Local, item: string): none {
+    if local.name == "_" { return }
+    if stored(local.type_).holdsStruct() {
+      name := "e${local.id}"
+      write("${support.pointerTo(local.type_)}${name} = &${item};")
+      bind(local, "(*${name})")
+    } else {
+      name := localName(local)
+      write("${declare(local.type_, name)} = ${item};")
+      places.set(local.id, name)
+    }
+  }
+
+  private forMap(step: ForMap): none {
+    index := "i${step.id}"
+    inScope((): none => {
+      let map = emit(step.map)
+      if dead { return }
+      if step.map.type_.readonly_ { map = pin(map, true) }
+      else { map = save(step.map.type_, "inca_map_clone(${map.code})") }
+      loopDepths.set(step.id, scopes.length)
+      body := capture((): none => {
+        key := "k${step.id}"
+        write("void *${key} = inca_map_key(${map.code}, ${index});")
+        write("if (!${key}) continue;")
+        bindItem(step.key, "(*(${support.pointerTo(step.key.type_)})${key})")
+        if value := step.value { bindItem(value, "(*(${support.pointerTo(value.type_)})inca_map_value(${map.code}, ${index}))") }
+        steps(step.body)
+      })
+      write("for (int32_t ${index} = 0; ${index} < ${map.code}->used; ${index}++) {")
       writeAll(body)
       loopEnd(step.id)
       write("}")
@@ -1121,9 +1382,13 @@ export class BodyEmitter {
 
   parameters(function_: CheckedFunction): string {
     declaration := support.facts.function_(function_.key)!
-    let names: string[] = []
     scopes.push([])
-    for param of function_.params {
+    return prototype(declaration, bindParameters(function_.params))
+  }
+
+  bindParameters(params: Local[]): string[] {
+    let names: string[] = []
+    for param of params {
       name := localName(param)
       names.push(name)
       stored_ := stored(param.type_)
@@ -1137,7 +1402,7 @@ export class BodyEmitter {
         } else { places.set(param.id, "(*${name})") }
       } else { places.set(param.id, name) }
     }
-    return prototype(declaration, names)
+    return names
   }
 
   finish(): none { closeScope() }
@@ -1166,6 +1431,71 @@ export class BodyEmitter {
       write("${globalName(item.key)} = ${code};")
     })
   }
+}
+
+// ---- Whole functions -------------------------------------------------------
+
+export function functionText(prototype_: string, lines: string[]): string {
+  let text = "\n${prototype_} {\n"
+  for line of lines { text += "  ${line}\n" }
+  return text + "}\n"
+}
+
+// Struct locals that turn out to be changed in place need their own copy, so
+// emission repeats until it knows them all.
+export function emitBody(support: Support, result: ValueType | none, write: (body: BodyEmitter): string): string {
+  let mutated: Set<int> = []
+  while true {
+    body := BodyEmitter { support, result, mutated }
+    prototype_ := write(body)
+    let complete = true
+    for id of body.found { if !mutated.has(id) { mutated.add(id); complete = false } }
+    if complete { return functionText(prototype_, body.lines) }
+  }
+}
+
+// Writes a lambda's function, and a struct for what it captures, among the
+// module's static data. Returns the name they share.
+function lambdaCode(support: Support, node: LambdaNode): string {
+  if name := support.lambdas.get(node) { return name }
+  name := "lambda${support.lambdas.size}"
+  support.lambdas.set(node, name)
+  call := emitBody(support, storage(node.type_.result()), (body) => {
+    body.scopes.push([])
+    names := body.bindParameters(node.params)
+    body.openEnvironment(node, name)
+    body.steps(node.body)
+    body.finish()
+    return "static " + support.signature(node.type_, name + "_call", names)
+  })
+  if node.captures.length == 0 && node.this_ == none {
+    support.data += call + "static inca_function ${name}_value = {{&inca_function_type, INCA_IMMORTAL}, (void (*)(void))${name}_call};\n"
+    return name
+  }
+  let fields = ""
+  let releases = ""
+  for index of 0..<node.captures.length {
+    local := node.captures[index].local
+    if local.shared {
+      fields += "  ${support.cell(local.type_)} *c${index};\n"
+      releases += " INCA_RELEASE(env->c${index});"
+      continue
+    }
+    type_ := storage(local.type_)!
+    support.facts.use(type_)
+    fields += "  ${declarator(type_, "c${index}")};\n"
+    releases += " " + support.release(type_, "env->c${index}")
+  }
+  if this_ := node.this_ {
+    type_ := storage(this_)!
+    support.facts.use(type_)
+    fields += "  ${declarator(type_, "self")};\n"
+    releases += " " + support.release(type_, "env->self")
+  }
+  support.data += "\ntypedef struct {\n  inca_function function;\n${fields}} ${name};\n"
+  support.data += "static void ${name}_drop(void *object) { ${name} *env = object;${releases} }\n"
+  support.data += "static const inca_type ${name}_type = {\"function\", ${name}_drop};" + call
+  return name
 }
 
 function localName(local: Local): string => "v${local.id}_${local.name}"

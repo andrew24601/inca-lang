@@ -4,27 +4,117 @@ import {
   AssignmentExpression, Block, BoolLiteral, BreakStatement, CaseStatement, ConstDeclaration, ContinueStatement, Expression,
   ExpressionStatement, ForOfStatement, ForStatement, IfStatement, ImmutableBinding, IndexExpression,
   LetDeclaration, MemberExpression, ReadonlyDeclaration, ReturnStatement, SourceSpan, Statement, TryStatement,
-  TypeAnnotation, WhileStatement, Identifier,
+  TypeAnnotation, WhileStatement, Identifier, ArrayLiteral, DestructuringStatement, FunctionDeclaration, LambdaExpression, NamedType,
+  ObjectLiteral, WithStatement,
 } from "../syntax/ast"
 import { hasErrorDiagnostics } from "../syntax/diagnostics"
-import { check, checkAs, checkCondition, convert, globalType, operation, Patterns } from "./expressions"
-import { ClassInfo, EnumInfo, FunctionInfo, GlobalInfo, Module, Program, checkStructContainment } from "./program"
+import { checkLambda } from "./lambdas"
+import { caseSubject, check, checkAs, checkCondition, convert, globalType, operation, Patterns, readable } from "./expressions"
+import { Bindings, ClassInfo, EnumInfo, FunctionInfo, GlobalInfo, Module, Program, checkStructContainment, isCaller } from "./program"
 import { checkInitializers } from "./initializers"
 import { Body, LoopScope } from "./scope"
+import { Unit } from "./units"
 import {
-  Assign, CaseArmStep, CaseStep, CheckedDefault, CheckedFunction, CheckedGlobal, CheckedModule, Clause,
+  Assign, BlockValue, ForMap, MapCall, ProgramCall, Recast, ThisValue, CaseArmStep, CaseStep, CheckedDefault, CheckedFunction, CheckedGlobal, CheckedModule, Clause,
   Declare, Evaluate, FieldValue, ForArray, ForRange, GlobalValue, Group, Guard, If, IndexValue, Leave, Local, LocalValue,
   MakeResult, Node, NoneValue, Return, Step, Update, While,
 } from "./tree"
-import { Type, presentType, simple, typeName } from "./types"
+import { Type, arrayOf, frozen, hasUnknown, mapOf, optional, presentType, setOf, simple, typeName } from "./types"
 
 export function checkProgram(program: Program): CheckedModule[] {
-  checkStructContainment(program)
-  let modules: CheckedModule[] = []
-  for module of program.modules { modules.push(checkModule(program, module)) }
-  checkInitializers(program, modules)
-  if entry := program.entry { checkMain(program, entry) }
-  return modules
+  session := Session { program, isCurrent: (unit) => false }
+  session.checkAll()
+  session.finish()
+  return session.modules
+}
+
+// Checks a program one unit at a time, leaving out bodies of units whose
+// earlier result still holds.
+export class Session {
+  program: Program
+  // Asked once about each unit, before it would be checked. For a unit that is
+  // current, also makes the instances it needs.
+  isCurrent: (unit: Unit): bool
+  modules: CheckedModule[] = []
+  private again: Map<string, (reused: bool): CheckedModule> = {}
+  private at: Map<string, int> = {}
+  private let classes: int = 0
+  private let functions: int = 0
+  private let deferred: int = 0
+
+  checkAll(): none {
+    checkStructContainment(program)
+    // Any unit can depend on the type of a module value or static field, and
+    // that can follow from the value.
+    for _, global of program.globals { _ := globalType(plainBody(program, global.module, {}), global) }
+    for module of program.modules {
+      add(Unit { key: module.path, file: module.file }, (reused) => checkModule(program, module, reused))
+    }
+    checkInstances()
+  }
+
+  // Checking one instance can bring about others.
+  private checkInstances(): none {
+    while classes < program.classInstances.length || functions < program.functionInstances.length {
+      if classes < program.classInstances.length {
+        class_ := program.classInstances[classes]
+        classes += 1
+        key := class_.type_.key
+        file := if key.startsWith("tuple:") then "" else class_.module.file
+        for global of class_.statics { _ := globalType(plainBody(program, global.module, class_.bindings), global) }
+        add(Unit { key, file }, (reused) => {
+          checked := CheckedModule { path: key, file: if file == "" then "/<tuple>" else file, instance: true, reused, unit: Unit { key, file } }
+          within(program, checked, (): none => checkClass(program, class_, checked))
+          return checked
+        })
+      } else {
+        function_ := program.functionInstances[functions]
+        functions += 1
+        file := function_.module.file
+        add(Unit { key: function_.key, file }, (reused) => {
+          checked := CheckedModule { path: function_.key, file, instance: true, native_: function_.declaration.native_, reused, unit: Unit { key: function_.key, file } }
+          within(program, checked, (): none => { if !reused { checkFunction(program, function_, checked) } })
+          return checked
+        })
+      }
+    }
+  }
+
+  private add(unit: Unit, check: (reused: bool): CheckedModule): none {
+    again.set(unit.key, check)
+    at.set(unit.key, modules.length)
+    modules.push(check(isCurrent(unit)))
+  }
+
+  // Checks a unit after all. Returns whether that needed nothing new, so that
+  // everything decided so far still holds.
+  recheck(key: string): bool {
+    classCount := program.classInstances.length
+    functionCount := program.functionInstances.length
+    interfaceCount := program.interfaces.size
+    modules[at.get(key)!] = again.get(key)!(false)
+    return classCount == program.classInstances.length && functionCount == program.functionInstances.length && interfaceCount == program.interfaces.size
+  }
+
+  // Checks that need the whole program. Can be repeated after `recheck`.
+  finish(): none {
+    checkStructContainment(program)
+    while deferred < program.deferred.length {
+      program.deferred[deferred]()
+      deferred += 1
+    }
+    checkInitializers(program, modules)
+    if entry := program.entry { checkMain(program, entry) }
+  }
+}
+
+// Records what `check` asks as the unit's own questions, unless the unit is
+// reused and has them on record.
+function within(program: Program, checked: CheckedModule, check: (): none): none {
+  paused := program.log.pause()
+  if !checked.reused { program.log.resume(checked.unit) }
+  check()
+  program.log.resume(paused)
 }
 
 export function succeeded(program: Program): bool => !hasErrorDiagnostics(program.diagnostics)
@@ -41,55 +131,78 @@ function checkMain(program: Program, entry: Module): none {
   }
 }
 
-function checkModule(program: Program, module: Module): CheckedModule {
-  checked := CheckedModule { path: module.path, file: module.file }
-  for _, entity of module.own {
-    case entity {
-      function_: FunctionInfo -> { checkFunction(program, function_, checked) }
-      class_: ClassInfo -> {
-        checked.types.push(class_.type_)
-        let defaults: CheckedDefault[] = []
-        for field of class_.fields {
-          if value := field.default_ {
-            defaults.push(CheckedDefault { name: field.name, type_: field.type_, value: checkAs(plainBody(program, module), value, field.type_) })
-          }
-        }
-        checked.fieldDefaults.set(class_.type_.key, defaults)
-        for method of class_.methods { checkFunction(program, method, checked) }
-      }
-      enum_: EnumInfo -> { checked.types.push(enum_.type_) }
-      global: GlobalInfo -> {
-        body := plainBody(program, module)
-        type_ := globalType(body, global)
-        if type_.kind == .None || type_.kind == .Never || type_.kind == .Range { program.error(module, global.span, "A module value cannot have this type") }
-        value := checkAs(body, global.value, type_)
-        checked.globals.push(CheckedGlobal { key: global.key, type_, value })
-      }
-      _ -> { }
-    }
-  }
+function checkModule(program: Program, module: Module, reused: bool): CheckedModule {
+  checked := CheckedModule { path: module.path, file: module.file, reused, unit: Unit { key: module.path, file: module.file } }
+  within(program, checked, (): none => checkEntities(program, module, checked))
   return checked
 }
 
-function plainBody(program: Program, module: Module): Body => Body { program, module, result: simple(.None), scopes: [{}] }
+// Values and defaults are checked even in a reused module, because whether
+// others may use them in their own values depends on what they contain.
+function checkEntities(program: Program, module: Module, checked: CheckedModule): none {
+  for _, entity of module.own {
+    case entity {
+      function_: FunctionInfo -> { if !function_.generic && !checked.reused { checkFunction(program, function_, checked) } }
+      class_: ClassInfo -> { if !class_.generic { checkClass(program, class_, checked) } }
+      enum_: EnumInfo -> { checked.types.push(enum_.type_) }
+      global: GlobalInfo -> { checkGlobal(program, global, checked) }
+      _ -> { }
+    }
+  }
+}
+
+function checkGlobal(program: Program, global: GlobalInfo, checked: CheckedModule): none {
+  body := plainBody(program, global.module, {})
+  type_ := globalType(body, global)
+  if type_.kind == .None || type_.kind == .Never || type_.kind == .Range { program.error(global.module, global.span, "A module value cannot have this type") }
+  value := checkAs(body, global.value, type_)
+  checked.globals.push(CheckedGlobal { key: global.key, type_, value })
+}
+
+function checkClass(program: Program, class_: ClassInfo, checked: CheckedModule): none {
+  module := class_.module
+  checked.types.push(class_.type_)
+  let defaults: CheckedDefault[] = []
+  for field of class_.fields {
+    if value := field.default_ && !isCaller(value) {
+      defaults.push(CheckedDefault { name: field.name, type_: field.type_, value: checkAs(plainBody(program, module, class_.bindings), value, field.type_) })
+    }
+  }
+  checked.fieldDefaults.set(class_.type_.key, defaults)
+  for global of class_.statics { checkGlobal(program, global, checked) }
+  if checked.reused { return }
+  for method of class_.methods { if !method.generic { checkFunction(program, method, checked) } }
+  if block := program.destructor_(class_) {
+    if class_.type_.kind == .Struct { program.error(module, block.span, "A struct cannot have a destructor") }
+    body := Body { program, module, class_, hasThis: true, result: simple(.None), scopes: [{}], bindings: class_.bindings }
+    let steps: Step[] = []
+    _ := checkBlock(body, block, steps)
+    checked.destructors.set(class_.type_.key, steps)
+  }
+}
+
+function plainBody(program: Program, module: Module, bindings: Bindings): Body => Body { program, module, result: simple(.None), scopes: [{}], bindings }
 
 function checkFunction(program: Program, function_: FunctionInfo, checked: CheckedModule): none {
+  // Its body is C.
+  if function_.declaration.native_ { return }
   declaration := function_.declaration
   module := function_.module
   isMethod := function_.owner != none && !function_.static_
-  body := Body { program, module, class_: function_.owner, hasThis: isMethod, result: function_.result, scopes: [{}] }
+  name := if class_ := function_.owner then "${class_.name}.${function_.name}" else function_.name
+  body := Body { program, module, name, class_: function_.owner, hasThis: isMethod, result: function_.result, scopes: [{}], bindings: function_.bindings }
   let params: Local[] = []
   let defaults: CheckedDefault[] = []
   for index of 0..<function_.params.length {
     param := function_.params[index]
     params.push(body.define(param.name, param.type_, false, declaration.params[index].span, true))
-    if value := param.default_ {
-      defaults.push(CheckedDefault { name: "${index}", type_: param.type_, value: checkAs(plainBody(program, module), value, param.type_) })
+    if value := param.default_ && !isCaller(value) {
+      defaults.push(CheckedDefault { name: "${index}", type_: param.type_, value: checkAs(plainBody(program, module, function_.bindings), value, param.type_) })
     }
   }
   checked.paramDefaults.set(function_.key, defaults)
   let steps: Step[] = []
-  case declaration.body {
+  case program.body(function_) {
     block: Block -> {
       completes := checkBlock(body, block, steps)
       if completes && function_.result.kind != .None && !function_.result.isUnknown() {
@@ -110,7 +223,7 @@ function checkFunction(program: Program, function_: FunctionInfo, checked: Check
 }
 
 // Each statement checker returns whether execution can continue past it.
-function checkBlock(body: Body, block: Block, steps: Step[]): bool {
+export function checkBlock(body: Body, block: Block, steps: Step[]): bool {
   body.open()
   let completes = true
   for statement of block.statements {
@@ -131,7 +244,7 @@ class BlockResult { steps: Step[]; completes: bool }
 
 function checkStatement(body: Body, statement: Statement, steps: Step[]): bool {
   case statement {
-    value: ReadonlyDeclaration -> { return declareLocal(body, value.name, value.type_, value.value, false, value.span, steps) }
+    value: ReadonlyDeclaration -> { return declareLocal(body, value.name, value.type_, value.value, false, value.span, steps, true) }
     value: ConstDeclaration -> { return declareLocal(body, value.name, value.type_, value.value, false, value.span, steps) }
     value: LetDeclaration -> { return declareLocal(body, value.name, value.type_, value.value, true, value.span, steps) }
     value: ImmutableBinding -> {
@@ -149,7 +262,39 @@ function checkStatement(body: Body, statement: Statement, steps: Step[]): bool {
     while_: WhileStatement -> { return checkWhile(body, while_, steps) }
     for_: ForStatement -> { return checkFor(body, for_, steps) }
     for_: ForOfStatement -> { return checkForOf(body, for_, steps) }
+    with_: WithStatement -> {
+      body.open()
+      let inner: Step[] = []
+      for binding of with_.bindings { _ := declareLocal(body, binding.name, binding.type_, binding.value, false, binding.span, inner) }
+      completes := checkBlock(body, with_.body, inner)
+      body.close()
+      steps.push(Group { body: inner })
+      return completes
+    }
+    destructuring: DestructuringStatement -> { return checkDestructuring(body, destructuring, steps) }
+    function_: FunctionDeclaration -> {
+      if function_.typeParams.length > 0 || function_.params.some((param): bool => param.defaultValue != none) {
+        _ := body.unsupported(function_.span, "Type parameters and defaults on nested functions are")
+        return true
+      }
+      nothing := NamedType { kind: "named-type", name: "none", typeArgs: [], span: function_.span }
+      lambda := LambdaExpression {
+        kind: "lambda-expression", params: function_.params, returnType: function_.returnType ?? nothing, body: function_.body,
+        parameterless: false, trailing: false, span: function_.span,
+      }
+      value := checkLambda(body, lambda, none)
+      steps.push(Declare { local: body.define(function_.name, value.type_, false, function_.span), value })
+      return true
+    }
     return_: ReturnStatement -> {
+      if syntax := return_.value && body.inferring {
+        // The first return decides a lambda's result.
+        value := check(body, syntax)
+        body.result = value.type_
+        body.inferring = false
+        steps.push(Return { value })
+        return false
+      }
       expected := body.result
       if syntax := return_.value {
         if expected.kind == .Never { body.error(return_.span, "A function returning never cannot return") }
@@ -172,14 +317,21 @@ function checkStatement(body: Body, statement: Statement, steps: Step[]): bool {
 }
 
 function declareLocal(
-  body: Body, name: string, annotation: TypeAnnotation | none, syntax: Expression, mutable: bool, span: SourceSpan, steps: Step[],
+  body: Body, name: string, annotation: TypeAnnotation | none, syntax: Expression, mutable: bool, span: SourceSpan, steps: Step[], readonly_: bool = false,
 ): bool {
   // Checked before the name exists, so `x := x` means an outer x.
-  let value: Node = NoneValue { type_: simple(.None) }
-  if type_ := annotation { value = checkAs(body, syntax, body.program.resolveType(type_, body.module)) }
-  else { value = check(body, syntax) }
+  let given: Type | none = if type_ := annotation then body.resolve(type_) else none
+  if readonly_ {
+    // A literal without a type becomes a read-only collection.
+    unknown := simple(.Unknown)
+    if written := given { given = frozen(written) }
+    else if _ := syntax as ArrayLiteral { given = arrayOf(unknown, true) }
+    else if _ := syntax as ObjectLiteral { given = mapOf(unknown, unknown, true) }
+  }
+  value := if type_ := given then (if hasUnknown(type_) then check(body, syntax, type_) else checkAs(body, syntax, type_)) else check(body, syntax)
   if name == "_" { steps.push(Evaluate { value }); return value.type_.kind != .Never }
-  type_ := if given := annotation then body.program.resolveType(given, body.module) else value.type_
+  type_ := if known := given && !hasUnknown(known) then known else value.type_
+  if readonly_ && !type_.isUnknown() && !frozen(type_).is_(type_) { _ := body.mismatch(span, type_, frozen(type_)) }
   local := body.define(name, type_, mutable, span)
   steps.push(Declare { local, value })
   return value.type_.kind != .Never
@@ -189,7 +341,7 @@ function rejectUnusedResult(body: Body, value: Node, span: SourceSpan): none {
   if value.type_.kind == .Result { body.error(span, "This Result must be used; handle it, or discard it with \"_ :=\"") }
 }
 
-function checkExpressionStatement(body: Body, syntax: Expression, steps: Step[]): bool {
+export function checkExpressionStatement(body: Body, syntax: Expression, steps: Step[]): bool {
   if assignment := syntax as AssignmentExpression { checkAssignment(body, assignment, steps); return true }
   value := check(body, syntax)
   rejectUnusedResult(body, value, syntax.span)
@@ -200,8 +352,12 @@ function checkExpressionStatement(body: Body, syntax: Expression, steps: Step[])
 function checkAssignment(body: Body, assignment: AssignmentExpression, steps: Step[]): none {
   target := checkTarget(body, assignment.target)
   if target.type_.isUnknown() { return }
+  if call := target as ProgramCall { assignThroughInterface(body, call, assignment, steps); return }
   if assignment.operator == "=" {
-    steps.push(Assign { target, value: checkAs(body, assignment.value, target.type_) })
+    value := checkAs(body, assignment.value, target.type_)
+    if index := target as IndexValue && index.object.type_.kind == .Map {
+      steps.push(Evaluate { value: MapCall { type_: simple(.None), action: .Set, map: index.object, args: [index.index, value] } })
+    } else { steps.push(Assign { target, value }) }
     return
   }
   operator := assignment.operator.substring(0, assignment.operator.length - 1)
@@ -209,6 +365,7 @@ function checkAssignment(body: Body, assignment: AssignmentExpression, steps: St
     if !target.type_.canBeAbsent() { body.error(assignment.span, "\"??=\" needs a target that can be absent"); return }
     if target.type_.kind != .Optional { _ := body.unsupported(assignment.span, "\"??=\" on a Result is"); return }
     value := checkAs(body, assignment.value, target.type_)
+    if target.type_.args[0].canBeAbsent() { _ := body.unsupported(assignment.span, "\"??=\" on nested absence is"); return }
     present := body.hidden(presentType(target.type_))
     steps.push(If { clauses: [Clause { value: target, binding: present }], then_: [], else_: [Assign { target, value }] })
     return
@@ -227,6 +384,36 @@ function checkAssignment(body: Body, assignment: AssignmentExpression, steps: St
   steps.push(Update { target, operator, value, type_: combined.type_, line: assignment.span.start.line })
 }
 
+// `shape.name = x`, where the class behind `shape` owns the field.
+function assignThroughInterface(body: Body, target: ProgramCall, assignment: AssignmentExpression, steps: Step[]): none {
+  setter := target.key.substring(0, target.key.length - 3) + "set"
+  nothing := simple(.None)
+  line := assignment.span.start.line
+  if assignment.operator == "=" {
+    value := checkAs(body, assignment.value, target.type_)
+    steps.push(Evaluate { value: ProgramCall { type_: nothing, key: setter, receiver: target.receiver, args: [value], line } })
+    return
+  }
+  // Evaluate the object once, then read, combine and write.
+  object := body.hidden(target.receiver!.type_)
+  held := LocalValue { type_: object.type_, local: object }
+  read := ProgramCall { type_: target.type_, key: target.key, receiver: held, args: [], line }
+  hint: Type | none := if target.type_.isNumeric() then target.type_ else none
+  combined := operation(body, assignment.operator.substring(0, assignment.operator.length - 1), read, check(body, assignment.value, hint), assignment.span)
+  value := convert(body, combined, target.type_, assignment.span)
+  steps.push(Group { body: [
+    Declare { local: object, value: target.receiver! },
+    Evaluate { value: ProgramCall { type_: nothing, key: setter, receiver: held, args: [value], line } },
+  ] })
+}
+
+// Whether assigning through the node reaches storage, not a temporary copy.
+function isPlace(node: Node): bool => case node {
+  _: LocalValue | GlobalValue | ThisValue | IndexValue -> true
+  field: FieldValue -> field.owner.kind == .Class || isPlace(field.object)
+  _ -> false
+}
+
 function checkTarget(body: Body, syntax: Expression): Node {
   case syntax {
     _: Identifier | IndexExpression -> { }
@@ -236,16 +423,20 @@ function checkTarget(body: Body, syntax: Expression): Node {
   target := check(body, syntax)
   case target {
     value: LocalValue -> { if !value.local.mutable { return body.bad(syntax.span, "\"${value.local.name}\" cannot be reassigned; declare it with \"let\"") } }
-    value: GlobalValue -> {
-      for _, entity of body.module.visible {
-        if global := entity as GlobalInfo && global.key == value.key && !global.mutable { return body.bad(syntax.span, "This module value cannot be reassigned") }
-      }
+    value: GlobalValue -> { if !body.program.globals.get(value.key)!.mutable { return body.bad(syntax.span, "This module value cannot be reassigned") } }
+    value: ProgramCall -> {
+      if !value.key.endsWith(".get") || value.receiver == none { return body.bad(syntax.span, "This cannot be assigned to") }
+      parts := value.key.split(".")
+      name := parts[parts.length - 2]
+      field := body.program.interfaces.get(value.receiver!.type_.key)?.field(name) else { return body.bad(syntax.span, "This cannot be assigned to") }
+      if !field.mutable { return body.bad(syntax.span, "Field \"${name}\" cannot be reassigned through this interface") }
     }
     value: FieldValue -> {
       field := body.program.classes.get(value.owner.key)!.field(value.name)!
       if !field.mutable { return body.bad(syntax.span, "Field \"${field.name}\" cannot be reassigned; declare it with \"let\"") }
+      if !isPlace(value) { return body.bad(syntax.span, "This would change a temporary copy") }
     }
-    value: IndexValue -> { if value.object.type_.readonly_ { return body.bad(syntax.span, "A readonly array cannot be changed") } }
+    value: IndexValue -> { if value.object.type_.readonly_ { return body.bad(syntax.span, "A readonly collection cannot be changed") } }
     _ -> { if !target.type_.isUnknown() { return body.bad(syntax.span, "This cannot be assigned to") } }
   }
   return target
@@ -279,7 +470,7 @@ function checkIf(body: Body, if_: IfStatement, branch: int, steps: Step[]): bool
 }
 
 function checkGuard(body: Body, binding: ImmutableBinding, else_: Block, steps: Step[]): bool {
-  value := check(body, binding.value)
+  value := readable(body, check(body, binding.value))
   if value.type_.isUnknown() { _ := body.define(binding.name, value.type_, false, binding.span); return true }
   if !value.type_.canBeAbsent() { body.error(binding.span, "\"else\" needs a value that can be absent, got ${typeName(value.type_)}") }
   body.open()
@@ -288,14 +479,14 @@ function checkGuard(body: Body, binding: ImmutableBinding, else_: Block, steps: 
     if value.type_.kind != .Result || value.type_.args[1].kind == .None { body.error(else_.span, "There is no error to bind as \"${name}\"") }
     else {
       // A `none` success also reaches the else block, without an error.
-      error := value.type_.args[1]
-      if value.type_.args[0].canBeAbsent() { _ := body.unsupported(else_.span, "Binding the error of a Result that can also be none is") }
+      error := if value.type_.args[0].canBeAbsent() then optional(value.type_.args[1]) else value.type_.args[1]
       failure = body.define(name, error, false, else_.span)
     }
   }
   inner := blockSteps(body, else_)
   body.close()
-  if inner.completes { body.error(else_.span, "The else block must leave the enclosing scope") }
+  // With "_" nothing depends on the value, so execution may go on.
+  if inner.completes && binding.name != "_" { body.error(else_.span, "The else block must leave the enclosing scope") }
   steps.push(bindPresent(body, value, binding.name, binding.type_, failure, inner.steps, binding.span))
   return true
 }
@@ -305,7 +496,7 @@ function bindPresent(
 ): Step {
   present := presentType(value.type_)
   if type_ := annotation {
-    wanted := body.program.resolveType(type_, body.module)
+    wanted := body.resolve(type_)
     if !wanted.is_(present) { _ := body.mismatch(span, present, wanted) }
   }
   binding: Local | none := if name == "_" then none else body.define(name, present, false, span)
@@ -346,7 +537,7 @@ function checkTry(body: Body, try_: TryStatement, steps: Step[]): bool {
 }
 
 function checkCase(body: Body, case_: CaseStatement, steps: Step[]): bool {
-  subject := check(body, case_.subject)
+  subject := caseSubject(body, check(body, case_.subject))
   local := body.hidden(subject.type_)
   patterns := Patterns { body, local }
   let arms: CaseArmStep[] = []
@@ -365,6 +556,42 @@ function checkCase(body: Body, case_: CaseStatement, steps: Step[]): bool {
   patterns.requireAll(case_.span)
   steps.push(CaseStep { subject, local, arms })
   return completes
+}
+
+// `(a, b) := value` takes fields in order, `{ a, b as c } := value` by name.
+function checkDestructuring(body: Body, statement: DestructuringStatement, steps: Step[]): bool {
+  value := check(body, statement.value)
+  if value.type_.isUnknown() { return true }
+  if value.type_.kind != .Class && value.type_.kind != .Struct {
+    body.error(statement.span, "Only a tuple, struct or class can be taken apart, not ${typeName(value.type_)}")
+    return true
+  }
+  object := body.hidden(value.type_)
+  steps.push(Declare { local: object, value })
+  held := LocalValue { type_: object.type_, local: object }
+  mutable := statement.bindingKind == "let"
+  if statement.namedBindings.length > 0 {
+    bindFields(
+      body, held, statement.namedBindings.map((binding): string => binding.name),
+      statement.namedBindings.map((binding): string => binding.alias ?? binding.name), mutable, statement.span, steps,
+    )
+  } else {
+    fields := body.program.classes.get(value.type_.key)!.shape()
+    if statement.bindings.length > fields.length { body.error(statement.span, "${typeName(value.type_)} has only ${fields.length} fields"); return true }
+    bindFields(body, held, fields.slice(0, statement.bindings.length).map((field): string => field.name), statement.bindings, mutable, statement.span, steps)
+  }
+  return true
+}
+
+function bindFields(body: Body, object: Node, fields: string[], names: string[], mutable: bool, span: SourceSpan, steps: Step[]): none {
+  class_ := body.program.classes.get(object.type_.key)!
+  for index of 0..<names.length {
+    if names[index] == "_" { continue }
+    name := fields[index]
+    field := class_.field(name) else { body.error(span, "${typeName(object.type_)} has no field \"${name}\""); continue }
+    if field.private_ && class_.module.file != body.module.file { body.error(span, "\"${name}\" is private") }
+    steps.push(Declare { local: body.define(names[index], field.type_, mutable, span), value: FieldValue { type_: field.type_, object, owner: object.type_, name } })
+  }
 }
 
 // ---- Loops -----------------------------------------------------------------
@@ -408,6 +635,7 @@ function leaves(steps: Step[], loop: int): bool {
       while_: While -> leaves(while_.body, loop) || leaves(while_.then_, loop)
       for_: ForRange -> leaves(for_.body, loop) || leaves(for_.then_, loop)
       for_: ForArray -> leaves(for_.body, loop) || leaves(for_.then_, loop)
+      for_: ForMap -> leaves(for_.body, loop) || leaves(for_.then_, loop)
       group: Group -> leaves(group.body, loop)
       _ -> false
     }
@@ -433,7 +661,31 @@ function checkFor(body: Body, for_: ForStatement, steps: Step[]): bool {
 function checkForOf(body: Body, for_: ForOfStatement, steps: Step[]): bool {
   iterable := check(body, for_.iterable)
   type_ := iterable.type_
-  if for_.bindings.length != 1 { _ := body.unsupported(for_.span, "Several loop variables are"); return true }
+  if type_.kind == .Map || type_.kind == .Set {
+    if for_.bindings.length != type_.args.length { body.error(for_.span, if type_.kind == .Map then "Looping over a map needs a key and a value" else "Looping over a set needs one name"); return true }
+    body.open()
+    key := body.define(for_.bindings[0], type_.args[0], false, for_.span)
+    value: Local | none := if type_.kind == .Map then body.define(for_.bindings[1], type_.args[1], false, for_.span) else none
+    loop := checkLoopBody(body, for_.body, for_.then_, for_.label)
+    steps.push(ForMap { id: loop.id, key, value, map: iterable, body: loop.steps, then_: loop.then_ })
+    body.close()
+    return true
+  }
+  if type_.kind == .Class || type_.kind == .Struct || type_.kind == .Interface { return checkForStream(body, for_, iterable, steps) }
+  if for_.bindings.length != 1 {
+    if type_.kind != .Array || type_.args[0].kind != .Struct { body.error(for_.span, "Several loop variables need a map, or an array of tuples or structs"); return true }
+    body.open()
+    item := body.hidden(type_.args[0])
+    let inner: Step[] = []
+    fields := body.program.classes.get(item.type_.key)!.shape()
+    if for_.bindings.length > fields.length { body.error(for_.span, "${typeName(item.type_)} has only ${fields.length} fields"); return true }
+    bindFields(body, LocalValue { type_: item.type_, local: item }, fields.slice(0, for_.bindings.length).map((field): string => field.name), for_.bindings, false, for_.span, inner)
+    loop := checkLoopBody(body, for_.body, for_.then_, for_.label)
+    for step of loop.steps { inner.push(step) }
+    steps.push(ForArray { id: loop.id, local: item, array: iterable, body: inner, then_: loop.then_ })
+    body.close()
+    return true
+  }
   name := for_.bindings[0]
   body.open()
   if type_.kind == .Array {
@@ -448,6 +700,36 @@ function checkForOf(body: Body, for_: ForOfStatement, steps: Step[]): bool {
   }
   body.close()
   return true
+}
+
+// Anything with `next(): bool` and `value(): T` is a stream.
+function checkForStream(body: Body, for_: ForOfStatement, iterable: Node, steps: Step[]): bool {
+  type_ := iterable.type_
+  next := methodOf(body.program, type_, "next")
+  value := methodOf(body.program, type_, "value")
+  if next == none || value == none || next!.result.kind != .Bool || next!.params.length + value!.params.length > 0 || next!.static_ || value!.static_ {
+    body.error(for_.iterable.span, "Cannot loop over ${typeName(type_)}, which lacks next(): bool or value()")
+    return true
+  }
+  if for_.bindings.length != 1 { body.error(for_.span, "Looping over a stream needs one name"); return true }
+  line := for_.iterable.span.start.line
+  body.open()
+  stream := body.hidden(type_)
+  held := LocalValue { type_, local: stream }
+  element := body.define(for_.bindings[0], value!.result, false, for_.span)
+  loop := checkLoopBody(body, for_.body, for_.then_, for_.label)
+  body.close()
+  let inner: Step[] = [Declare { local: element, value: ProgramCall { type_: element.type_, key: value!.key, receiver: held, args: [], line } }]
+  for step of loop.steps { inner.push(step) }
+  clauses := [Clause { value: ProgramCall { type_: simple(.Bool), key: next!.key, receiver: held, args: [], line } }]
+  steps.push(Group { body: [Declare { local: stream, value: iterable }, While { id: loop.id, clauses, body: inner, update: [], then_: loop.then_ }] })
+  return true
+}
+
+function methodOf(program: Program, type_: Type, name: string): FunctionInfo | none {
+  if class_ := program.classes.get(type_.key) { return class_.method(name) }
+  if interface_ := program.interfaces.get(type_.key) { return interface_.method(name) }
+  return none
 }
 
 function checkLeave(body: Body, label: string | none, again: bool, span: SourceSpan, steps: Step[]): bool {

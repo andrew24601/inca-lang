@@ -1,0 +1,255 @@
+import { Duration } from "std/time"
+
+import isolated function _env(name: string): string | none from "process.h" as inca_os_env
+import isolated function _pid(): int from "process.h" as inca_os_pid
+import isolated function _platform(): string from "process.h" as inca_os_platform
+import isolated function _architecture(): string from "process.h" as inca_os_architecture
+
+export enum ProcessGroupMode {
+  Isolated,
+  Inherited,
+}
+
+// `settings` is a sum of: 1 inherit the environment, 2 with stdin, 4 merge
+// stderr into stdout, 8 inherit output, 16 own process group. A negative limit
+// or timeout means there is none. Returns 0 on failure.
+import isolated function _spawn(
+  command: string, args: string[], cwd: string | none, environment: string[], names: string[],
+  settings: int, maxOutputBytes: long, timeoutNanos: long
+): long from "process.h" as inca_process_spawn
+import isolated function _free(process: long): none from "process.h" as inca_process_free
+// `none` at the end, or after an error, which leaves a message in _problem.
+import isolated function _next(process: long, stderr: bool): byte[] | none from "process.h" as inca_process_next
+import isolated function _isOpen(process: long, stderr: bool): bool from "process.h" as inca_process_is_open
+import isolated function _write(process: long, value: string): bool from "process.h" as inca_process_write
+import isolated function _closeStdin(process: long): bool from "process.h" as inca_process_close_stdin
+import isolated function _isRunning(process: long): bool from "process.h" as inca_process_is_running
+import isolated function _wait(process: long): bool from "process.h" as inca_process_wait
+// Collects all output and waits for the end.
+import isolated function _finish(process: long): bool from "process.h" as inca_process_finish
+import isolated function _exitCode(process: long): int from "process.h" as inca_process_exit_code
+import isolated function _output(process: long, stderr: bool): byte[] from "process.h" as inca_process_output
+import isolated function _truncated(process: long, stderr: bool): bool from "process.h" as inca_process_truncated
+import isolated function _terminate(process: long, signal: int): bool from "process.h" as inca_process_terminate
+// Why the last call failed, or "" if it did not.
+import isolated function _problem(): string from "process.h" as inca_process_problem
+
+function containsNul(text: string): bool {
+  for index of 0..<text.length { if int(text.charAt(index)) == 0 { return true } }
+  return false
+}
+
+function finished(succeeded: bool): Result<none, string> {
+  if !succeeded { return Failure(_problem()) }
+  return Success()
+}
+
+class NativeExecProcess {
+  handle: long
+
+  nextStdoutChunk(): readonly byte[] | none => next(false)
+  nextStderrChunk(): readonly byte[] | none => next(true)
+  private next(stderr: bool): readonly byte[] | none {
+    chunk := _next(handle, stderr) else {
+      if _problem() != "" { panic(_problem()) }
+      return none
+    }
+    return chunk.drainToReadonly()
+  }
+
+  writeStdinText(value: string): Result<none, string> {
+    if containsNul(value) { return Failure("Stdin payload contains a NUL byte") }
+    return finished(_write(handle, value))
+  }
+  closeStdin(): Result<none, string> => finished(_closeStdin(handle))
+  isRunning(): bool => _isRunning(handle)
+  wait(): Result<int, string> {
+    try finished(_wait(handle))
+    return Success(_exitCode(handle))
+  }
+  terminate(signal: int): Result<none, string> => finished(_terminate(handle, signal))
+  stdoutOpen(): bool => _isOpen(handle, false)
+  stderrOpen(): bool => _isOpen(handle, true)
+
+  destructor { _free(handle) }
+}
+
+export function env(name: string): Result<string, string> {
+  if name == "" { return Failure("Environment variable name cannot be empty") }
+  if containsNul(name) { return Failure("Environment variable name contains a NUL byte") }
+  value := _env(name) else { return Failure("Environment variable not found: ${name}") }
+  return Success(value)
+}
+
+export function pid(): int {
+  return _pid()
+}
+
+export function platform(): string {
+  return _platform()
+}
+
+export function architecture(): string {
+  return _architecture()
+}
+
+export class ExecOptions {
+  readonly cwd: string | none = none
+  readonly env: Map<string, string> = {}
+  readonly inheritEnv: bool = true
+  readonly withStdin: bool = true
+  readonly mergeStderrIntoStdout: bool = false
+  readonly inheritOutput: bool = false
+  readonly processGroupMode: ProcessGroupMode = .Isolated
+  readonly maxOutputBytes: long | none = none
+  readonly timeout: Duration | none = none
+}
+
+isolated function spawnNative(command: string, args: string[], options: ExecOptions): Result<NativeExecProcess, string> {
+  timeout := options.timeout?.toNanos()
+  if command == "" { return Failure("Command cannot be empty") }
+  if (timeout ?? 0L) < 0L { return Failure("Process timeout cannot be negative") }
+  if (options.maxOutputBytes ?? 0L) < 0L { return Failure("Maximum output bytes cannot be negative") }
+  if containsNul(command) { return Failure("Command contains a NUL byte") }
+  for arg of args { if containsNul(arg) { return Failure("Argument contains a NUL byte") } }
+  if containsNul(options.cwd ?? "") { return Failure("Working directory contains a NUL byte") }
+
+  names: string[] := []
+  environment: string[] := []
+  for name, value of options.env {
+    if name == "" { return Failure("Environment variable name cannot be empty") }
+    if name.contains("=") { return Failure("Environment variable name cannot contain '='") }
+    if containsNul(name) || containsNul(value) { return Failure("Environment variable key/value contains a NUL byte") }
+    names.push(name)
+    environment.push("${name}=${value}")
+  }
+
+  let settings = 0
+  if options.inheritEnv { settings += 1 }
+  if options.withStdin { settings += 2 }
+  if options.mergeStderrIntoStdout { settings += 4 }
+  if options.inheritOutput { settings += 8 }
+  if options.processGroupMode == .Isolated { settings += 16 }
+  handle := _spawn(command, args, options.cwd, environment, names, settings, options.maxOutputBytes ?? -1L, timeout ?? -1L)
+  if handle == 0L { return Failure(_problem()) }
+  return Success(NativeExecProcess { handle })
+}
+
+class ExecStdoutStream implements Stream<readonly byte[]> {
+  process: NativeExecProcess
+  let currentValue: readonly byte[] = []
+
+  next(): bool {
+    chunk := this.process.nextStdoutChunk() else {
+      return false
+    }
+    this.currentValue = chunk
+    return true
+  }
+
+  value(): readonly byte[] => this.currentValue
+}
+
+class ExecStderrStream implements Stream<readonly byte[]> {
+  process: NativeExecProcess
+  let currentValue: readonly byte[] = []
+
+  next(): bool {
+    chunk := this.process.nextStderrChunk() else {
+      return false
+    }
+    this.currentValue = chunk
+    return true
+  }
+
+  value(): readonly byte[] => this.currentValue
+}
+
+export class Exec {
+  private native: NativeExecProcess
+
+  static spawn(command: string, args: string[] = [], options: ExecOptions = ExecOptions {}): Result<Exec, string> {
+    return case spawnNative(command, args, options) {
+      s: Success -> Success {
+        value: Exec {
+          native: s.value
+        }
+      },
+      f: Failure -> Failure {
+        error: f.error
+      }
+    }
+  }
+
+  stdoutStream(): Stream<readonly byte[]> {
+    return ExecStdoutStream {
+      process: this.native
+    }
+  }
+
+  stderrStream(): Stream<readonly byte[]> {
+    return ExecStderrStream {
+      process: this.native
+    }
+  }
+
+  nextStdoutChunk(): readonly byte[] | none {
+    return this.native.nextStdoutChunk()
+  }
+
+  nextStderrChunk(): readonly byte[] | none {
+    return this.native.nextStderrChunk()
+  }
+
+  writeStdinText(value: string): Result<none, string> {
+    return this.native.writeStdinText(value)
+  }
+
+  closeStdin(): Result<none, string> {
+    return this.native.closeStdin()
+  }
+
+  isRunning(): bool {
+    return this.native.isRunning()
+  }
+
+  wait(): Result<int, string> {
+    return this.native.wait()
+  }
+
+  terminate(signal: int = 15): Result<none, string> {
+    return this.native.terminate(signal)
+  }
+
+  stdoutOpen(): bool {
+    return this.native.stdoutOpen()
+  }
+
+  stderrOpen(): bool {
+    return this.native.stderrOpen()
+  }
+}
+
+export class ExecResult {
+  readonly exitCode: int
+  readonly stdout: readonly byte[]
+  readonly stderr: readonly byte[]
+  readonly stdoutTruncated: bool = false
+  readonly stderrTruncated: bool = false
+}
+
+export isolated function run(command: string, args: string[] = [], options: ExecOptions = ExecOptions {}): Result<ExecResult, string> {
+  try proc := spawnNative(command, args, options)
+
+  handle := proc.handle
+  try finished(_finish(handle))
+  let stdout = _output(handle, false)
+  let stderr = _output(handle, true)
+  return Success(ExecResult {
+    exitCode: _exitCode(handle),
+    stdout: stdout.drainToReadonly(),
+    stderr: stderr.drainToReadonly(),
+    stdoutTruncated: _truncated(handle, false),
+    stderrTruncated: _truncated(handle, true),
+  })
+}

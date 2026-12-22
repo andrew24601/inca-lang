@@ -1,0 +1,15 @@
+// Visible in every module without an import.
+
+// Yields one element at a time: `next` moves on, and `value` is the element
+// it moved to. A `for` loop accepts anything with these two methods.
+export interface Stream<T> {
+  next(): bool
+  value(): T
+}
+
+// Where a call was written, for parameters whose default is `@caller`.
+export class SourceLocation {
+  readonly fileName: string
+  readonly line: int
+  readonly functionName: string = "<module>"
+}

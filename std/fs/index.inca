@@ -1,0 +1,208 @@
+// Public barrel for the fs package.
+
+import { basename, resourcePath } from "std/path"
+import { Instant } from "std/time"
+import { blobStreamToLineStream } from "std/stream"
+
+export {
+  EntryKind, FileInfo, IoError,
+} from "./types"
+
+import { EntryKind, FileInfo, IoError } from "./types"
+import { Descriptor, finished, ioError, isValid, problem, readChunk, writeChunk, writeLine } from "./native"
+
+import isolated function _open(path: string, how: int): int from "files.h" as inca_fs_open
+import isolated function _readAll(path: string): byte[] | none from "files.h" as inca_fs_read_all
+import isolated function _readText(path: string): string | none from "files.h" as inca_fs_read_text
+import isolated function _writeAll(path: string, data: readonly byte[], append: bool): int from "files.h" as inca_fs_write_all
+import isolated function _writeText(path: string, content: string, append: bool): int from "files.h" as inca_fs_write_text
+// Looks at a path without following a link. The next three tell what it saw.
+import isolated function _look(path: string): int from "files.h" as inca_fs_look
+import isolated function _kind(): int from "files.h" as inca_fs_kind
+import isolated function _size(): long from "files.h" as inca_fs_size
+import isolated function _modified(): long from "files.h" as inca_fs_modified
+import isolated function _openDirectory(path: string): long from "files.h" as inca_fs_directory_open
+// `none` at the end, or after an error that `problem` tells of.
+import isolated function _nextEntry(directory: long): string | none from "files.h" as inca_fs_directory_next
+// 0, or why the last _nextEntry gave none.
+import isolated function _directoryStatus(): int from "files.h" as inca_fs_directory_status
+import isolated function _closeDirectory(directory: long): none from "files.h" as inca_fs_directory_close
+import isolated function _mkdir(path: string): int from "files.h" as inca_fs_mkdir
+import isolated function _remove(path: string): int from "files.h" as inca_fs_remove
+import isolated function _rename(sourcePath: string, destPath: string): int from "files.h" as inca_fs_rename
+import isolated function _exchange(firstPath: string, secondPath: string): int from "files.h" as inca_fs_exchange
+import isolated function _copy(sourcePath: string, destPath: string): int from "files.h" as inca_fs_copy
+import isolated function _copyPermissions(sourcePath: string, destPath: string): int from "files.h" as inca_fs_copy_permissions
+
+export isolated function readText(path: string): Result<string, IoError> {
+  if !isValid(path) { return Failure(IoError.InvalidPath) }
+  text := _readText(path) else { return Failure(problem()) }
+  return Success(text)
+}
+
+export isolated function readBlob(path: string): Result<readonly byte[], IoError> {
+  if !isValid(path) { return Failure(IoError.InvalidPath) }
+  data := _readAll(path) else { return Failure(problem()) }
+  return Success(data.drainToReadonly())
+}
+
+export isolated function writeText(path: string, content: string): Result<none, IoError> =>
+  if isValid(path) then finished(_writeText(path, content, false)) else Failure(IoError.InvalidPath)
+export isolated function appendText(path: string, content: string): Result<none, IoError> =>
+  if isValid(path) then finished(_writeText(path, content, true)) else Failure(IoError.InvalidPath)
+export isolated function writeBlob(path: string, data: readonly byte[]): Result<none, IoError> =>
+  if isValid(path) then finished(_writeAll(path, data, false)) else Failure(IoError.InvalidPath)
+export isolated function appendBlob(path: string, data: readonly byte[]): Result<none, IoError> =>
+  if isValid(path) then finished(_writeAll(path, data, true)) else Failure(IoError.InvalidPath)
+
+function resolveResourcePath(path: string): Result<string, IoError> {
+  resolvedPath := resourcePath(path) else {
+    return Failure(.InvalidPath)
+  }
+  return Success(resolvedPath)
+}
+
+export function readTextResource(path: string): Result<string, IoError> {
+  try resolved := resolveResourcePath(path)
+  return readText(resolved)
+}
+
+export function readBlobResource(path: string): Result<readonly byte[], IoError> {
+  try resolved := resolveResourcePath(path)
+  return readBlob(resolved)
+}
+
+// How: 0 to read, 1 to replace.
+function open(path: string, how: int): Result<Descriptor, IoError> {
+  if !isValid(path) { return Failure(IoError.InvalidPath) }
+  number := _open(path, how)
+  if number < 0 { return Failure(ioError(long(number))) }
+  return Success(Descriptor { number })
+}
+
+function normalizeStreamBlockSize(blockSize: int): int {
+  if blockSize > 0 {
+    return blockSize
+  }
+
+  return 65536
+}
+
+class BlockReadStream implements Stream<readonly byte[]> {
+  file: Descriptor
+  blockSize: int
+  let currentValue: readonly byte[] = []
+
+  next(): bool {
+    if !file.isOpen() { return false }
+    chunk := readChunk(file.number, long(blockSize)) else {
+      panic("fs blob stream read failed: ${problem().name}")
+    }
+    currentValue = chunk
+    if chunk.length == 0 { _ := file.close() }
+    return chunk.length > 0
+  }
+
+  value(): readonly byte[] => currentValue
+}
+
+export function readBlockStream(path: string, blockSize: int = 65536): Result<Stream<readonly byte[]>, IoError> {
+  try file := open(path, 0)
+  return Success(BlockReadStream { file, blockSize: normalizeStreamBlockSize(blockSize) })
+}
+
+export function readBlobStream(path: string, blockSize: int = 65536): Result<Stream<readonly byte[]>, IoError> {
+  return readBlockStream(path, blockSize)
+}
+
+export function readLineStream(path: string, blockSize: int = 65536): Result<Stream<string>, IoError> {
+  try blocks := readBlockStream(path, blockSize)
+  return Success(blobStreamToLineStream(blocks))
+}
+
+export function readResourceBlockStream(path: string, blockSize: int = 65536): Result<Stream<readonly byte[]>, IoError> {
+  try resolved := resolveResourcePath(path)
+  return readBlockStream(resolved, blockSize)
+}
+
+export function readResourceBlobStream(path: string, blockSize: int = 65536): Result<Stream<readonly byte[]>, IoError> {
+  return readResourceBlockStream(path, blockSize)
+}
+
+export function readResourceLineStream(path: string, blockSize: int = 65536): Result<Stream<string>, IoError> {
+  try resolved := resolveResourcePath(path)
+  return readLineStream(resolved, blockSize)
+}
+
+export function writeBlobStream(path: string, chunks: Stream<readonly byte[]>): Result<none, IoError> {
+  try writer := open(path, 1)
+  for chunk of chunks {
+    try finished(writeChunk(writer.number, chunk))
+  }
+  try writer.close()
+  return Success()
+}
+
+export function writeLineStream(path: string, lines: Stream<string>): Result<none, IoError> {
+  try writer := open(path, 1)
+  for line of lines {
+    try finished(writeLine(writer.number, line))
+  }
+  try writer.close()
+  return Success()
+}
+
+export isolated function exists(path: string): bool => isValid(path) && _look(path) == 0
+export isolated function isFile(path: string): bool => exists(path) && _kind() == EntryKind.File.value
+export isolated function isDirectory(path: string): bool => exists(path) && _kind() == EntryKind.Directory.value
+
+function describe(path: string, name: string): Result<FileInfo, IoError> {
+  try finished(_look(path))
+  return Success(FileInfo {
+    name, kind: EntryKind.fromValue(_kind())!, size: _size(), modifiedAt: Instant.ofEpochSeconds(_modified()),
+  })
+}
+
+export isolated function metadata(path: string): Result<FileInfo, IoError> =>
+  if isValid(path) then describe(path, basename(path)) else Failure(IoError.InvalidPath)
+
+export isolated function readDir(path: string): Result<FileInfo[], IoError> {
+  if !isValid(path) { return Failure(IoError.InvalidPath) }
+  directory := _openDirectory(path)
+  if directory == 0L { return Failure(problem()) }
+  entries := listEntries(path, directory)
+  _closeDirectory(directory)
+  return entries
+}
+
+function listEntries(path: string, directory: long): Result<FileInfo[], IoError> {
+  let entries: FileInfo[] = []
+  prefix := if path.endsWith("/") then path else path + "/"
+  while name := _nextEntry(directory) {
+    try entry := describe(prefix + name, name)
+    entries.push(entry)
+  }
+  try finished(_directoryStatus())
+  return Success(entries)
+}
+
+export function readResourceDir(path: string): Result<FileInfo[], IoError> {
+  try resolved := resolveResourcePath(path)
+  return readDir(resolved)
+}
+
+export isolated function mkdir(path: string): Result<none, IoError> =>
+  if isValid(path) then finished(_mkdir(path)) else Failure(IoError.InvalidPath)
+export isolated function remove(path: string): Result<none, IoError> =>
+  if isValid(path) then finished(_remove(path)) else Failure(IoError.InvalidPath)
+export isolated function rename(sourcePath: string, destPath: string): Result<none, IoError> =>
+  if isValid(sourcePath) && isValid(destPath) then finished(_rename(sourcePath, destPath)) else Failure(IoError.InvalidPath)
+export isolated function exchange(firstPath: string, secondPath: string): Result<none, IoError> =>
+  if isValid(firstPath) && isValid(secondPath) then finished(_exchange(firstPath, secondPath)) else Failure(IoError.InvalidPath)
+export isolated function copy(sourcePath: string, destPath: string): Result<none, IoError> =>
+  if isValid(sourcePath) && isValid(destPath) then finished(_copy(sourcePath, destPath)) else Failure(IoError.InvalidPath)
+export isolated function copyPermissions(sourcePath: string, destPath: string): Result<none, IoError> =>
+  if isValid(sourcePath) && isValid(destPath) then finished(_copyPermissions(sourcePath, destPath)) else Failure(IoError.InvalidPath)
+
+export { File } from "./file"
+export { FileMode, FileLock } from "./types"

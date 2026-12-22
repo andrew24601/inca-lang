@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -26,6 +27,9 @@ _Static_assert(sizeof(inca_object) == 16, "object header size is part of every l
 
 // Set in `refs` for static data such as string literals, which is never freed.
 #define INCA_IMMORTAL ((uint64_t)1 << 63)
+// Set in `refs` while a weak reference to the object exists.
+#define INCA_WATCHED ((uint64_t)1 << 62)
+#define INCA_COUNT (INCA_WATCHED - 1)
 
 void *inca_new(const inca_type *type, size_t size);
 void inca_destroy(inca_object *object);
@@ -38,7 +42,7 @@ static inline void inca_retain(const void *pointer) {
 
 static inline void inca_release(const void *pointer) {
   inca_object *object = (inca_object *)pointer;
-  if (object && !(object->refs & INCA_IMMORTAL) && --object->refs == 0) inca_destroy(object);
+  if (object && !(object->refs & INCA_IMMORTAL) && (--object->refs & INCA_COUNT) == 0) inca_destroy(object);
 }
 
 // Generated code must use these macros and never touch `refs` directly, so the
@@ -47,6 +51,24 @@ static inline void inca_release(const void *pointer) {
 #define INCA_RELEASE(object) inca_release(object)
 
 _Noreturn void inca_panic(const char *file, int32_t line, const char *message);
+
+// Refers to an object without keeping it alive. All weak references to one
+// object share one of these; NULL means none was ever given.
+typedef struct inca_weak {
+  inca_object object;
+  inca_object *target;
+  struct inca_weak *next;
+} inca_weak;
+
+inca_weak *inca_weak_of(void *target);
+// Whether reading gives what was stored, rather than an object that is gone.
+static inline bool inca_weak_alive(const inca_weak *weak) { return !weak || weak->target; }
+// An owned reference, or NULL when absent or gone.
+static inline void *inca_weak_get(const inca_weak *weak) {
+  if (!weak || !weak->target) return NULL;
+  inca_retain(weak->target);
+  return weak->target;
+}
 
 // ---- Strings ---------------------------------------------------------------
 
@@ -64,6 +86,18 @@ extern const inca_type inca_string_type;
   static struct { inca_object object; int64_t length; int64_t capacity; char bytes[count]; } name = \
     {{&inca_string_type, INCA_IMMORTAL}, (count) - 1, (count) - 1, text}
 #define INCA_TEXT(name) ((inca_string *)&(name))
+
+// Where a panic goes instead of ending the program. Objects held by the calls
+// it abandons are never freed.
+typedef struct inca_catcher {
+  jmp_buf jump;
+  struct inca_catcher *outer;
+  int drop_depth;
+  inca_string *message;
+} inca_catcher;
+void inca_catch(inca_catcher *catcher);
+void inca_uncatch(inca_catcher *catcher);
+#define INCA_CATCH(catcher) (inca_catch(catcher), setjmp((catcher)->jump) == 0)
 
 _Noreturn void inca_panic_text(const char *file, int32_t line, const char *prefix, const inca_string *message);
 
@@ -99,6 +133,16 @@ inca_string *inca_text_double(double value);
 inca_string *inca_text_char(uint32_t value);
 inca_string *inca_text_none(void);
 
+// Copies a C string; NULL gives NULL.
+inca_string *inca_text_from(const char *bytes);
+// Copies `length` bytes, which may include zeros.
+inca_string *inca_text_sized(const void *bytes, int64_t length);
+// The string that text lent to a C function belongs to, for its length.
+#define INCA_STRING_OF(text) ((const inca_string *)((text) - offsetof(inca_string, bytes)))
+// What an imported function returned: its own C text is copied, and an
+// inca_string is taken over.
+static inline inca_string *inca_text_taken(inca_string *text) { return text; }
+#define INCA_RETURNED_TEXT(value) _Generic((value), inca_string *: inca_text_taken, default: inca_text_from)(value)
 inca_string *inca_text_string(const inca_string *value);
 // Takes ownership of `inner`; NULL means no payload.
 inca_string *inca_text_arm(const char *arm, inca_string *inner);
@@ -114,7 +158,29 @@ typedef struct inca_element {
   void (*release)(const void *element);
   bool (*equal)(const void *a, const void *b);
   inca_string *(*text)(const void *element);
+  // NULL means the bytes decide, as for equality.
+  uint64_t (*hash)(const void *element);
+  // The same for the same type in every module, unlike this address.
+  uint64_t id;
+  // Whether a mixed union keeps the value in a separate object.
+  bool boxed;
 } inca_element;
+
+enum {
+  INCA_ID_BOOL = 1, INCA_ID_BYTE, INCA_ID_INT, INCA_ID_LONG, INCA_ID_FLOAT, INCA_ID_DOUBLE, INCA_ID_CHAR, INCA_ID_STRING,
+  INCA_ID_ARRAY, INCA_ID_MAP, INCA_ID_ANY,
+  // Any class instance; its own header says which class.
+  INCA_ID_OBJECT,
+};
+
+uint64_t inca_hash_bytes(const void *bytes, size_t size);
+static inline uint64_t inca_hash_mix(uint64_t a, uint64_t b) { return (a ^ b) * UINT64_C(0x9e3779b97f4a7c15) + (a >> 29); }
+uint64_t inca_hash_string(const void *element);
+// For elements that are one counted pointer.
+void inca_retain_at(const void *element);
+void inca_release_at(const void *element);
+inca_string *inca_array_text_at(const void *element);
+inca_string *inca_map_text_at(const void *element);
 
 typedef struct inca_array {
   inca_object object;
@@ -125,7 +191,8 @@ typedef struct inca_array {
 } inca_array;
 
 extern const inca_element inca_element_bool, inca_element_byte, inca_element_int, inca_element_long, inca_element_float,
-    inca_element_double, inca_element_char, inca_element_string, inca_element_array, inca_element_object;
+    inca_element_double, inca_element_char, inca_element_string, inca_element_array, inca_element_object, inca_element_map,
+    inca_element_any;
 
 inca_array *inca_array_new(const inca_element *element, int32_t capacity);
 // Copies constants, whose counts never need adjusting.
@@ -152,7 +219,79 @@ static inline void *inca_at(const inca_array *array, size_t size, int32_t index,
   return (char *)array->data + (size_t)inca_index(array, index, file, line) * size;
 }
 
-// Strings and arrays both have a `length`.
+// ---- Functions -------------------------------------------------------------
+
+// Captured values follow this. `call` really takes the function itself and
+// then the arguments; callers cast it to the type the checker gave it.
+typedef struct inca_function {
+  inca_object object;
+  void (*call)(void);
+} inca_function;
+
+extern const inca_type inca_function_type;
+
+// Sorts in place and keeps the order of equal elements.
+void inca_array_sort(inca_array *array, inca_function *function, int32_t (*compare)(inca_function *, const void *, const void *));
+
+// ---- Mixed unions ----------------------------------------------------------
+
+typedef struct inca_any {
+  const inca_element *type;
+  union {
+    uint64_t bits;
+    void *pointer;
+  } payload;
+} inca_any;
+
+typedef struct inca_box {
+  inca_object object;
+  const inca_element *element;
+  char bytes[];
+} inca_box;
+
+// Moves the bytes at `value` into a union, which then owns them.
+inca_any inca_any_of(const inca_element *type, const void *value);
+#define INCA_UNBOX(any) ((void *)((inca_box *)(any).payload.pointer)->bytes)
+void inca_any_retain(inca_any any);
+void inca_any_release(inca_any any);
+bool inca_any_equal(inca_any a, inca_any b);
+uint64_t inca_any_hash(inca_any any);
+inca_string *inca_any_text(inca_any any);
+
+// ---- Maps and sets ---------------------------------------------------------
+
+// Entries stay in insertion order; `index` finds them by hash. An entry is its
+// hash (0 once deleted), then the key, then the value.
+typedef struct inca_map {
+  inca_object object;
+  const inca_element *key;
+  // NULL for a set.
+  const inca_element *value;
+  char *entries;
+  int32_t *index;
+  // Entries present, entry slots in use, and entry slots allocated.
+  int32_t length;
+  int32_t used;
+  int32_t capacity;
+} inca_map;
+
+inca_map *inca_map_new(const inca_element *key, const inca_element *value, int32_t capacity);
+// The value stored for a key, or for a set the key itself; NULL when missing.
+void *inca_map_find(const inca_map *map, const void *key);
+void *inca_map_at(const inca_map *map, const void *key, const char *file, int32_t line);
+// Moves both in. On return `value` holds nothing that is owned.
+void inca_map_put(inca_map *map, void *key, void *value);
+void inca_map_delete(inca_map *map, const void *key);
+inca_array *inca_map_keys(const inca_map *map);
+inca_array *inca_map_values(const inca_map *map);
+inca_map *inca_map_clone(const inca_map *map);
+inca_map *inca_map_drain(inca_map *map);
+inca_string *inca_map_text(const inca_map *map);
+// For loops: the key and value in a slot, or NULL for a deleted entry.
+void *inca_map_key(const inca_map *map, int32_t slot);
+void *inca_map_value(const inca_map *map, int32_t slot);
+
+// Strings, arrays, maps and sets all have a `length`.
 #define INCA_LENGTH(value) ((value)->length)
 
 // `lower` up to but not including `upper`.
@@ -183,10 +322,16 @@ static inline int64_t inca_rem_long(int64_t a, int64_t b, const char *file, int3
   return b == -1 ? 0 : a % b;
 }
 
+// Whether a number survives conversion. Targets: b byte, i int, l long,
+// f float, d double.
+bool inca_long_fits(int64_t value, char target);
+bool inca_double_fits(double value, char target);
+
 // ---- Program entry ---------------------------------------------------------
 
 inca_array *inca_arguments(int count, char **values);
-// Reports objects still alive when INCA_CHECK_LEAKS is set.
+// Reports objects still alive when INCA_CHECK_LEAKS is set, unless a caught
+// panic abandoned some.
 int inca_finish(int status);
 
 #endif

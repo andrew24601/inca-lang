@@ -6,20 +6,25 @@
 import {
   ArrayLiteral, AsExpression, AssignmentExpression, BinaryExpression, BindingCondition, BoolLiteral, CallArgument,
   CallExpression, CaseExpression, CharLiteral, ConstructExpression, DotShorthand, DoubleLiteral, Expression, FloatLiteral,
-  Block, Identifier, IfExpression, IndexExpression, IntLiteral, LongLiteral, MemberExpression, NoneLiteral, ObjectLiteral,
+  Block, CallerExpression, Identifier, IfExpression, IndexExpression, IntLiteral, LongLiteral, MemberExpression, NoneLiteral, ObjectLiteral,
   ObjectProperty, SourceSpan, StringLiteral, ThisExpression, UnaryExpression, CasePattern, TypePattern, WildcardPattern,
-  ValuePattern, RangePattern, NamedType,
+  ValuePattern, RangePattern, NamedType, LambdaExpression, TupleLiteral,
 } from "../syntax/ast"
 import { conditionClauses } from "../syntax/ast-walk"
-import { ClassInfo, EnumInfo, FunctionInfo, GlobalInfo } from "./program"
+import { arrayCall, checkArray, checkMapLiteral, mapCall } from "./collections"
+import { callFactory, checkTuple, construct, genericCall, hasFactory, sourceLocation } from "./generics"
+import { callValue, checkLambda, functionValue } from "./lambdas"
+import { checkCast, mayHold, overArms } from "./unions"
+import { AliasInfo, ClassInfo, EnumInfo, FunctionInfo, GlobalInfo, Program, isCaller } from "./program"
 import { Body } from "./scope"
 import {
-  ArrayFind, ArrayPop, ArrayPush, ArrayValue, AsOptional, BinaryNode, CaseValue, CaseValueArm, Chain, Choice, Clause,
-  Coalesce, Construct, Convert, EnumValue, Equality, FieldValue, GlobalValue, IndexValue, IsAbsent, JoinText, Local,
+  AsOptional, BinaryNode, CatchPanic, CaseValue, CaseValueArm, Chain, Choice, Clause,
+  Coalesce, Construct, Convert, EnumLookup, EnumValue, Equality, FieldValue, GlobalValue, IndexValue, IsAbsent, JoinText, Local,
   LocalValue, MakeResult, Node, NoneValue, PanicCall, PatternTest, PayloadValue, ProgramCall, RangeBound, RangeValue,
-  RuntimeCall, ScalarLiteral, SetField, ShortCircuit, TextLiteral, ThisValue, ToText, UnaryNode, Unwrap,
+  RuntimeCall, ScalarLiteral, ShortCircuit, TextLiteral, ThisValue, ToText, UnaryNode, ValueCall, Unwrap, MakeWeak, MapAction, MapCall, ReadWeak,
+  Recast, Widen,
 } from "./tree"
-import { Kind, Type, armOf, arrayOf, optional, presentType, primitive, resultOf, simple, typeName } from "./types"
+import { Kind, Type, armOf, arrayOf, frozen, hasText, isMixed, isTuple, optional, presentType, primitive, resultOf, simple, typeName } from "./types"
 
 export function checkAs(body: Body, syntax: Expression, type_: Type): Node =>
   convert(body, check(body, syntax, type_), type_, syntax.span)
@@ -28,19 +33,51 @@ export function checkAs(body: Body, syntax: Expression, type_: Type): Node =>
 export function convert(body: Body, node: Node, target: Type, span: SourceSpan): Node {
   from := node.type_
   if from.is_(target) || from.isUnknown() || target.isUnknown() || from.kind == .Never { return node }
+  program := body.program
   if widens(from, target) { return Convert { type_: target, value: node } }
+  if target.kind == .Weak {
+    if from.kind == .None && target.args[0].kind == .Optional { return NoneValue { type_: target } }
+    if from.kind == .Weak && program.sameForm(from.args[0], target.args[0]) { return Recast { type_: target, value: node } }
+    if from.kind != .Weak && program.sameForm(from, target.args[0]) { return MakeWeak { type_: target, value: node } }
+    return body.mismatch(span, from, target)
+  }
+  if program.sameForm(from, target) { return Recast { type_: target, value: node } }
   if target.kind == .Optional {
     if from.kind == .None { return NoneValue { type_: target } }
-    if from.kind != .Optional && assignable(from, target.args[0]) {
+    if from.kind != .Optional && assignable(program, from, target.args[0]) {
       return AsOptional { type_: target, value: convert(body, node, target.args[0], span) }
     }
+    if from.kind == .Optional && target.args[0].kind == .Union && assignable(program, from.args[0], target.args[0]) {
+      present := body.hidden(from.args[0])
+      return Chain { type_: target, receiver: node, present, body: convert(body, LocalValue { type_: present.type_, local: present }, target.args[0], span) }
+    }
+  }
+  if isMixed(target) {
+    if holdsAll(program, target, from) { return if isMixed(from) then Recast { type_: target, value: node } else Widen { type_: target, value: node } }
+    if arm := widerArm(from, target) { return Widen { type_: target, value: Convert { type_: arm, value: node } } }
   }
   return body.mismatch(span, from, target)
 }
 
-export function assignable(from: Type, target: Type): bool =>
-  from.is_(target) || from.isUnknown() || target.isUnknown() || from.kind == .Never || widens(from, target) ||
-  (target.kind == .Optional && from.kind != .Optional && (from.kind == .None || assignable(from, target.args[0])))
+// Whether a union has a place for every value of `from` as it is.
+function holdsAll(program: Program, union: Type, from: Type): bool =>
+  if from.kind == .Union then from.args.every(=> holdsAll(program, union, it)) else union.args.some(=> program.sameForm(from, it))
+
+function widerArm(from: Type, union: Type): Type | none => union.args.find((arm): bool => widens(from, arm))
+
+export function assignable(program: Program, from: Type, target: Type): bool {
+  if from.is_(target) || from.isUnknown() || target.isUnknown() || from.kind == .Never || widens(from, target) || program.sameForm(from, target) { return true }
+  if target.kind == .Weak {
+    if from.kind == .None { return target.args[0].kind == .Optional }
+    return program.sameForm(if from.kind == .Weak then from.args[0] else from, target.args[0])
+  }
+  if target.kind == .Optional {
+    if from.kind == .None { return true }
+    if from.kind != .Optional { return assignable(program, from, target.args[0]) }
+    return target.args[0].kind == .Union && assignable(program, from.args[0], target.args[0])
+  }
+  return isMixed(target) && (holdsAll(program, target, from) || widerArm(from, target) != none)
+}
 
 function widens(from: Type, target: Type): bool => case from.kind {
   .Byte -> target.kind == .Int || target.kind == .Long || target.isFloating()
@@ -51,22 +88,22 @@ function widens(from: Type, target: Type): bool => case from.kind {
 
 // The type both branches of a conditional can take, without inventing unions
 // other than "T | none".
-function joined(body: Body, a: Type, b: Type, span: SourceSpan): Type {
+export function joined(body: Body, a: Type, b: Type, span: SourceSpan): Type {
   if a.isUnknown() || b.kind == .Never { return a }
   if b.isUnknown() || a.kind == .Never { return b }
-  if assignable(b, a) { return a }
-  if assignable(a, b) { return b }
+  if assignable(body.program, b, a) { return a }
+  if assignable(body.program, a, b) { return b }
   if a.kind == .None { return optional(b) }
   if b.kind == .None { return optional(a) }
-  if a.kind == .Optional && assignable(b, a.args[0]) { return a }
-  if b.kind == .Optional && assignable(a, b.args[0]) { return b }
+  if a.kind == .Optional && assignable(body.program, b, a.args[0]) { return a }
+  if b.kind == .Optional && assignable(body.program, a, b.args[0]) { return b }
   _ := body.bad(span, "No common type for ${typeName(a)} and ${typeName(b)}; add a type annotation")
   return simple(.Unknown)
 }
 
 export function check(body: Body, syntax: Expression, expected: Type | none = none): Node {
   // Hints look through absence: `x: int | none := 1` checks 1 against int.
-  hint: Type | none := if type_ := expected then presentHint(type_) else none
+  hint: Type | none := if type_ := expected && !type_.isUnknown() then presentHint(type_) else none
   case syntax {
     literal: IntLiteral -> { return checkInt(body, "${literal.value}", hint, literal.span) }
     literal: LongLiteral -> { return ScalarLiteral { type_: simple(.Long), text: "INT64_C(${literal.value})" } }
@@ -79,36 +116,85 @@ export function check(body: Body, syntax: Expression, expected: Type | none = no
     literal: CharLiteral -> { return ScalarLiteral { type_: simple(.Char), text: "${int(literal.value)}u" } }
     literal: StringLiteral -> { return checkString(body, literal) }
     literal: NoneLiteral -> { return NoneValue { type_: simple(.None) } }
-    name: Identifier -> { return checkName(body, name) }
+    name: Identifier -> { return checkName(body, name, armHint(hint, (type_): bool => type_.kind == .Function)) }
     this_: ThisExpression -> {
       if !body.hasThis { return body.bad(this_.span, "\"this\" is only available in methods") }
-      return ThisValue { type_: body.class_!.type_ }
+      return thisValue(body)
     }
     shorthand: DotShorthand -> {
-      if type_ := hint && type_.kind == .Enum { return enumValue(body, type_, shorthand.name, shorthand.span) }
+      if type_ := armHint(hint, (type_): bool => type_.kind == .Enum) { return enumValue(body, type_, shorthand.name, shorthand.span) }
+      if type_ := hint && (type_.kind == .Class || type_.kind == .Struct) { return staticMember(body, body.program.classes.get(type_.key)!, shorthand.name, shorthand.span) }
       return body.bad(shorthand.span, "Cannot tell which enum \".${shorthand.name}\" belongs to")
     }
     binary: BinaryExpression -> { return checkBinary(body, binary, expected) }
     unary: UnaryExpression -> { return checkUnary(body, unary, expected) }
-    member: MemberExpression -> { return checkMember(body, member) }
+    member: MemberExpression -> { return checkMember(body, member, hint) }
     index: IndexExpression -> { return checkIndex(body, index) }
     call: CallExpression -> { return checkCall(body, call, expected) }
     construct: ConstructExpression -> { return checkConstruct(body, construct, expected) }
-    array: ArrayLiteral -> { return checkArray(body, array, hint) }
-    object: ObjectLiteral -> {
-      if type_ := hint && (type_.kind == .Class || type_.kind == .Struct) {
-        if object.spread != none { return body.unsupported(object.span, "Spread is") }
-        return construct_(body, body.program.classes.get(type_.key)!, object.properties, object.span)
-      }
-      return body.unsupported(object.span, "Map literals are")
-    }
+    array: ArrayLiteral -> { return checkArray(body, array, armHint(hint, (type_): bool => type_.kind == .Array || type_.kind == .Set)) }
+    object: ObjectLiteral -> { return checkObject(body, object, hint) }
+    tuple: TupleLiteral -> { return checkTuple(body, tuple, armHint(hint, (type_): bool => type_.kind == .Class || type_.kind == .Struct)) }
+    lambda: LambdaExpression -> { return checkLambda(body, lambda, armHint(hint, (type_): bool => type_.kind == .Function)) }
     if_: IfExpression -> { return checkChoice(body, if_, expected) }
     case_: CaseExpression -> { return checkCaseValue(body, case_, expected) }
-    as_: AsExpression -> { return body.unsupported(as_.span, "\"as\" is") }
+    as_: AsExpression -> { return checkCast(body, as_, readable(body, check(body, as_.expression))) }
     binding: BindingCondition -> { return body.bad(binding.span, "A binding must be a top-level \"&&\" operand of a condition") }
     assignment: AssignmentExpression -> { return body.bad(assignment.span, "An assignment cannot be used as a value") }
+    _: CallerExpression -> { return body.bad(syntax.span, "\"@caller\" can only be the default of a parameter or field") }
     _ -> { return body.unsupported(syntax.span, "This expression (${syntax.kind}) is") }
   }
+}
+
+// The one alternative of a hint that a literal could stand for.
+function armHint(hint: Type | none, fits: (type_: Type): bool): Type | none {
+  type_ := hint else { return none }
+  if type_.kind != .Union { return if fits(type_) then type_ else none }
+  arms := type_.args.filter(=> fits(it))
+  return if arms.length == 1 then arms[0] else none
+}
+
+function thisValue(body: Body): Node {
+  body.useThis()
+  return ThisValue { type_: body.class_!.type_ }
+}
+
+// Reading a weak reference gives a strong one, or none if there is no object.
+export function readable(body: Body, node: Node): Node =>
+  if node.type_.kind == .Weak then ReadWeak { type_: optional(node.type_.args[0]), value: node } else node
+
+export function sameConstant(a: Node, b: Node): bool => case a {
+  a_: ScalarLiteral -> if b_ := b as ScalarLiteral then a_.text == b_.text else false
+  a_: TextLiteral -> if b_ := b as TextLiteral then a_.value == b_.value else false
+  a_: EnumValue -> if b_ := b as EnumValue then a_.name == b_.name else false
+  _ -> false
+}
+
+// `{ ... }` builds what is expected: a map, a class, or the one arm of a union
+// whose fields and declared values fit.
+function checkObject(body: Body, object: ObjectLiteral, hint: Type | none): Node {
+  type_ := hint else { return checkMapLiteral(body, object, none) }
+  if type_.kind == .Map { return checkMapLiteral(body, object, type_) }
+  if type_.kind == .Interface { return body.bad(object.span, "Name the class to construct a ${typeName(type_)}") }
+  if type_.kind != .Class && type_.kind != .Struct && type_.kind != .Union { return checkMapLiteral(body, object, none) }
+  if object.spread != none { return body.unsupported(object.span, "Spread is") }
+  let candidates: ClassInfo[] = []
+  for arm of (if type_.kind == .Union then type_.args else [type_]) {
+    if arm.kind == .Map && object.properties.every(=> it.key != none) { return checkMapLiteral(body, object, arm) }
+    if arm.kind != .Class && arm.kind != .Struct { continue }
+    class_ := body.program.classes.get(arm.key)!
+    if type_.kind != .Union || couldBe(body, class_, object.properties) { candidates.push(class_) }
+  }
+  if candidates.length != 1 { return body.bad(object.span, if candidates.length == 0 then "No arm of ${typeName(type_)} fits this literal" else "Several arms of ${typeName(type_)} fit this literal; name the class") }
+  return construct(body, candidates[0], [], object.properties.map((property): string => property.name), object.properties.map<Expression>((property): Expression => propertyValue(property)), none, object.span)
+}
+
+function couldBe(body: Body, class_: ClassInfo, properties: ObjectProperty[]): bool {
+  for property of properties {
+    field := class_.field(property.name) else { return false }
+    if field.fixed && !sameConstant(check(body, propertyValue(property), field.type_), check(body, field.default_!)) { return false }
+  }
+  return class_.shape().every((field): bool => field.default_ != none || properties.some(=> it.name == field.name))
 }
 
 function presentHint(type_: Type): Type => if type_.kind == .Optional then type_.args[0] else type_
@@ -157,15 +243,8 @@ export function asText(body: Body, node: Node, span: SourceSpan): Node {
   return ToText { type_: simple(.String), value: node }
 }
 
-function hasText(type_: Type): bool => case type_.kind {
-  .Class | .Struct | .Range | .Success | .Failure | .Never -> false
-  .Array | .Optional | .Result -> type_.args.every(=> hasText(it))
-  _ -> true
-}
-
 function enumValue(body: Body, type_: Type, name: string, span: SourceSpan): Node {
-  info := body.program.enums.get(type_.key)!
-  if !info.declaration.variants.some(=> it.name == name) { return body.bad(span, "${typeName(type_)} has no variant \"${name}\"") }
+  if !body.program.enums.get(type_.key)!.has(name) { return body.bad(span, "${typeName(type_)} has no variant \"${name}\"") }
   return EnumValue { type_, name }
 }
 
@@ -175,23 +254,71 @@ function thisField(body: Body, name: string): Node | none {
   if !body.hasThis { return none }
   field := body.class_!.field(name) else { return none }
   owner := body.class_!.type_
-  return FieldValue { type_: field.type_, object: ThisValue { type_: owner }, owner, name }
+  return FieldValue { type_: field.type_, object: thisValue(body), owner, name }
 }
 
-function checkName(body: Body, name: Identifier): Node {
+function checkName(body: Body, name: Identifier, hint: Type | none): Node {
   if local := body.find(name.name) { return LocalValue { type_: local.type_, local } }
   if field := thisField(body, name.name) { return field }
+  if class_ := body.class_ {
+    if method := class_.method(name.name) {
+      if method.static_ { return functionValue(body, method, none, hint, name.span) }
+      if body.hasThis { return functionValue(body, method, thisValue(body), hint, name.span) }
+    }
+    if global := class_.static_(name.name) { return GlobalValue { type_: globalType(body, global), key: global.key } }
+  }
   if entity := body.module.visible.get(name.name) {
     if global := entity as GlobalInfo { return GlobalValue { type_: globalType(body, global), key: global.key } }
-    return body.unsupported(name.span, "Using \"${name.name}\" as a value is")
+    if function_ := entity as FunctionInfo { return functionValue(body, function_, none, hint, name.span) }
+    return body.bad(name.span, "\"${name.name}\" is a type, not a value")
   }
   return body.bad(name.span, "Unknown name \"${name.name}\"")
+}
+
+function staticMember(body: Body, class_: ClassInfo, name: string, span: SourceSpan): Node {
+  if global := class_.static_(name) { return GlobalValue { type_: globalType(body, global), key: global.key } }
+  method := class_.method(name) else { return body.bad(span, "${typeName(class_.type_)} has no static member \"${name}\"") }
+  if !method.static_ { return body.bad(span, "\"${name}\" is not static; use it on a value") }
+  return functionValue(body, method, none, none, span)
+}
+
+// The class that `Name` or `Name<...>` before a dot refers to, if it is one.
+function classNamed(body: Body, member: MemberExpression): ClassInfo | none {
+  name := member.object as Identifier else { return none }
+  if body.find(name.name) != none || thisField(body, name.name) != none { return none }
+  if bound := body.bindings.get(name.name) { return body.program.classOf(bound) }
+  entity := body.module.visible.get(name.name) else { return none }
+  case entity {
+    _: ClassInfo | AliasInfo -> {
+      type_ := body.resolve(NamedType { kind: "named-type", name: name.name, typeArgs: member.receiverTypeArgs, span: name.span })
+      return body.program.classOf(type_)
+    }
+    _ -> { return none }
+  }
+}
+
+function enumNamed(body: Body, member: MemberExpression): EnumInfo | none {
+  name := member.object as Identifier else { return none }
+  if body.find(name.name) != none || thisField(body, name.name) != none { return none }
+  entity := body.module.visible.get(name.name) else { return none }
+  return case entity { info: EnumInfo -> info, _ -> none }
+}
+
+function enumLookup(body: Body, enum_: EnumInfo, name: string, call: CallExpression): Node {
+  wanted := simple(if name == "fromName" || enum_.hasTexts() then .String else .Int)
+  given := matchArguments(body, [if name == "fromName" then "name" else "value"], call.args, call.span, name)[0] else {
+    return body.bad(call.span, "\"${name}\" takes 1 argument")
+  }
+  return EnumLookup { type_: optional(enum_.type_), what: name, value: checkAs(body, given, wanted) }
 }
 
 export function globalType(body: Body, global: GlobalInfo): Type {
   if type_ := global.type_ { return type_ }
   if annotation := global.annotation {
-    type_ := body.program.resolveType(annotation, global.module)
+    paused := body.program.log.pause()
+    written := body.program.resolveType(annotation, global.module, {})
+    type_ := if global.frozen then frozen(written) else written
+    body.program.log.resume(paused)
     global.type_ = type_
     return type_
   }
@@ -200,13 +327,17 @@ export function globalType(body: Body, global: GlobalInfo): Type {
     return simple(.Unknown)
   }
   global.resolving = true
-  type_ := check(Body { program: body.program, module: global.module, result: simple(.None), scopes: [{}] }, global.value).type_
+  paused := body.program.log.pause()
+  inferred := check(Body { program: body.program, module: global.module, result: simple(.None), scopes: [{}] }, global.value).type_
+  type_ := if global.frozen then frozen(inferred) else inferred
+  body.program.log.resume(paused)
   global.resolving = false
   global.type_ = type_
   return type_
 }
 
-function checkMember(body: Body, member: MemberExpression): Node {
+function checkMember(body: Body, member: MemberExpression, hint: Type | none): Node {
+  if class_ := classNamed(body, member) { return staticMember(body, class_, member.property, member.span) }
   // `Enum.Variant`
   if name := member.object as Identifier && body.find(name.name) == none && thisField(body, name.name) == none {
     if entity := body.module.visible.get(name.name) {
@@ -214,14 +345,15 @@ function checkMember(body: Body, member: MemberExpression): Node {
     }
   }
   object := check(body, member.object)
-  return throughChain(body, object, member.optional, member.force, member.shortCircuit, member.span, (present) => memberOf(body, present, member.property, member.span))
+  return throughChain(body, object, member.optional, member.force, member.shortCircuit, member.span, (present) => memberOf(body, present, member.property, hint, member.span))
 }
 
 // Applies one postfix step, honouring `?.`, `!.` and short-circuiting chains.
 function throughChain(
-  body: Body, object: Node, optional_: bool, force: bool, shortCircuit: bool, span: SourceSpan, step: (present: Node): Node,
+  body: Body, given: Node, optional_: bool, force: bool, shortCircuit: bool, span: SourceSpan, step: (present: Node): Node,
 ): Node {
-  if object.type_.isUnknown() { return object }
+  if given.type_.isUnknown() { return given }
+  object := if force || optional_ then readable(body, given) else given
   if force { return step(unwrap(body, object, span)) }
   if optional_ {
     if !object.type_.canBeAbsent() { return body.bad(span, "\"?\" needs a value that can be absent, got ${typeName(object.type_)}") }
@@ -236,7 +368,7 @@ function throughChain(
 
 function chain(receiver: Node, present: Local, inner: Node): Node => Chain { type_: optional(inner.type_), receiver, present, body: inner }
 
-function memberOf(body: Body, object: Node, name: string, span: SourceSpan): Node {
+function memberOf(body: Body, object: Node, name: string, hint: Type | none, span: SourceSpan): Node {
   type_ := object.type_
   int_ := simple(.Int)
   case type_.kind {
@@ -247,15 +379,28 @@ function memberOf(body: Body, object: Node, name: string, span: SourceSpan): Nod
         if field.private_ && info.module.file != body.module.file { return body.bad(span, "\"${name}\" is private") }
         return FieldValue { type_: field.type_, object, owner: type_, name }
       }
-      if info.method(name) != none { return body.unsupported(span, "Using method \"${name}\" as a value is") }
+      if method := info.method(name) {
+        if method.static_ { return body.bad(span, "\"${name}\" is static; use it on ${typeName(type_)}") }
+        if method.private_ && info.module.file != body.module.file { return body.bad(span, "\"${name}\" is private") }
+        return functionValue(body, method, object, hint, span)
+      }
     }
+    .Interface -> {
+      info := body.program.interfaces.get(type_.key)!
+      // The interface's own code reads the field from whichever class it is.
+      if field := info.field(name) { return ProgramCall { type_: field.type_, key: "${type_.key}.${name}.get", receiver: object, args: [], line: span.start.line } }
+      if method := info.method(name) { return functionValue(body, method, object, hint, span) }
+    }
+    .Union -> { return overArms(body, object, span, (present) => memberOf(body, present, name, hint, span)) }
+    .Map | .Set -> { if name == "size" { return RuntimeCall { type_: int_, name: "INCA_LENGTH", args: [object] } } }
+    .Weak -> { return body.bad(span, "The object may be gone; use \"?.\", \"!.\" or bind it first") }
     .String -> { if name == "length" { return RuntimeCall { type_: int_, name: "(int32_t)INCA_LENGTH", args: [object] } } }
     .Array -> { if name == "length" { return RuntimeCall { type_: int_, name: "INCA_LENGTH", args: [object] } } }
     .Enum -> {
       info := body.program.enums.get(type_.key)!
       if name == "name" { return ToText { type_: simple(.String), value: object } }
       if name == "value" {
-        return ProgramCall { type_: simple(if info.texts then .String else .Int), key: "${type_.key}.value", receiver: none, args: [object], line: span.start.line }
+        return ProgramCall { type_: simple(if info.hasTexts() then .String else .Int), key: "${type_.key}.value", receiver: none, args: [object], line: span.start.line }
       }
     }
     .Success | .Failure -> {
@@ -269,7 +414,8 @@ function memberOf(body: Body, object: Node, name: string, span: SourceSpan): Nod
   return body.bad(span, "${typeName(type_)} has no member \"${name}\"")
 }
 
-function unwrap(body: Body, node: Node, span: SourceSpan): Node {
+function unwrap(body: Body, given: Node, span: SourceSpan): Node {
+  node := readable(body, given)
   if node.type_.isUnknown() { return node }
   if !node.type_.canBeAbsent() { return body.bad(span, "\"!\" needs a value that can be absent, got ${typeName(node.type_)}") }
   return Unwrap { type_: presentType(node.type_), value: node, line: span.end.line }
@@ -278,8 +424,9 @@ function unwrap(body: Body, node: Node, span: SourceSpan): Node {
 function checkIndex(body: Body, index: IndexExpression): Node {
   object := check(body, index.object)
   return throughChain(body, object, index.optional, false, index.shortCircuit, index.span, (present) => {
-    at := checkAs(body, index.index, simple(.Int))
     line := index.span.start.line
+    if present.type_.kind == .Map { return IndexValue { type_: present.type_.args[1], object: present, index: checkAs(body, index.index, present.type_.args[0]), line } }
+    at := checkAs(body, index.index, simple(.Int))
     case present.type_.kind {
       .Array -> { return IndexValue { type_: present.type_.args[0], object: present, index: at, line } }
       .String -> { return RuntimeCall { type_: simple(.Char), name: "inca_char_at", args: [present, at], located: true, line } }
@@ -292,39 +439,57 @@ function checkIndex(body: Body, index: IndexExpression): Node {
 // ---- Calls -----------------------------------------------------------------
 
 function checkCall(body: Body, call: CallExpression, expected: Type | none): Node {
-  if call.typeArgs.length > 0 { return body.unsupported(call.span, "Type arguments are") }
   case call.callee {
     name: Identifier -> { return checkNamedCall(body, call, name.name, expected) }
+    shorthand: DotShorthand -> {
+      type_ := expected else { return body.bad(call.span, "Cannot tell which class \".${shorthand.name}\" belongs to") }
+      class_ := body.program.classes.get(presentHint(type_).key) else { return body.bad(call.span, "Cannot tell which class \".${shorthand.name}\" belongs to") }
+      return staticCall(body, class_, shorthand.name, call)
+    }
     member: MemberExpression -> {
-      if name := member.object as Identifier && body.find(name.name) == none && thisField(body, name.name) == none {
+      // `Channel.constructor(...)` can infer what Channel's parameters are.
+      if name := member.object as Identifier && member.property == "constructor" && body.find(name.name) == none {
         if entity := body.module.visible.get(name.name) {
-          if class_ := entity as ClassInfo {
-            method := class_.method(member.property) else { return body.bad(member.span, "${name.name} has no method \"${member.property}\"") }
-            if !method.static_ { return body.bad(member.span, "\"${member.property}\" is not static; call it on a value") }
-            return programCall(body, method, none, call)
+          if template := entity as ClassInfo && template.generic && hasFactory(body, template) {
+            return callFactory(body, template, member.receiverTypeArgs, call.args, expected, call.span)
           }
         }
       }
+      if class_ := classNamed(body, member) { return staticCall(body, class_, member.property, call) }
+      if member.property == "fromName" || member.property == "fromValue" {
+        if enum_ := enumNamed(body, member) { return enumLookup(body, enum_, member.property, call) }
+      }
       object := check(body, member.object)
-      return throughChain(body, object, member.optional, member.force, member.shortCircuit, member.span, (present) => methodCall(body, present, member.property, call))
+      return throughChain(body, object, member.optional, member.force, member.shortCircuit, member.span, (present) => methodCall(body, present, member.property, call, expected))
     }
-    _ -> { return body.unsupported(call.span, "Calling a value is") }
+    _ -> { return callValue(body, check(body, call.callee), call) }
   }
+}
+
+function staticCall(body: Body, class_: ClassInfo, name: string, call: CallExpression): Node {
+  if method := class_.method(name) {
+    if !method.static_ { return body.bad(call.span, "\"${name}\" is not static; call it on a value") }
+    if method.private_ && class_.module.file != body.module.file { return body.bad(call.span, "\"${name}\" is private") }
+    return programCall(body, method, none, call)
+  }
+  return callValue(body, staticMember(body, class_, name, call.span), call)
 }
 
 function checkNamedCall(body: Body, call: CallExpression, name: string, expected: Type | none): Node {
   line := call.span.start.line
-  if body.find(name) != none || thisField(body, name) != none { return body.unsupported(call.span, "Calling a value is") }
+  if local := body.find(name) { return callValue(body, LocalValue { type_: local.type_, local }, call) }
+  if field := thisField(body, name) { return callValue(body, field, call) }
   if class_ := body.class_ {
     if method := class_.method(name) {
       if method.static_ { return programCall(body, method, none, call) }
-      if body.hasThis { return programCall(body, method, ThisValue { type_: class_.type_ }, call) }
+      if body.hasThis { return programCall(body, method, thisValue(body), call) }
     }
   }
   if entity := body.module.visible.get(name) {
     case entity {
       function_: FunctionInfo -> { return programCall(body, function_, none, call) }
-      class_: ClassInfo -> { return constructPositional(body, class_, call) }
+      class_: ClassInfo -> { return constructPositional(body, class_, call, expected) }
+      global: GlobalInfo -> { return callValue(body, GlobalValue { type_: globalType(body, global), key: global.key }, call) }
       _ -> { return body.bad(call.span, "\"${name}\" cannot be called") }
     }
   }
@@ -356,6 +521,14 @@ function checkNamedCall(body: Body, call: CallExpression, name: string, expected
       if call.args.length != 1 { return body.bad(call.span, "panic takes a message") }
       return PanicCall { type_: simple(.Never), message: checkAs(body, call.args[0].value, text), line }
     }
+    "catchPanic" -> {
+      if call.args.length != 1 { return body.bad(call.span, "catchPanic takes a function") }
+      callback := check(body, call.args[0].value)
+      if callback.type_.isUnknown() { return callback }
+      if callback.type_.kind != .Function || callback.type_.args.length != 1 { return body.bad(call.span, "catchPanic takes a function without parameters") }
+      result := callback.type_.result()
+      return CatchPanic { type_: resultOf(if result.kind == .Never then nothing else result, text), callback, call: ValueCall { type_: result, callee: callback, args: [] } }
+    }
     "assert" -> {
       if call.args.length < 1 || call.args.length > 2 { return body.bad(call.span, "assert takes a condition and a message") }
       let message: Node = TextLiteral { type_: text, value: "Assertion failed" }
@@ -371,23 +544,27 @@ function checkNamedCall(body: Body, call: CallExpression, name: string, expected
   }
 }
 
-function programCall(body: Body, function_: FunctionInfo, receiver: Node | none, call: CallExpression): Node {
+export function programCall(body: Body, function_: FunctionInfo, receiver: Node | none, call: CallExpression): Node {
+  if function_.generic { return genericCall(body, function_, receiver, call) }
+  if call.typeArgs.length > 0 { return body.bad(call.span, "\"${function_.name}\" takes no type arguments") }
   names := function_.params.map((param): string => param.name)
+  called := if function_.name == "constructor" then function_.owner?.name ?? function_.name else function_.name
   let args: (Node | none)[] = []
-  values := matchArguments(body, names.cloneReadonly(), call.args, call.span, function_.name)
+  values := matchArguments(body, names.cloneReadonly(), call.args, call.span, called)
   for index of 0..<function_.params.length {
     param := function_.params[index]
     if value := values[index] { args.push(checkAs(body, value, param.type_)) }
+    else if isCaller(param.default_) { args.push(sourceLocation(body, call.span)) }
     else {
       args.push(none)
-      if param.default_ == none { body.error(call.span, "\"${function_.name}\" needs an argument for \"${param.name}\"") }
+      if param.default_ == none { body.error(call.span, "\"${called}\" needs an argument for \"${param.name}\"") }
     }
   }
   return ProgramCall { type_: function_.result, key: function_.key, receiver, args, line: call.span.start.line }
 }
 
 // Lines arguments up with parameters; omitted ones stay none.
-function matchArguments(body: Body, names: readonly string[], args: CallArgument[], span: SourceSpan, callee: string): (Expression | none)[] {
+export function matchArguments(body: Body, names: readonly string[], args: CallArgument[], span: SourceSpan, callee: string): (Expression | none)[] {
   let values: (Expression | none)[] = []
   for _ of names { values.push(none) }
   for index of 0..<args.length {
@@ -403,56 +580,38 @@ function matchArguments(body: Body, names: readonly string[], args: CallArgument
   return values
 }
 
-function constructPositional(body: Body, class_: ClassInfo, call: CallExpression): Node {
-  names := class_.fields.map((field): string => field.name)
-  values := matchArguments(body, names.cloneReadonly(), call.args, call.span, class_.declaration.name)
-  let fields: SetField[] = []
-  for index of 0..<names.length {
-    if value := values[index] { fields.push(SetField { name: names[index], value: checkAs(body, value, class_.fields[index].type_) }) }
-  }
-  return finishConstruct(body, class_, fields, call.span)
+function constructPositional(body: Body, class_: ClassInfo, call: CallExpression, expected: Type | none): Node {
+  if hasFactory(body, class_) { return callFactory(body, class_, call.typeArgs, call.args, expected, call.span) }
+  let names: string[] = []
+  for field of class_.declaration.fields { if !field.static_ { for name of field.names { names.push(name) } } }
+  _ := class_.shape()
+  values := matchArguments(body, names.cloneReadonly(), call.args, call.span, class_.name)
+  let given: string[] = []
+  let expressions: Expression[] = []
+  for index of 0..<names.length { if value := values[index] { given.push(names[index]); expressions.push(value) } }
+  return construct(body, class_, call.typeArgs, given, expressions, expected, call.span)
 }
 
-function checkConstruct(body: Body, construct: ConstructExpression, expected: Type | none): Node {
-  name := construct.type_
-  if construct.spread != none { return body.unsupported(construct.span, "Spread is") }
-  if construct.typeArgs.length > 0 { return body.unsupported(construct.span, "Type arguments are") }
+function checkConstruct(body: Body, syntax: ConstructExpression, expected: Type | none): Node {
+  name := syntax.type_
+  if syntax.spread != none { return body.unsupported(syntax.span, "Spread is") }
   if (name == "Success" || name == "Failure") && !body.module.visible.has(name) {
     payload := if name == "Success" then "value" else "error"
-    if construct.args.length == 0 { return makeResult(body, name == "Success", none, expected, construct.span) }
-    if construct.args.length != 1 || construct.args[0].name != payload { return body.bad(construct.span, "${name} takes only \"${payload}\"") }
-    return makeResult(body, name == "Success", propertyValue(construct.args[0]), expected, construct.span)
+    if syntax.args.length == 0 { return makeResult(body, name == "Success", none, expected, syntax.span) }
+    if syntax.args.length != 1 || syntax.args[0].name != payload { return body.bad(syntax.span, "${name} takes only \"${payload}\"") }
+    return makeResult(body, name == "Success", propertyValue(syntax.args[0]), expected, syntax.span)
   }
-  entity := body.module.visible.get(name) else { return body.bad(construct.span, "Unknown type \"${name}\"") }
-  class_ := entity as ClassInfo else { return body.bad(construct.span, "\"${name}\" cannot be constructed") }
-  return construct_(body, class_, construct.args, construct.span)
+  if bound := body.bindings.get(name) {
+    if class_ := body.program.classes.get(bound.key) { return construct(body, class_, syntax.typeArgs, syntax.args.map((property): string => property.name), syntax.args.map<Expression>((property): Expression => propertyValue(property)), expected, syntax.span) }
+  }
+  entity := body.module.visible.get(name) else { return body.bad(syntax.span, "Unknown type \"${name}\"") }
+  class_ := entity as ClassInfo else { return body.bad(syntax.span, "\"${name}\" cannot be constructed") }
+  return construct(body, class_, syntax.typeArgs, syntax.args.map((property): string => property.name), syntax.args.map<Expression>((property): Expression => propertyValue(property)), expected, syntax.span)
 }
 
 // `{ name }` is short for `{ name: name }`.
-function propertyValue(property: ObjectProperty): Expression =>
+export function propertyValue(property: ObjectProperty): Expression =>
   property.value ?? Identifier { kind: "identifier", name: property.name, span: property.span }
-
-function construct_(body: Body, class_: ClassInfo, properties: ObjectProperty[], span: SourceSpan): Node {
-  let fields: SetField[] = []
-  for property of properties {
-    field := class_.field(property.name) else {
-      body.error(property.span, "${class_.declaration.name} has no field \"${property.name}\"")
-      continue
-    }
-    if fields.some(=> it.name == property.name) { body.error(property.span, "\"${property.name}\" is given twice") }
-    fields.push(SetField { name: property.name, value: checkAs(body, propertyValue(property), field.type_) })
-  }
-  return finishConstruct(body, class_, fields, span)
-}
-
-function finishConstruct(body: Body, class_: ClassInfo, fields: SetField[], span: SourceSpan): Node {
-  for field of class_.fields {
-    given := fields.some(=> it.name == field.name)
-    if !given && field.default_ == none { body.error(span, "${class_.declaration.name} needs a value for \"${field.name}\"") }
-    if given && field.private_ && class_.module.file != body.module.file { body.error(span, "\"${field.name}\" is private") }
-  }
-  return Construct { type_: class_.type_, fields }
-}
 
 function makeResult(body: Body, ok: bool, value: Expression | none, expected: Type | none, span: SourceSpan): Node {
   name := if ok then "Success" else "Failure"
@@ -461,6 +620,13 @@ function makeResult(body: Body, ok: bool, value: Expression | none, expected: Ty
   result := target else { return body.unsupported(span, "${name} without an expected Result type is") }
   if result.kind != .Result { return body.unsupported(span, "${name} without an expected Result type is") }
   payload := result.args[if ok then 0 else 1]
+  if payload.isUnknown() {
+    // A type still being inferred takes the value's own type.
+    given := value else { return body.unknown() }
+    node := check(body, given)
+    if node.type_.isUnknown() { return node }
+    return MakeResult { type_: if ok then resultOf(node.type_, result.args[1]) else resultOf(result.args[0], node.type_), ok, value: node }
+  }
   if payload.kind == .None {
     // `Success(none)` is accepted, as is a call that returns nothing.
     if given := value { return MakeResult { type_: result, ok, value: checkAs(body, given, payload) } }
@@ -470,23 +636,37 @@ function makeResult(body: Body, ok: bool, value: Expression | none, expected: Ty
   return MakeResult { type_: result, ok, value: checkAs(body, given, payload) }
 }
 
-function methodCall(body: Body, object: Node, name: string, call: CallExpression): Node {
+function methodCall(body: Body, object: Node, name: string, call: CallExpression, expected: Type | none): Node {
   type_ := object.type_
   if type_.isUnknown() { return object }
   if type_.kind == .Class || type_.kind == .Struct {
     info := body.program.classes.get(type_.key)!
+    if field := info.field(name) { return callValue(body, memberOf(body, object, name, none, call.span), call) }
     method := info.method(name) else { return body.bad(call.span, "${typeName(type_)} has no method \"${name}\"") }
     if method.static_ { return body.bad(call.span, "\"${name}\" is static; call it on ${typeName(type_)}") }
     if method.private_ && info.module.file != body.module.file { return body.bad(call.span, "\"${name}\" is private") }
     return programCall(body, method, object, call)
   }
   if type_.kind == .String { return stringCall(body, object, name, call) }
-  if type_.kind == .Array { return arrayCall(body, object, name, call) }
+  if type_.kind == .Array { return arrayCall(body, object, name, call, expected) }
+  if type_.kind == .Map || type_.kind == .Set { return mapCall(body, object, name, call) }
+  if type_.kind == .Function && name == "call" { return callValue(body, object, call) }
+  if type_.kind == .Interface {
+    info := body.program.interfaces.get(type_.key)!
+    if method := info.method(name) { return programCall(body, method, object, call) }
+    if info.field(name) != none { return callValue(body, memberOf(body, object, name, none, call.span), call) }
+  }
+  if type_.kind == .Union { return overArms(body, object, call.span, (present) => methodCall(body, present, name, call, expected)) }
+  if type_.kind == .Weak { return body.bad(call.span, "The object may be gone; use \"?.\", \"!.\" or bind it first") }
+  if type_.kind == .Result && (name == "isSuccess" || name == "isFailure") {
+    _ := matchArguments(body, [], call.args, call.span, name)
+    return IsAbsent { type_: simple(.Bool), value: object, negated: name == "isSuccess" }
+  }
   if type_.canBeAbsent() { return body.bad(call.span, "${typeName(type_)} may be absent; use \"?.\", \"!.\" or bind it first") }
   return body.bad(call.span, "${typeName(type_)} has no method \"${name}\"")
 }
 
-function builtinArguments(body: Body, names: string[], types: Type[], required: int, call: CallExpression, callee: string): Node[] {
+export function builtinArguments(body: Body, names: string[], types: Type[], required: int, call: CallExpression, callee: string): Node[] {
   values := matchArguments(body, names.cloneReadonly(), call.args, call.span, callee)
   let args: Node[] = []
   for index of 0..<names.length {
@@ -532,81 +712,17 @@ function stringCall(body: Body, object: Node, name: string, call: CallExpression
   return RuntimeCall { type_: result, name: function_, args, located: name == "charAt", line: call.span.start.line }
 }
 
-function arrayCall(body: Body, object: Node, name: string, call: CallExpression): Node {
-  array := object.type_
-  element := array.args[0]
-  int_ := simple(.Int)
-  nothing := simple(.None)
-  if array.readonly_ && ["push", "pop", "reserve", "drainToReadonly", "cloneReadonly"].contains(name) {
-    return body.bad(call.span, "\"${name}\" needs a mutable array")
-  }
-  bound := (value: string): Node => ScalarLiteral { type_: int_, text: value }
-  case name {
-    "push" -> {
-      args := builtinArguments(body, ["value"], [element], 1, call, name)
-      return ArrayPush { type_: nothing, array: object, value: args[0] }
-    }
-    "pop" -> {
-      _ := builtinArguments(body, [], [], 0, call, name)
-      return ArrayPop { type_: resultOf(element, simple(.String)), array: object }
-    }
-    "contains" | "indexOf" -> {
-      args := builtinArguments(body, ["value"], [element], 1, call, name)
-      if !comparable(element) { return body.bad(call.span, "${typeName(element)} values cannot be compared") }
-      return ArrayFind { type_: if name == "contains" then simple(.Bool) else int_, array: object, value: args[0], contains: name == "contains" }
-    }
-    "reserve" -> {
-      args := builtinArguments(body, ["capacity"], [int_], 1, call, name)
-      return RuntimeCall { type_: nothing, name: "inca_array_reserve", args: [object, args[0]] }
-    }
-    "slice" -> {
-      args := builtinArguments(body, ["start", "end"], [int_, int_], 1, call, name)
-      return RuntimeCall { type_: array, name: "inca_array_slice", args: [object, args[0], if args.length > 1 then args[1] else bound("INT32_MAX")] }
-    }
-    "drainToReadonly" -> {
-      _ := builtinArguments(body, [], [], 0, call, name)
-      return RuntimeCall { type_: arrayOf(element, true), name: "inca_array_drain", args: [object] }
-    }
-    "cloneReadonly" | "cloneMutable" -> {
-      _ := builtinArguments(body, [], [], 0, call, name)
-      return RuntimeCall { type_: arrayOf(element, name == "cloneReadonly"), name: "inca_array_slice", args: [object, bound("0"), bound("INT32_MAX")] }
-    }
-    _ -> { return body.unsupported(call.span, "Array method \"${name}\" is") }
-  }
-}
-
-function checkArray(body: Body, literal: ArrayLiteral, hint: Type | none): Node {
-  let element: Type | none = none
-  let readonly_ = literal.readonly_
-  if type_ := hint && type_.kind == .Array { element = type_.args[0]; readonly_ = type_.readonly_ }
-  let elements: Node[] = []
-  let joined_ = simple(.Never)
-  for item of literal.elements {
-    node := check(body, item, element)
-    if element == none { joined_ = joined(body, joined_, node.type_, item.span) }
-    elements.push(node)
-  }
-  if element == none {
-    if elements.length == 0 { return body.bad(literal.span, "Cannot tell the element type of an empty array; add a type annotation") }
-    if joined_.kind == .None { return body.bad(literal.span, "An array cannot hold only \"none\"; add a type annotation") }
-  }
-  target := element ?? joined_
-  if target.isUnknown() { return ScalarLiteral { type_: target, text: "0" } }
-  for index of 0..<elements.length { elements[index] = convert(body, elements[index], target, literal.elements[index].span) }
-  return ArrayValue { type_: arrayOf(target, readonly_), elements }
-}
-
 // ---- Operators -------------------------------------------------------------
 
-function comparable(type_: Type): bool => case type_.kind {
-  .Range | .Success | .Failure | .Never | .None -> false
-  .Optional | .Result -> type_.args.every(=> it.kind == .None || comparable(it))
+export function comparable(type_: Type): bool => case type_.kind {
+  .Function | .Weak | .Range | .Success | .Failure | .Never | .None -> false
+  .Optional | .Result | .Union -> type_.args.every(=> it.kind == .None || comparable(it))
   _ -> true
 }
 
 function checkUnary(body: Body, unary: UnaryExpression, expected: Type | none): Node {
   if !unary.prefix {
-    value := check(body, unary.operand)
+    value := readable(body, check(body, unary.operand))
     if unary.operator == "!" { return unwrap(body, value, unary.span) }
     if value.type_.isUnknown() || value.type_.kind == .Optional && !value.type_.args[0].canBeAbsent() { return value }
     if !value.type_.canBeAbsent() || presentType(value.type_).kind == .None { return body.bad(unary.span, "\"?\" needs a value that can be absent, got ${typeName(value.type_)}") }
@@ -688,7 +804,7 @@ export function operation(body: Body, operator: string, left: Node, right: Node,
       return BinaryNode { type_: bool_, operator, left: convert(body, left, type_, span), right: convert(body, right, type_, span), line }
     }
     if a.is_(b) && (a.kind == .String || a.kind == .Char) { return BinaryNode { type_: bool_, operator, left, right, line } }
-    if a.is_(b) && a.kind == .Enum && !body.program.enums.get(a.key)!.texts {
+    if a.is_(b) && a.kind == .Enum && !body.program.enums.get(a.key)!.hasTexts() {
       number := (value: Node): Node => ProgramCall { type_: simple(.Int), key: "${a.key}.value", receiver: none, args: [value], line }
       return BinaryNode { type_: bool_, operator, left: number(left), right: number(right), line }
     }
@@ -729,7 +845,7 @@ function numeric(a: Type, b: Type): Type {
 }
 
 function checkCoalesce(body: Body, binary: BinaryExpression, expected: Type | none): Node {
-  value := check(body, binary.left)
+  value := readable(body, check(body, binary.left))
   if value.type_.isUnknown() { return value }
   if !value.type_.canBeAbsent() { return body.bad(binary.left.span, "\"??\" needs a value that can be absent, got ${typeName(value.type_)}") }
   present := body.hidden(presentType(value.type_))
@@ -749,13 +865,13 @@ export function checkCondition(body: Body, condition: Expression): Clause[] {
   let clauses: Clause[] = []
   for part of conditionClauses(condition) {
     if binding := part as BindingCondition {
-      value := check(body, binding.value)
+      value := readable(body, check(body, binding.value))
       if !value.type_.isUnknown() && !value.type_.canBeAbsent() {
         body.error(binding.span, "\"${binding.name}\" can only bind a value that can be absent, got ${typeName(value.type_)}")
       }
       present := presentType(value.type_)
       if annotation := binding.type_ {
-        wanted := body.program.resolveType(annotation, body.module)
+        wanted := body.resolve(annotation)
         if !wanted.is_(present) { _ := body.mismatch(binding.span, present, wanted) }
       }
       if binding.name == "_" || present.isUnknown() || present.kind != .None {
@@ -777,14 +893,14 @@ function checkChoice(body: Body, if_: IfExpression, expected: Type | none): Node
 }
 
 function branchType(body: Body, expected: Type | none, types: Type[], span: SourceSpan): Type {
-  if type_ := expected && types.every(=> assignable(it, type_)) { return type_ }
+  if type_ := expected && types.every(=> assignable(body.program, it, type_)) { return type_ }
   let result = simple(.Never)
   for type_ of types { result = joined(body, result, type_, span) }
   return result
 }
 
 function checkCaseValue(body: Body, case_: CaseExpression, expected: Type | none): Node {
-  subject := check(body, case_.subject)
+  subject := caseSubject(body, check(body, case_.subject))
   local := body.hidden(subject.type_)
   patterns := Patterns { body, local }
   let checked: CaseValueArm[] = []
@@ -810,6 +926,10 @@ function checkCaseValue(body: Body, case_: CaseExpression, expected: Type | none
   return CaseValue { type_, subject, local, arms }
 }
 
+// A weak subject is read once: expired is a Failure, and absent is none.
+export function caseSubject(body: Body, node: Node): Node =>
+  if node.type_.kind == .Weak then ReadWeak { type_: resultOf(node.type_.args[0], simple(.None)), value: node } else node
+
 export class MatchedArm {
   tests: PatternTest[]
   binding: Local | none
@@ -820,6 +940,7 @@ export class Patterns {
   body: Body
   local: Local
   covered: Set<string> = []
+  held: Type[] = []
   let any: bool = false
 
   arm(patterns: CasePattern[]): MatchedArm {
@@ -867,7 +988,7 @@ export class Patterns {
       tests.push(PatternTest { kind: if ok then .Success else .Failure })
       return body.define(pattern.name, armOf(if ok then .Success else .Failure, subject.args[if ok then 0 else 1]), false, pattern.span)
     }
-    type_ := body.program.resolveType(pattern.type_, body.module)
+    type_ := body.resolve(pattern.type_)
     if type_.kind == .None && subject.kind == .Optional {
       covered.add("none")
       tests.push(PatternTest { kind: .Absent })
@@ -883,24 +1004,59 @@ export class Patterns {
       tests.push(PatternTest { kind: .Any })
       return body.define(pattern.name, type_, false, pattern.span)
     }
+    present := if subject.kind == .Optional then subject.args[0] else subject
+    if (present.kind == .Union || present.kind == .Interface) && type_.kind != .Optional && mayHold(body.program, present, type_) {
+      held.push(type_)
+      tests.push(PatternTest { kind: .Is, type_ })
+      return body.define(pattern.name, type_, false, pattern.span)
+    }
+    if type_.kind == .Optional && type_.args[0].isObject() && mayHold(body.program, subject, type_) {
+      covered.add("none")
+      held.push(type_.args[0])
+      tests.push(PatternTest { kind: .Is, type_ })
+      return body.define(pattern.name, type_, false, pattern.span)
+    }
     if !type_.isUnknown() { body.error(pattern.span, "${typeName(subject)} is never ${typeName(type_)}") }
     return none
   }
 
-  complete(): bool => any || local.type_.isUnknown() || missing(local.type_).length == 0
-
   requireAll(span: SourceSpan): none {
-    if complete() { return }
+    if any || local.type_.isUnknown() { return }
+    report(span, missing(local.type_))
+    // Generic classes can still gain instances that implement an interface.
+    program := body.program
+    present := if local.type_.kind == .Optional then local.type_.args[0] else local.type_
+    if covered.has("present") { return }
+    for arm of (if present.kind == .Union then present.args else [present]) {
+      if arm.kind != .Interface || held.some(=> program.sameForm(arm, it)) { continue }
+      program.defer((): none => {
+        let left: string[] = []
+        for key of program.implementors(arm) {
+          type_ := program.classes.get(key)!.type_
+          if !held.some(=> program.sameForm(type_, it)) { left.push(typeName(type_)) }
+        }
+        report(span, left)
+      })
+    }
+  }
+
+  private report(span: SourceSpan, left: string[]): none {
+    if left.length == 0 { return }
     let names = ""
-    for name of missing(local.type_) { names += if names == "" then name else ", " + name }
+    for name of left { names += if names == "" then name else ", " + name }
     body.error(span, "case does not cover ${names}")
   }
 
   private missing(type_: Type): string[] {
     let wanted: string[] = []
     case type_.kind {
-      .Enum -> { for variant of body.program.enums.get(type_.key)!.declaration.variants { wanted.push(variant.name) } }
+      .Enum -> { wanted = body.program.enums.get(type_.key)!.names() }
       .Bool -> { wanted = ["true", "false"] }
+      .Interface -> { return [] }
+      .Union -> {
+        for arm of type_.args { if arm.kind != .Interface && !held.some(=> body.program.sameForm(arm, it)) { wanted.push(typeName(arm)) } }
+        return wanted
+      }
       .Result -> { wanted = ["Success", "Failure"] }
       .Optional -> {
         let result: string[] = []

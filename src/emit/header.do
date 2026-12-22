@@ -58,7 +58,7 @@ export function prototype(function_: FunctionDeclaration, names: string[] = []):
   if type_ := function_.result {
     if type_.holdsStruct() { params.push("${valueSpelling(type_)} *out") } else { result = valueSpelling(type_) }
   }
-  if self := function_.self { params.push("${globalName(self.name)} *self") }
+  if self := function_.self { params.push(if self.kind == .Struct then "${globalName(self.name)} *self" else declarator(self, "self")) }
   for index of 0..<function_.params.length {
     param := function_.params[index]
     name := if index < names.length then names[index] else ""
@@ -129,7 +129,7 @@ function emitView(key: string, facts: Facts, written: Set<string>): string {
 }
 
 export function valueSpelling(type_: ValueType): string => case type_.kind {
-  .Scalar | .Carrier -> type_.name
+  .Scalar | .Any | .Carrier -> type_.name
   .Runtime -> "${type_.name} *"
   .Reference -> "${globalName(type_.name)} *"
   .Struct -> globalName(type_.name)
@@ -137,7 +137,7 @@ export function valueSpelling(type_: ValueType): string => case type_.kind {
 
 export function declarator(type_: ValueType, name: string): string => declarator_(valueSpelling(type_), name)
 
-function declarator_(spelling: string, name: string): string =>
+export function declarator_(spelling: string, name: string): string =>
   if spelling.endsWith("*") || name == "" then spelling + name else "${spelling} ${name}"
 
 function addName(type_: ValueType, names: Set<string>): none {

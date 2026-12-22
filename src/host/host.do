@@ -1,9 +1,21 @@
-// Everything the compiler asks of the operating system. Kept in one place so
-// that only this file needs replacing when the compiler builds itself.
+// Everything the compiler asks of the operating system.
 
-import { exists, isDirectory, mkdir, readDir, readText, readTextResource, remove, writeText } from "std/fs"
+import { exists, isDirectory, mkdir, readText, readTextResource, remove, writeText } from "std/fs"
 import { ExecOptions, env, run } from "std/os"
-import { absolute, currentWorkingDirectory } from "std/path"
+import { MonotonicInstant } from "std/time"
+import { absolute, currentWorkingDirectory, executablePath, resourcesDirectory } from "std/path"
+
+// See native_host.h.
+export import function fileStamp(path: string): string from "native_host.h" as inca_file_stamp
+export import function fingerprint(text: string): long from "native_host.h" as inca_fingerprint
+export import isolated function charFromUtf8(text: string): char from "native_host.h" as inca_char_from_utf8
+import function listNames(path: string): string from "native_host.h" as inca_list_names
+
+// Identifies this build of the compiler. Empty if that cannot be told.
+export function compilerStamp(): string {
+  path := executablePath() else { return "" }
+  return fileStamp(path)
+}
 
 export function readFile(path: string): string | none {
   if !exists(path) || isDirectory(path) { return none }
@@ -34,14 +46,14 @@ export function makeDirectory(path: string): none {
 
 export function listFiles(path: string): string[] {
   let names: string[] = []
-  entries := readDir(path) else { return names }
-  for entry of entries { names.push(entry.name) }
+  for name of listNames(path).split("\n") { if name != "" { names.push(name) } }
   return names
 }
 
 export function fullPath(path: string): string => absolute(path)!
 export function workingDirectory(): string => currentWorkingDirectory()!
 
+export function resourceDirectory(): string => resourcesDirectory()!
 export function resource(path: string): string => readTextResource(path)!
 
 export function environment(name: string): string {
@@ -62,4 +74,18 @@ function lastSlash(path: string): int {
   let index = path.length - 1
   while index >= 0 && path[index] != '/' { index -= 1 }
   return index
+}
+
+// Reports how long each phase of a build took.
+export class Timings {
+  let text: string = ""
+  private let last: MonotonicInstant = MonotonicInstant.now()
+
+  // Names the phase that just ended.
+  mark(phase: string): none {
+    now := MonotonicInstant.now()
+    millis := now.durationSince(last).toNanos() \ 1000000L
+    text += "${phase} ${millis} "
+    last = now
+  }
 }

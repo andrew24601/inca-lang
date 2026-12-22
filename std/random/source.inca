@@ -1,0 +1,172 @@
+// Random sources that can be passed around, swapped and replayed. Game rules,
+// simulations and tests take a `RandomSource` instead of calling `randomInt`
+// directly, so play can use `SecureRandom`, replays can use `SeededRandom`,
+// and tests can script exact results with `ScriptedRandom`.
+
+import { randomInt } from "./secure"
+
+// SplitMix64, by Steele, Lea and Flood. Integer overflow wraps.
+function splitmix64Advance(state: long): long => state - 7046029254386353131L
+
+function splitmix64Output(state: long): long {
+  let z = state
+  z = (z ^ (z >>> 30)) * -4658895280553007687L
+  z = (z ^ (z >>> 27)) * -7723592293110705685L
+  return z ^ (z >>> 31)
+}
+
+readonly TWO_POW_32 = 4294967296L
+readonly TWO_POW_53 = 9007199254740992L
+
+export interface RandomSource {
+  // A uniformly distributed integer in 0..<bound. Panics when bound < 1.
+  nextInt(bound: int): int
+}
+
+// Secure, unseeded randomness from the platform, as `randomInt` uses.
+export class SecureRandom {
+  nextInt(bound: int): int {
+    checkBound(bound)
+    return randomInt(bound)
+  }
+}
+
+// A deterministic generator (SplitMix64): the same seed gives the same values
+// on every platform, so a seed plus the player's choices replays a game.
+//
+// `state` is the generator's whole state. Save it to resume the sequence
+// later with `SeededRandom { state: saved }`; a fresh generator's state is its
+// seed, and any long is a valid seed.
+export class SeededRandom {
+  let state: long
+
+  static seeded(seed: long): SeededRandom => SeededRandom { state: seed }
+
+  // The next 64 random bits.
+  nextLong(): long {
+    state = splitmix64Advance(state)
+    return splitmix64Output(state)
+  }
+
+  // A uniformly distributed integer in 0..<bound, without modulo bias.
+  nextInt(bound: int): int {
+    checkBound(bound)
+    span := long(bound)
+    limit := TWO_POW_32 - (TWO_POW_32 % span)
+    while true {
+      value := nextLong() >>> 32
+      if value < limit {
+        return int(value % span)
+      }
+    }
+    panic("unreachable SeededRandom.nextInt rejection loop")
+  }
+
+  // A uniformly distributed double in [0.0, 1.0).
+  nextDouble(): double {
+    return double(nextLong() >>> 11) / double(TWO_POW_53)
+  }
+
+  // An independent generator seeded from this one, for a separate stream
+  // (say, AI play-outs) that shouldn't disturb this one's sequence after it.
+  split(): SeededRandom => SeededRandom { state: nextLong() }
+}
+
+// Pre-arranged results for tests, returned in order. It panics when it runs
+// out (unless it has a `fallback` to continue with) or when a value doesn't
+// fit the bound asked for, so a test that draws more or differently than it
+// expects fails loudly.
+//
+//   values := ScriptedRandom.values([0, 3, 1])   // what nextInt returns
+//   dice := ScriptedRandom.rolls([6, 6, 1])      // die faces, for rollDie
+export class ScriptedRandom {
+  private queued: int[] = []
+  private let next = 0
+  // Whether the script holds die faces (1-based) rather than nextInt values.
+  private readonly faces: bool = false
+  // Where values come from once the script is used up; none means panic.
+  fallback: RandomSource | none = none
+
+  static values(values: readonly int[], fallback: RandomSource | none = none): ScriptedRandom {
+    return ScriptedRandom { queued: values.cloneMutable(), fallback }
+  }
+
+  // Die faces as `rollDie` should return them: face f is nextInt value f - 1.
+  static rolls(faces: readonly int[], fallback: RandomSource | none = none): ScriptedRandom {
+    return ScriptedRandom { queued: faces.cloneMutable(), faces: true, fallback }
+  }
+
+  // Adds values (or faces, for a `rolls` script) to the end of the script.
+  queue(values: readonly int[]): none {
+    for value of values {
+      queued.push(value)
+    }
+  }
+
+  // How many scripted values have not been used yet.
+  remaining(): int => queued.length - next
+
+  nextInt(bound: int): int {
+    checkBound(bound)
+    if next >= queued.length {
+      source := fallback else {
+        what := if faces then "roll (asked for d${bound})" else "value (asked for nextInt(${bound}))"
+        panic("ScriptedRandom ran out after ${queued.length} scripted values; one more ${what}")
+      }
+      return source.nextInt(bound)
+    }
+    scripted := queued[next]
+    next += 1
+    value := if faces then scripted - 1 else scripted
+    if value < 0 || value >= bound {
+      if faces {
+        panic("ScriptedRandom roll ${scripted} is not a face of a d${bound}")
+      }
+      panic("ScriptedRandom value ${scripted} is outside 0..<${bound}")
+    }
+    return value
+  }
+}
+
+// One roll of a die with `sides` faces, 1..sides.
+export function rollDie(source: RandomSource, sides: int = 6): int => source.nextInt(sides) + 1
+
+// The total of `count` rolls of a die with `sides` faces.
+export function rollDice(source: RandomSource, count: int, sides: int = 6): int {
+  let total = 0
+  for i of 0..<count {
+    total += rollDie(source, sides)
+  }
+  return total
+}
+
+// True with probability numerator / denominator.
+export function chance(source: RandomSource, numerator: int, denominator: int): bool {
+  return source.nextInt(denominator) < numerator
+}
+
+// Shuffles `items` in place (Fisher–Yates), drawing from `source`.
+export function shuffle<T>(items: T[], source: RandomSource): none {
+  let i = items.length - 1
+  while i > 0 {
+    j := source.nextInt(i + 1)
+    held := items[i]
+    items[i] = items[j]
+    items[j] = held
+    i -= 1
+  }
+}
+
+// A uniformly chosen element of `items`. Panics when it is empty.
+export function pick<T>(items: readonly T[], source: RandomSource): T {
+  if items.length == 0 {
+    panic("pick needs at least one item")
+  }
+  return items[source.nextInt(items.length)]
+}
+
+function checkBound(bound: int): none {
+  if bound < 1 {
+    panic("a random bound must be at least 1, got ${bound}")
+  }
+}

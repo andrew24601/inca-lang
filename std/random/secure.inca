@@ -1,0 +1,42 @@
+// Uniform over 0 ..< 2^bits, from the operating system.
+import isolated function randomBits(bits: int): long from "secure.h" as inca_random_bits
+
+readonly TWO_POW_32 = 4294967296L
+readonly TWO_POW_53 = 9007199254740992L
+
+export function random(): double {
+    sample := randomBits(53)
+    return double(sample) / double(TWO_POW_53)
+}
+
+export function randomInt(source: int | Range): int {
+    max := source as int else {
+        range := source as Range else {
+            panic("randomInt expected int or Range")
+        }
+
+        return randomIntBetween(long(range.lowerBound), long(range.upperBound))
+    }
+
+    return randomIntBetween(0L, long(max))
+}
+
+function randomIntBetween(min: long, upperExclusive: long): int {
+    span := upperExclusive - min
+    if span <= 0L {
+        panic("randomInt range must contain at least one value")
+    }
+
+    limit := TWO_POW_32 - (TWO_POW_32 % span)
+
+    while true {
+        value := randomUint32()
+        if value < limit {
+            return int(min + (value % span))
+        }
+    }
+
+    panic("unreachable randomInt rejection sampling loop")
+}
+
+function randomUint32(): long => randomBits(32)

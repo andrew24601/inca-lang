@@ -1,0 +1,48 @@
+// What the C side of this package and its callers agree on: a call that fails
+// returns -1 minus the value of an IoError.
+
+import { IoError } from "./types"
+
+import isolated function _status(): int from "files.h" as inca_fs_status
+import isolated function _close(number: int): int from "files.h" as inca_fs_close
+import isolated function _readChunk(number: int, most: long): byte[] | none from "files.h" as inca_fs_read_chunk
+export import isolated function writeChunk(number: int, data: readonly byte[]): int from "files.h" as inca_fs_write_chunk
+export import isolated function writeLine(number: int, line: string): int from "files.h" as inca_fs_write_line
+
+export function ioError(result: long): IoError => IoError.fromValue(int(-1L - result)) ?? IoError.Other
+
+export function finished(result: int): Result<none, IoError> {
+  if result < 0 { return Failure(ioError(long(result))) }
+  return Success()
+}
+
+// Why the last call that returned nothing did so.
+export function problem(): IoError => ioError(long(_status()))
+
+// C text ends at a zero, so a path cannot contain one.
+export function isValid(path: string): bool {
+  for index of 0..<path.length { if int(path.charAt(index)) == 0 { return false } }
+  return path != ""
+}
+
+// Reads what is there, up to `most` bytes. Empty means the end of the file.
+export function readChunk(number: int, most: long): readonly byte[] | none {
+  data := _readChunk(number, most) else { return none }
+  return data.drainToReadonly()
+}
+
+// An open file, closed when nothing refers to it any more.
+export class Descriptor {
+  let number: int
+
+  isOpen(): bool => number >= 0
+
+  close(): Result<none, IoError> {
+    if number < 0 { return Success() }
+    closing := number
+    number = -1
+    return finished(_close(closing))
+  }
+
+  destructor { _ := close() }
+}

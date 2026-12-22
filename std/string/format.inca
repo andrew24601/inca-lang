@@ -1,0 +1,102 @@
+import { abs, isinf, isnan, round } from "std/math"
+
+// Largest scaled magnitude formatFixed renders digit by digit. Doubles hold
+// every integer below 2^53 exactly, so this keeps the digits honest.
+readonly EXACT_SCALED_LIMIT = 9007199254740992.0
+
+// "1 card", "3 cards"; pass pluralForm for irregular words: "2 dice".
+export isolated function plural(count: long, singular: string, pluralForm: string | none = none): string {
+  return "${count} ${pluralWord(count, singular, pluralForm)}"
+}
+
+// The word alone: "card" for 1 (or -1), otherwise "cards" or pluralForm.
+export isolated function pluralWord(count: long, singular: string, pluralForm: string | none = none): string {
+  if count == 1L || count == -1L {
+    return singular
+  }
+  return pluralForm ?? singular + "s"
+}
+
+// An explicit sign for modifiers: "+3", "+0", "-2".
+export isolated function signed(value: long): string {
+  return if value >= 0L then "+${value}" else "${value}"
+}
+
+// Zero-pads the digits to width, keeping any minus sign in front: "07", "-07".
+export isolated function zeroPad(value: long, width: int): string {
+  if width < 0 {
+    panic("zeroPad width must not be negative")
+  }
+  if value < 0L {
+    digits := if value == -9223372036854775807L - 1L then "9223372036854775808" else string(-value)
+    return "-" + digits.padStart(width, '0')
+  }
+  return string(value).padStart(width, '0')
+}
+
+// Thousands separators: "1,234,567", "-12,000".
+export isolated function formatGrouped(value: long, separator: string = ","): string {
+  text := string(value)
+  start := if value < 0L then 1 else 0
+  let output = text.substring(0, start)
+  for index of start..<text.length {
+    if index > start && (text.length - index) % 3 == 0 {
+      output += separator
+    }
+    output += text.substring(index, index + 1)
+  }
+  return output
+}
+
+// English ordinals: "1st", "2nd", "3rd", "4th", "11th", "22nd".
+export isolated function ordinal(value: long): string {
+  lastTwo := abs(value % 100L)
+  if lastTwo >= 11L && lastTwo <= 13L {
+    return "${value}th"
+  }
+  suffix := case abs(value % 10L) {
+    1L -> "st",
+    2L -> "nd",
+    3L -> "rd",
+    _ -> "th"
+  }
+  return "${value}${suffix}"
+}
+
+// Fixed decimal places, rounding half away from zero: formatFixed(3.14159, 2)
+// is "3.14". decimals must be 0 through 9. Magnitudes too large to scale
+// exactly fall back to string(value).
+export isolated function formatFixed(value: double, decimals: int): string {
+  if decimals < 0 || decimals > 9 {
+    panic("formatFixed decimals must be between 0 and 9")
+  }
+  if isnan(value) {
+    return "nan"
+  }
+  if isinf(value) {
+    return if value < 0.0 then "-inf" else "inf"
+  }
+
+  let scale = 1L
+  for _ of 0..<decimals {
+    scale *= 10L
+  }
+  scaled := round(abs(value) * double(scale))
+  if scaled >= EXACT_SCALED_LIMIT {
+    return string(value)
+  }
+
+  units := long(scaled)
+  sign := if value < 0.0 && units != 0L then "-" else ""
+  whole := string(units \ scale)
+  if decimals == 0 {
+    return sign + whole
+  }
+  return sign + whole + "." + zeroPad(units % scale, decimals)
+}
+
+// A ratio as a percentage: formatPercent(0.125) is "13%",
+// formatPercent(0.125, 1) is "12.5%".
+export isolated function formatPercent(ratio: double, decimals: int = 0): string {
+  return formatFixed(ratio * 100.0, decimals) + "%"
+}

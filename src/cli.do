@@ -2,7 +2,7 @@
 
 import { checkProgram, succeeded } from "./check/check"
 import { BuildOptions, build, emitProgram, load, printDiagnostics } from "./build/build"
-import { execute, fileExists, fullPath, workingDirectory } from "./host/host"
+import { Timings, execute, fileExists, fullPath, workingDirectory } from "./host/host"
 
 readonly USAGE = `usage: inca <check|emit|build|run> <file> [options] [-- program arguments]
 
@@ -15,7 +15,9 @@ options:
   -o <directory>  where generated files go (default: build, beside the file)
   --release       optimize, with layouts that ignore earlier builds
   --compact       lay out every type again without gaps
-  --verbose       list the C files that were compiled`
+  --full          check and emit everything, even if it has not changed
+  --verbose       list the modules that were checked and the C files compiled
+  --timings       show milliseconds spent in each phase`
 
 function main(arguments: string[]): int {
   if arguments.length < 2 { println(USAGE); return if arguments.length == 0 then 0 else 2 }
@@ -26,7 +28,9 @@ function main(arguments: string[]): int {
   let directory = ""
   let release = false
   let compact = false
+  let full = false
   let verbose = false
+  let showTimings = false
   let rest: string[] = []
   let index = 2
   while index < arguments.length {
@@ -38,8 +42,10 @@ function main(arguments: string[]): int {
         directory = arguments[index]
       }
       "--release" -> { release = true }
+      "--full" -> { full = true }
       "--compact" -> { compact = true }
       "--verbose" -> { verbose = true }
+      "--timings" -> { showTimings = true }
       "--" -> { rest = arguments.slice(index + 1, arguments.length); break }
       _ -> { println("Unknown option ${argument}"); return 2 }
     }
@@ -48,8 +54,8 @@ function main(arguments: string[]): int {
   }
 
   entry := fullPath(file)
-  program := load(entry)
   if command == "check" {
+    program := load(entry)
     _ := checkProgram(program)
     printDiagnostics(program)
     return if succeeded(program) then 0 else 1
@@ -57,9 +63,15 @@ function main(arguments: string[]): int {
   parent := entry.substring(0, entry.length - baseName(entry).length)
   // Release and development objects never mix.
   base := if directory == "" then parent + "build" else fullPath(directory)
-  options := BuildOptions { directory: base + (if release then "/release" else "/dev"), release, compact }
-  if command == "emit" { return if emitProgram(program, options) == none then 1 else 0 }
-  report := build(program, options)
+  options := BuildOptions { directory: base + (if release then "/release" else "/dev"), release, compact, full, timings: Timings {} }
+  if command == "emit" {
+    emitted := emitProgram(entry, options) else { return 1 }
+    if verbose { for name of emitted.checked { println("checked ${name}") } }
+    return 0
+  }
+  report := build(entry, options)
+  if showTimings { println("timings ${options.timings.text}") }
+  if verbose { for name of report.checked { println("checked ${name}") } }
   if verbose { for name of report.compiled { println("compiled ${name}") } }
   if !report.ok { return 1 }
   return if command == "run" then execute(report.executable, rest, workingDirectory()) else 0

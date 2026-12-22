@@ -36,12 +36,16 @@ export class ParserIssue {
   span: SourceSpan
 }
 
+export class BodyRange { start: int; end: int; block: bool }
+
 export class Parser {
   readonly source: string
   editorMode: bool = false
   let issues: ParserIssue[] = []
   let tokens: Token[] = []
   let pos: int = 0
+  // Where each function body is in the source, without a leading "=>".
+  bodies: BodyRange[] = []
   private let remainingTypeClosers: int = 0
   private let previousToken: Token | none = none
   let inForIterable: bool = false

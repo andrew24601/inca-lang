@@ -2,7 +2,6 @@ import { Assert as EditorAssert } from "std/assert"
 import { Assert } from "std/assert"
 import { Parser, parse } from "./parser"
 import { Lexer, TokenType } from "./lexer"
-import isolated function codePointToUtf8(value: int): string from "doof_runtime.hpp" as doof::char_to_utf8
 import {
   ArrayType, IntLiteral, LongLiteral, DoubleLiteral, BinaryExpression, CallExpression, Identifier,
   MemberExpression, IndexExpression, UnaryExpression, FunctionDeclaration, ClassDeclaration, ArrayLiteral, Block,
@@ -85,7 +84,7 @@ export function testGenericCloserCursorReportsExtraCloserAtExactOffset(): none {
 }
 
 export function testParsesUnicodeCharacterLiteralsAsCodePoints(): none {
-  program := parse("accent := '" + codePointToUtf8(233) + "'\nface := '" + codePointToUtf8(128578) + "'")
+  program := parse("accent := '" + "é" + "'\nface := '" + "🙂" + "'")
   case program.statements[0] {
     binding: ImmutableBinding -> { case binding.value {
       literal: CharLiteral -> { Assert.equal(int(literal.value), 233, "decoded accent was " + string(int(literal.value))) }

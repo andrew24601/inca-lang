@@ -1,0 +1,75 @@
+parts/points.do ~ level: int = 0 ~ level: float = 0
+parts/events.do ~ second: int = 2 ~ second: int
+parts/points.do ~ grams: int = 0 ~ grams: float = 0
+parts/points.do ~ mark: long = 0L ~ mark: string = "k"
+parts/points.do ~ mark: long = 0L ~ mark: long = 0L; let more: long = 1L; let extra: long = 2L
+parts/points.do ~ x: int; y: int; let tag ~ y: int; x: int; let tag
+parts/points.do ~ let tag: Id = 0; ~ let tag: Id = 0; let late: int = 4;
+parts/points.do ~ let first: int = 1; ~ 
+parts/points.do ~ let last: int = 2 ~ let last: long = 2L
+parts/points.do ~ export struct Point ~ export class Point
+parts/points.do ~ origin(shift: int = 0) ~ origin(shift: int = 0, other: int = 1)
+parts/points.do ~ origin(shift: int = 0) ~ origin(shift: int)
+parts/events.do ~ note: string = "" ~ note: string
+parts/events.do ~ color: Color = .Blue ~ color: Color = .Red; when: int = 3
+parts/events.do ~ export class Loaded ~ export struct Loaded
+parts/shapes.do ~ side: int = 3 ~ private side: int = 3
+parts/shapes.do ~ side: int = 3 ~ side: long = 3
+parts/shapes.do ~ size(): int => 11 ~ sizes(): int => 11
+parts/shapes.do ~ size(): int => 11 ~ size(): int => 12
+parts/shapes.do ~ move(by: int, twice ~ move(by: long, twice
+parts/shapes.do ~ move(by: int, twice ~ private move(by: int, twice
+parts/shapes.do ~ twice: bool = false ~ twice: bool
+parts/shapes.do ~ static HEIGHT = 5 ~ static HEIGHT = 5.5
+parts/shapes.do ~ static HEIGHT = 5 ~ static HEIGHT = "tall"
+parts/shapes.do ~ interface Tagged { tag(): int } ~ interface Tagged { tag(): int; more(): int }
+parts/shapes.do ~ interface Sized { size(): int } ~ interface Sized { size(): long }
+parts/nodes.do ~ export class First { ~ export class Third { tag(): int => 3 }\nexport class First {
+parts/nodes.do ~ export class First { ~ export class Fourth<T> { tag(): int => 4 }\nexport class First {
+parts/nodes.do ~ Second { tag(): int => 2 } ~ Second { tag(): int => 2; more(): int => 1 }
+parts/boxes.do ~ top(): T ~ private top(): T
+parts/boxes.do ~ push(item: T) ~ push(item: T, times: int = 1)
+parts/boxes.do ~ let label: string = "box" ~ let label: string = "crate"; let depth: int = 0
+parts/boxes.do ~ let label: string = "box" ~ private let label: string = "box"
+parts/boxes.do ~ boxed(): Box<int> => Box { value: items.length } ~ boxed(): Box<long> => Box { value: long(items.length) }
+parts/boxes.do ~ class Constant<T> { value: T; ~ class Constant<T> { tag(): int => 5; value: T;
+parts/boxes.do ~ Box<T> => Box { value } ~ Box<T> => Box<T> { value, label: "w" }
+parts/kinds.do ~ Fast = "fast", Slow = "slow" ~ Fast, Slow
+parts/kinds.do ~ Red, Green, Blue ~ Red, Extra, Green, Blue
+parts/kinds.do ~ Red, Green, Blue ~ Green, Blue, Red
+parts/kinds.do ~ Red, Green, Blue ~ Red, Green
+parts/kinds.do ~ Id = int ~ Id = long
+parts/kinds.do ~ Label = Name | none ~ Label = Name | int | none
+parts/kinds.do ~ Name = string ~ Name = int
+parts/kinds.do ~ msg: string, level ~ message: string, level
+parts/kinds.do ~ msg: string, level ~ level: string, msg
+parts/kinds.do ~ Map<A, B[]> ~ Map<A, B>
+parts/kinds.do ~ TITLE = "title" ~ TITLE = 5
+parts/kinds.do ~ TITLE = "title" ~ TITLE = "other"
+parts/kinds.do ~ LIMIT = 10 ~ LIMIT = 11
+parts/index.do ~ Square as Quad ~ Circle as Quad
+parts/index.do ~ export { Mode } ~ 
+users/value.do ~ OWN = TITLE ~ OWN = 3
+users/tuple.do ~ Tuple<Id, Label> ~ Tuple<Label, Id>
+use_shapes.do ~ circle.at().sum() ~ circle.at().x
+use_events.do ~ id of [1, 3] ~ id of [1, 2, 3]
+parts/makers.do ~ start: int, step: int = 2 ~ start: int, step: int = 3
+parts/makers.do ~ start: int, step: int = 2 ~ start: long, step: int = 2
+parts/makers.do ~ start: int, step: int = 2 ~ begin: int, step: int = 2
+parts/makers.do ~ static constructor(start: int ~ static create(start: int
+parts/makers.do ~ static constructor(start: int ~ private static constructor(start: int
+parts/makers.do ~ let unit: string = "m" ~ let unit: string = "m"; let more: int = 1
+parts/makers.do ~ Result<Checked, string> { ~ Result<Checked, int> {
+parts/makers.do ~ static constructor(text: string): ~ static build(text: string):
+parts/makers.do ~ first: T, copies: int = 1 ~ first: T, copies: int = 2
+parts/makers.do ~ static constructor(first: T ~ static filled(first: T
+parts/makers.do ~ value(): int => at ~ value(): long => long(at)
+parts/makers.do ~ value(): int => at ~ worth(): int => at
+parts/makers.do ~ end: int = 4 ~ end: int = 5
+parts/makers.do ~ origin: SourceLocation = @caller ~ origin: SourceLocation = SourceLocation { fileName: "f", line: 9 }
+parts/makers.do ~ origin: SourceLocation = @caller ~ origin: SourceLocation
+parts/makers.do ~ place: SourceLocation = @caller ~ place: SourceLocation = SourceLocation { fileName: "f", line: 9 }
+parts/makers.do ~ place: SourceLocation = @caller ~ place: SourceLocation
+users/placed.do ~ export function placed ~ \nexport function placed
+users/library.do ~ abs(-3) ~ abs(-3L)
+users/library.do ~ floor(1.5) ~ floor(1.5f)

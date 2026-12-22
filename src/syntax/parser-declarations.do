@@ -1,5 +1,6 @@
 // Declaration and import/export parsing for the Doof parser.
 
+import { BodyRange } from "./parser"
 import type { Parser } from "./parser"
 import { TokenType, isNumericLiteral } from "./lexer"
 import {
@@ -144,7 +145,7 @@ function parseFunctionAfterName(parser: Parser, start: AstLocation, name: string
 // does not try to represent this choice as a native conditional expression.
 function parseFunctionBody(parser: Parser): Expression | Block {
   if parser.check(TokenType.Arrow) { return parseExpressionBody(parser) }
-  return parser.parseBlock()
+  return parseBodyBlock(parser)
 }
 
 // A native method either implements itself in Doof or ends without a body.
@@ -159,9 +160,18 @@ function bodylessBlock(parser: Parser, start: AstLocation): Block {
   return Block { kind: "block", statements: [], span: parser.span(start) }
 }
 
+function parseBodyBlock(parser: Parser): Block {
+  start := parser.location()
+  block := parser.parseBlock()
+  parser.bodies.push(BodyRange { start: start.offset, end: parser.previousEnd().offset, block: true })
+  return block
+}
+
 function parseExpressionBody(parser: Parser): Expression {
   parser.expect(TokenType.Arrow)
+  start := parser.location()
   value := parser.parseExpression()
+  parser.bodies.push(BodyRange { start: start.offset, end: parser.previousEnd().offset, block: false })
   parser.consumeSemicolon()
   return value
 }
@@ -247,7 +257,7 @@ export function parseClass(parser: Parser, exported: bool, private_: bool): Stat
     } else if parser.check(TokenType.Destructor) {
       if destructor_ != none { parser.fail("A class may declare at most one destructor") }
       parser.advance()
-      destructor_ = parser.parseBlock()
+      destructor_ = parseBodyBlock(parser)
     } else if parser.match(TokenType.Static) {
       if checkAheadMethod(parser, 0) {
         methods.push(parseMethod(parser, true, false, false))

@@ -1,0 +1,66 @@
+import { ParsingError } from "./types"
+export { ParsingError } from "./types"
+
+import isolated function integer(text: string, radix: int, least: long, most: long): long from "numbers.h" as inca_parse_integer
+import isolated function real(text: string, finite: bool): double from "numbers.h" as inca_parse_double
+import isolated function realFloat(text: string, finite: bool): float from "numbers.h" as inca_parse_float
+// 0 if the last call succeeded.
+import isolated function status(): int from "numbers.h" as inca_parse_status
+
+readonly MOST_INT = 2147483647L
+readonly MOST_LONG = 9223372036854775807L
+
+function problem(): ParsingError => case status() {
+  2 -> ParsingError.Overflow
+  3 -> ParsingError.Underflow
+  4 -> ParsingError.EmptyInput
+  5 -> ParsingError.InvalidRadix
+  6 -> ParsingError.NonFinite
+  _ -> ParsingError.InvalidFormat
+}
+
+export isolated function parseBool(value: string): Result<bool, ParsingError> {
+  if value == "true" { return Success(true) }
+  if value == "false" { return Success(false) }
+  return Failure(if value == "" then ParsingError.EmptyInput else ParsingError.InvalidFormat)
+}
+
+export isolated function parseByte(value: string): Result<byte, ParsingError> => parseByteRadix(value, 10)
+export isolated function parseInt(value: string): Result<int, ParsingError> => parseIntRadix(value, 10)
+export isolated function parseLong(value: string): Result<long, ParsingError> => parseLongRadix(value, 10)
+
+export isolated function parseByteRadix(value: string, radix: int): Result<byte, ParsingError> {
+  number := integer(value, radix, 0L, 255L)
+  if status() != 0 { return Failure(problem()) }
+  return Success(byte(number))
+}
+
+export isolated function parseIntRadix(value: string, radix: int): Result<int, ParsingError> {
+  number := integer(value, radix, -MOST_INT - 1L, MOST_INT)
+  if status() != 0 { return Failure(problem()) }
+  return Success(int(number))
+}
+
+export isolated function parseLongRadix(value: string, radix: int): Result<long, ParsingError> {
+  number := integer(value, radix, -MOST_LONG - 1L, MOST_LONG)
+  if status() != 0 { return Failure(problem()) }
+  return Success(number)
+}
+
+export isolated function parseFloat(value: string): Result<float, ParsingError> => floatFrom(value, false)
+export isolated function parseDouble(value: string): Result<double, ParsingError> => doubleFrom(value, false)
+// These also reject infinities and NaN.
+export isolated function parseFiniteFloat(value: string): Result<float, ParsingError> => floatFrom(value, true)
+export isolated function parseFiniteDouble(value: string): Result<double, ParsingError> => doubleFrom(value, true)
+
+function floatFrom(value: string, finite: bool): Result<float, ParsingError> {
+  number := realFloat(value, finite)
+  if status() != 0 { return Failure(problem()) }
+  return Success(number)
+}
+
+function doubleFrom(value: string, finite: bool): Result<double, ParsingError> {
+  number := real(value, finite)
+  if status() != 0 { return Failure(problem()) }
+  return Success(number)
+}

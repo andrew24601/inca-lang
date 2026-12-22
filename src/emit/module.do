@@ -1,16 +1,17 @@
 // Emits one module's C file and its private header, and the program entry.
 
-import { CheckedDefault, CheckedFunction, CheckedModule } from "../check/tree"
+import { InterfaceInfo } from "../check/program"
+import { CheckedDefault, CheckedFunction, CheckedModule, Step } from "../check/tree"
 import { isCompileTime } from "../check/initializers"
 import { Program } from "../check/program"
-import { Type } from "../check/types"
+import { Type, hasText, isTuple, withoutPaths } from "../check/types"
 import { Declarations, ValueType } from "../facts/declarations"
 import { Facts } from "../facts/facts"
 import { LayoutStore } from "../layout/layout"
-import { BodyEmitter } from "./body"
-import { declarator, emitHeader, prototype } from "./header"
+import { BodyEmitter, emitBody, functionText } from "./body"
+import { declarator, emitHeader, prototype, valueSpelling } from "./header"
 import { fieldName, globalName, helperName } from "./names"
-import { Support, argumentPrototype, enumPrototype, quoted, structPrototype } from "./support"
+import { Support, argumentPrototype, enumPrototype, interfaceTest, quoted, structPrototype } from "./support"
 import { storage } from "./values"
 
 export class ModuleOutput {
@@ -30,6 +31,7 @@ export function emitModule(program: Program, declarations: Declarations, store: 
   }
   for function_ of checked.functions { text += emitFunction(support, function_, checked.paramDefaults.get(function_.key) ?? noDefaults()) }
   text += globals(support, checked)
+  if !checked.instance { text += lifetime(support, checked) }
 
   name := fileName(checked.path)
   let source = "#include \"${name}.h\"\n\n#define INCA_FILE ${quoted(checked.file.substring(1))}\n"
@@ -38,26 +40,15 @@ export function emitModule(program: Program, declarations: Declarations, store: 
 }
 
 function noDefaults(): CheckedDefault[] => []
+function noSteps(): Step[] => []
 
-export function fileName(path: string): string => globalName(path).substring(2)
-
-function functionText(prototype_: string, lines: string[]): string {
-  let text = "\n${prototype_} {\n"
-  for line of lines { text += "  ${line}\n" }
-  return text + "}\n"
-}
-
-// Struct locals that turn out to be changed in place need their own copy, so
-// emission repeats until it knows them all.
-function emitBody(support: Support, result: ValueType | none, write: (body: BodyEmitter): string): string {
-  let mutated: Set<int> = []
-  while true {
-    body := BodyEmitter { support, result, mutated }
-    prototype_ := write(body)
-    let complete = true
-    for id of body.found { if !mutated.has(id) { mutated.add(id); complete = false } }
-    if complete { return functionText(prototype_, body.lines) }
-  }
+// File systems limit names to 255 bytes, which nested type arguments can pass.
+export function fileName(path: string): string {
+  name := globalName(path).substring(2)
+  if name.length < 180 { return name }
+  let hash = 7L
+  for index of 0..<name.length { hash = (hash * 257L + long(int(name[index]))) % 1000000007L }
+  return "${name.substring(0, 160)}_9${hash}"
 }
 
 function emitFunction(support: Support, function_: CheckedFunction, defaults: CheckedDefault[]): string {
@@ -88,27 +79,41 @@ function typeHelpers(support: Support, type_: Type, checked: CheckedModule): str
   support.facts.whole(key)
   let text = ""
   let retains: string[] = []
-  let releases: string[] = []
+  let owned: string[] = []
   owner := if type_.kind == .Class then "self->" else "value->"
   for field of support.program.classes.get(key)!.fields {
     place := owner + fieldName(field.name)
     stored := storage(field.type_)!
     if support.owns(stored) {
       retains.push(support.retain(stored, place))
-      releases.push(support.release(stored, place))
+      owned.push(support.release(stored, place))
     }
   }
+  let releases = owned
+  hashed := type_.kind == .Struct && support.program.hashable(type_)
+  printed := isTuple(type_) && hasText(type_)
   for what of (if type_.kind == .Class then ["new", "defaults"] else ["defaults", "retain", "release", "equals"]) { _ := support.structHelper(key, what) }
 
   if type_.kind == .Class {
     let drop = "NULL"
+    destructor_ := checked.destructors.get(key) ?? noSteps()
+    if checked.destructors.has(key) {
+      text += emitBody(support, none, (body) => {
+        body.scopes.push([])
+        body.steps(destructor_)
+        body.finish()
+        return "static void ${helperName(key, "destructor")}(${name} *self)"
+      })
+      releases = [helperName(key, "destructor") + "(self);"]
+      for line of owned { releases.push(line) }
+    }
     if releases.length > 0 {
       drop = helperName(key, "drop")
       let lines: string[] = ["${name} *self = object;"]
       for line of releases { lines.push(line) }
       text += functionText("static void ${drop}(void *object)", lines)
     }
-    text += "\nstatic const inca_type ${helperName(key, "type")} = {${quoted(key.substring(key.indexOf(":") + 1))}, ${drop}};\n"
+    text += "\nconst inca_type ${support.typeSymbol(key)} = {${quoted(withoutPaths(key))}, ${drop}};\n"
     text += functionText(structPrototype(key, "new"), ["return inca_new(&${helperName(key, "type")}, sizeof(${name}));"])
   } else {
     text += functionText(structPrototype(key, "retain"), retains)
@@ -120,6 +125,25 @@ function typeHelpers(support: Support, type_: Type, checked: CheckedModule): str
     }
     tests.push("return true;")
     text += functionText(structPrototype(key, "equals"), tests)
+    if hashed {
+      _ := support.structHelper(key, "hash")
+      let lines = ["uint64_t hash = 0;"]
+      for field of support.program.classes.get(key)!.fields { lines.push("hash = inca_hash_mix(hash, ${support.hash(field.type_, "value->" + fieldName(field.name))});") }
+      lines.push("return hash;")
+      text += functionText(structPrototype(key, "hash"), lines)
+    }
+    if printed {
+      _ := support.structHelper(key, "text")
+      let lines = ["inca_string *text = inca_text_string(${support.literal("(")});"]
+      let separator = ""
+      for field of support.program.classes.get(key)!.fields {
+        if separator != "" { lines.push("text = inca_append(text, ${support.literal(separator)});") }
+        separator = ", "
+        lines.push("{ inca_string *part = ${support.text(field.type_, "value->" + fieldName(field.name))}; text = inca_append(text, part); INCA_RELEASE(part); }")
+      }
+      lines.push("return inca_append(text, ${support.literal(")")});")
+      text += functionText(structPrototype(key, "text"), lines)
+    }
   }
   return text + emitBody(support, none, (body) => {
     body.scopes.push([])
@@ -146,17 +170,29 @@ function enumHelpers(support: Support, type_: Type): string {
     lines.push("}")
     lines.push("inca_panic(INCA_FILE, 0, \"Invalid enum value\");")
   }
+  // Names and texts are few, so these compare with each in turn.
+  let byName: string[] = []
+  let byValue: string[] = []
+  for index of 0..<info.declaration.variants.length {
+    variant := info.declaration.variants[index].name
+    found := " { *variant = ${globalName("${key}.${variant}")}; return true; }"
+    value := info.values[index]
+    byName.push("if (inca_equal(given, ${support.literal(variant)}))" + found)
+    byValue.push("if (${if info.texts then "inca_equal(given, ${support.literal(value)})" else "given == ${value}"})" + found)
+  }
+  for lines of [byName, byValue] { lines.push("return false;") }
+  _ := support.enumHelper(key, "fromName")
+  _ := support.enumHelper(key, "fromValue")
   _ := support.enumHelper(key, "name")
   _ := support.enumHelper(key, "value")
-  return functionText(enumPrototype(key, "name", true), names) + functionText(enumPrototype(key, "value", info.texts), values)
+  return functionText(enumPrototype(key, "fromName", true), byName) + functionText(enumPrototype(key, "fromValue", info.texts), byValue) +
+    functionText(enumPrototype(key, "name", true), names) + functionText(enumPrototype(key, "value", info.texts), values)
 }
 
 // ---- Module values ---------------------------------------------------------
 
 function globals(support: Support, checked: CheckedModule): string {
   let text = if checked.globals.length > 0 then "\n" else ""
-  // Last initialized, first released.
-  let releases: string[] = []
   for global of checked.globals {
     type_ := storage(global.type_)!
     support.facts.global(global.key)
@@ -164,6 +200,14 @@ function globals(support: Support, checked: CheckedModule): string {
     if isCompileTime(global.value) { value = " = " + BodyEmitter { support }.emit(global.value).code }
     text += "${declarator(type_, globalName(global.key))}${value};\n"
   }
+  return text
+}
+
+// The functions that set up a module's values and release them.
+function lifetime(support: Support, checked: CheckedModule): string {
+  let text = ""
+  // Last initialized, first released.
+  let releases: string[] = []
   let index = checked.globals.length - 1
   while index >= 0 {
     global := checked.globals[index]
@@ -182,6 +226,73 @@ function globals(support: Support, checked: CheckedModule): string {
     return init
   })
   return text + functionText(fini, releases)
+}
+
+// ---- Interfaces ------------------------------------------------------------
+
+// Calls through an interface land here and go on to the object's class. Only
+// this file depends on which classes there are.
+export function emitInterface(program: Program, declarations: Declarations, store: LayoutStore, interface_: InterfaceInfo): ModuleOutput {
+  facts := Facts { declarations, store }
+  support := Support { program, facts }
+  key := interface_.type_.key
+  implementors := facts.implementors(key)
+  let text = ""
+
+  let tests: string[] = []
+  for implementor of implementors { tests.push("if (object->type == &${support.typeSymbol(implementor)}) return true;") }
+  tests.push("(void)object;")
+  tests.push("return false;")
+  facts.helper(interfaceTest(key))
+  text += functionText(interfaceTest(key), tests)
+
+  for field of interface_.fields {
+    type_ := storage(field.type_) else { continue }
+    read := (class_: string): string => {
+      own := program.classes.get(class_)!.field(field.name)!
+      _ := facts.field(class_, field.name)
+      place := "((${globalName(class_)} *)self)->${fieldName(field.name)}"
+      value := if own.type_.is_(field.type_) then place else "(${valueSpelling(type_)})${place}"
+      retained := support.retain(type_, if type_.holdsStruct() then "(*out)" else "value")
+      return if type_.holdsStruct() then "{ *out = ${value}; ${retained} return; }" else "{ ${declarator(type_, "value")} = ${value}; ${retained} return value; }"
+    }
+    text += dispatcher(support, "${key}.${field.name}.get", implementors, read)
+    if field.mutable {
+      text += dispatcher(support, "${key}.${field.name}.set", implementors, (class_) => {
+        _ := facts.field(class_, field.name)
+        place := "((${globalName(class_)} *)self)->${fieldName(field.name)}"
+        given := if type_.holdsStruct() then "*a0" else "a0"
+        return "{ ${declarator(type_, "value")} = ${given}; ${declarator(type_, "old")} = ${place}; ${support.retain(type_, "value")} ${place} = value; ${support.release(type_, "old")} return; }"
+      })
+    }
+  }
+  for method of interface_.methods {
+    declaration := declarations.functions.get(method.key)!
+    let list = if declaration.result != none && declaration.result!.holdsStruct() then "out, " else ""
+    let rest = ""
+    for index of 0..<declaration.params.length { rest += ", a${index}" }
+    text += dispatcher(support, method.key, implementors, (class_) => {
+      own := facts.function_("${class_}.${method.name}")!
+      call := "${globalName(own.key)}(${list}(${globalName(class_)} *)self${rest})"
+      if declaration.result == none || declaration.result!.holdsStruct() { return "{ ${call}; return; }" }
+      return "return (${valueSpelling(declaration.result!)})${call};"
+    })
+  }
+  name := fileName(key)
+  source := "#include \"${name}.h\"\n${if support.data == "" then "" else "\n" + support.data}${text}"
+  return ModuleOutput { name, header: emitHeader(facts), source, facts }
+}
+
+function dispatcher(support: Support, key: string, implementors: string[], arm: (class_: string): string): string {
+  declaration := support.facts.function_(key)!
+  let names: string[] = []
+  let lines: string[] = []
+  for index of 0..<declaration.params.length { names.push("a${index}") }
+  for class_ of implementors { lines.push("if (self->type == &${support.typeSymbol(class_)}) ${arm(class_)}") }
+  for name of names { lines.push("(void)${name};") }
+  // Every class that can get here is listed above.
+  lines.push("inca_panic(self->type->name, 0, \"No implementation\");")
+  return functionText(prototype(declaration, names), lines)
 }
 
 // ---- Program entry ---------------------------------------------------------
