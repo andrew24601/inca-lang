@@ -3,7 +3,9 @@ import { environment, makeDirectory, readFile, writeIfChanged } from "../host/ho
 import { FinishedUnit, SavedSource, forgetState, readState, writeState } from "./state"
 
 function directory(name: string): string {
-  path := "${environment("TMPDIR")}/inca-state-test-${name}"
+  // Linux seldom sets it.
+  temporary := environment("TMPDIR")
+  path := "${if temporary == "" then "/tmp" else temporary}/inca-state-test-${name}"
   makeDirectory(path)
   return path
 }

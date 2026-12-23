@@ -23,6 +23,8 @@ one() {
   name=$1
   source="tests/samples/$name/main.do"
   expected "$name" >"$work/$name.expected"
+  # Caught panics abandon objects, which the leak sanitizer that Linux has reports.
+  case $name in async|completion|panics) export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0" ;; esac
   status=0
   run_checked "$source" "$work/inca-$name" >"$work/$name.actual" 2>"$work/$name.errors" || status=$?
   echo "exit $status" >>"$work/$name.actual"

@@ -8,7 +8,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/inca-runtime.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 compile() {
   ${CC:-clang} -std=c11 -g -Wall -Wextra -Werror -fwrapv -fno-strict-aliasing "-fsanitize=$1" \
-    -I"$root/runtime" "$root/tests/runtime_test.c" "$root/runtime/inca.c" -o "$work/$2" -pthread
+    -I"$root/runtime" "$root/tests/runtime_test.c" "$root/runtime/inca.c" -o "$work/$2" -lm -pthread
 }
 compile address,undefined memory & first=$!
 compile thread threads

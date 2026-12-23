@@ -43,7 +43,12 @@ locking() {
 }
 if [ "${1:-}" = --doof ]; then with=doof; shift; fi
 if [ "${1:-}" = --one ]; then
-  with=$2; name=$3; work="${INCA_WORK:-$root/build/std-tests}/$name"
+  with=$2; name=$3
+  case "$(uname) $name" in
+    Darwin*) ;;
+    *" image"|*" game"*) echo "skipped: $name needs macOS or iOS"; exit ;;
+  esac
+  work="${INCA_WORK:-$root/build/std-tests}/$name"
   # The tests write into build/tests of the directory they run in.
   mkdir -p "$work/build/tests"
   compiler=${INCA_COMPILER:-$root/build/inca}
@@ -60,6 +65,8 @@ if [ "${1:-}" = --one ]; then
   } >"$work/main.do"
   cd "$work"
   export INCA_CFLAGS="-g -Wall -Wextra -Werror -Wno-unused -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+  # Its caught panics abandon objects, which the leak sanitizer that Linux has reports.
+  [ "$name" != assert ] || export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0"
   status=0
   if [ "$with" = doof ]; then doof run "$work/main.do" -o "$work/doof" >"$work/out" 2>"$work/err" || status=$?
   else run_checked "$work/main.do" "$work/inca" >"$work/out" 2>"$work/err" || status=$?; fi

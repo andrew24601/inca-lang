@@ -67,15 +67,17 @@ said=$("$work/new/inca" --version 2>/dev/null) || fail "$source/inca does not ru
 version=${said#inca }
 case "$version" in ''|.|..|*[!A-Za-z0-9._-]*) fail "unexpected version \"$said\"" ;; esac
 
-# Switch to it with links that are each replaced at once.
+# Switch to it with links that are each replaced at once. Without its option, mv
+# would follow the old link and put the new one in the directory it leads to.
+replace() { if [ "$(uname -s)" = Darwin ]; then mv -fh "$1" "$2"; else mv -fT "$1" "$2"; fi; }
 target="$home/versions/$version"
 rm -rf "$work/old"
 [ ! -e "$target" ] || mv "$target" "$work/old"
 mv "$work/new" "$target"
 ln -s "versions/$version" "$work/current"
-mv -fh "$work/current" "$home/current"
+replace "$work/current" "$home/current"
 ln -s ../current/inca "$work/inca"
-mv -fh "$work/inca" "$home/bin/inca"
+replace "$work/inca" "$home/bin/inca"
 
 [ "$("$home/bin/inca" --version)" = "$said" ] || fail "$home/bin/inca does not run"
 echo "Installed inca $version in $target"

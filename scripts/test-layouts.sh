@@ -13,9 +13,13 @@ cd "$root"
 "${INCA_COMPILER:-build/inca}" run tests/layout-probe/main.do -o "$root/build/layout-probe" -- "$work/c"
 cd "$work/c"
 
-# The asserts in each header check offsets and sizes for the target CPU.
-for target in arm64-apple-macos13 x86_64-apple-macos13; do
-  ls ./*.c | xargs -P "$jobs" -n 8 "$cc" $flags -target "$target" -fsyntax-only
+# The asserts in each header check offsets and sizes for the target CPU. Only
+# macOS has the headers of both; elsewhere it is this computer's.
+targets="arm64-apple-macos13 x86_64-apple-macos13"
+[ "$(uname)" = Darwin ] || targets=$(uname -m)
+for target in $targets; do
+  option="-target $target"; [ "$(uname)" = Darwin ] || option=
+  ls ./*.c | xargs -P "$jobs" -n 8 "$cc" $flags $option -fsyntax-only
   echo "$target: $(ls ./*.c | wc -l | tr -d ' ') files match their layouts"
 done
 
