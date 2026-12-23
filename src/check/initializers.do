@@ -5,7 +5,7 @@
 
 import { GlobalInfo, Program } from "./program"
 import {
-  ArrayValue, AsOptional, BinaryNode, CheckedDefault, CheckedModule, Construct, Convert, EnumValue, GlobalValue, JoinText,
+  ArrayValue, AsOptional, BinaryNode, CheckedDefault, CheckedModule, Construct, Convert, EnumValue, EnumValues, GlobalValue, JoinText,
   MakeResult, Node, NoneValue, ScalarLiteral, TextLiteral, UnaryNode, Recast, Widen, LambdaNode, MapValue,
 } from "./tree"
 
@@ -38,7 +38,7 @@ class Rules {
   visiting: string[]
 
   literal(node: Node): bool => case node {
-    n: ScalarLiteral | TextLiteral | EnumValue | NoneValue -> true
+    n: ScalarLiteral | TextLiteral | EnumValue | EnumValues | NoneValue -> true
     n: GlobalValue -> constants.has(n.key)
     n: UnaryNode -> literal(n.operand)
     n: BinaryNode -> literal(n.left) && literal(n.right)

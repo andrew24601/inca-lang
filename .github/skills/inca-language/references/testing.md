@@ -37,7 +37,7 @@ Assert.fail(message)
 
 `assert(condition, message)` is built in.
 
-Checking for a failure (there is no `is` operator and no `as` on a `Result`):
+Checking for a failure (there is no `is` operator):
 
 ```inca
 case parse("bad") {

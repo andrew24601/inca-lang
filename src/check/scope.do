@@ -2,12 +2,22 @@
 
 import { SourceSpan, TypeAnnotation } from "../syntax/ast"
 import { Bindings, ClassInfo, Module, Program } from "./program"
-import { Local, Node, ScalarLiteral } from "./tree"
+import { Local, Node, ScalarLiteral, Yield } from "./tree"
 import { Type, simple, typeName } from "./types"
 
 export class LoopScope {
   id: int
   label: string | none
+}
+
+// A block that gives a value with `yield`.
+export class YieldScope {
+  // What the values are probably to be.
+  let hint: Type | none
+  // How many loops are around it. It cannot leave those.
+  loops: int
+  yields: Yield[] = []
+  spans: SourceSpan[] = []
 }
 
 export class Body {
@@ -31,6 +41,7 @@ export class Body {
   // Innermost last.
   scopes: Map<string, Local>[] = []
   loops: LoopScope[] = []
+  yielding: YieldScope[] = []
   let nextId: int = 0
 
   error(span: SourceSpan, message: string): none { program.error(module, span, message) }

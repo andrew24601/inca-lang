@@ -259,7 +259,7 @@ export function testAsync(): none {
   Assert.equal(promiseErrors("isolated function f(): int => 1\nfunction main(): none { p: Promise<int> := async f(); n := p.get()! + 1 }"), "")
   Assert.equal(promiseErrors("isolated function f(): none { }\nfunction main(): none { p: Promise<none> := async f() }"), "")
   Assert.equal(promiseErrors("function main(): none { p := async { return 1 } }"), "1: An async block ends with \"yield\", not \"return\"")
-  Assert.equal(promiseErrors("function main(): none { yield 1 }"), "1: \"yield\" is only supported in an async block")
+  Assert.equal(promiseErrors("function main(): none { yield 1 }"), "1: \"yield\" is only allowed in an async block, or a block that is a case value")
   Assert.equal(promiseErrors("function main(): none { p: Promise<int> := async { yield 1 } }"), "")
   Assert.equal(promiseErrors("function main(): none { p: Promise<none> := async { x := 1 } }"), "")
   Assert.equal(promiseErrors("function main(): none { p := async { if 1 == 2 { yield 1 } } }"), "1: This async block can end without yielding a value")
@@ -431,6 +431,35 @@ export function testGenericsThatNeverSettle(): none {
   Assert.equal(errors("class A<T> { next: A<A<T>> | none = none }\nfunction main(): none { a := A<int> {} }"), "1: " + said("A"))
   Assert.equal(errors("class A<T> { next: A<A<T>> | none = none }\nclass B { a: A<int> | none = none }\nfunction main(): none { }"), "1: " + said("A"))
   Assert.equal(errors("interface I<T> { next(): I<I<T>> }\nfunction f(i: I<int>): none { }\nfunction main(): none { }"), "1: " + said("I"))
+}
+
+export function testBlocksAsCaseValues(): none {
+  within := (block: string): string => errors("function f(n: int): Result<int, string> => Success(n)\nfunction g(n: int): Result<int, string> {\n for i of 0..1 { x: int := case n { 0 -> { " + block + " }, _ -> 1 } }\n return Success(1) }\nfunction main(): none { }")
+  Assert.equal(within("if n == 0 { yield 2 }; yield 3"), "")
+  Assert.equal(within("panic(\"no\")"), "")
+  Assert.equal(within("for j of 0..1 { if j == 1 { break } }; yield 3"), "")
+  Assert.equal(within("h := (): int => { return 4 }; yield h()"), "")
+  Assert.equal(within("if n == 0 { yield 2 }"), "3: This block can end without yielding a value")
+  Assert.equal(within("yield \"s\""), "3: No common type for string and int; add a type annotation")
+  Assert.equal(within("return Success(1)"), "3: A block that is a case value ends with \"yield\", not \"return\"")
+  Assert.equal(within("break"), "3: \"break\" cannot leave a block that is a case value")
+  Assert.equal(within("continue"), "3: \"continue\" cannot leave a block that is a case value")
+  Assert.equal(within("try f(1); yield 2"), "3: \"try\" cannot leave a block that is a case value")
+  Assert.equal(inMain("x := case 1 { 0 -> { yield 1 }, _ -> { yield \"s\" } }"), "1: No common type for int and string; add a type annotation")
+}
+
+export function testCastsOfResults(): none {
+  with_ := (body: string): string => errors("function f(): Result<int | string, bool> => Success(1)\nfunction g(): Result<none, string> => Success()\nfunction main(): none { " + body + " }")
+  Assert.equal(with_("x: Result<string, bool | string> := f() as string"), "")
+  Assert.equal(with_("x: Result<string, string> := f() as string"), "3: Expected Result<string, string>, got Result<string, bool | string>")
+  Assert.equal(with_("x := f() as char"), "3: int | string is never char")
+  Assert.equal(with_("x := g() as int"), "3: none is never int")
+}
+
+export function testEnumValues(): none {
+  Assert.equal(errors("enum E { A, B }\nreadonly ALL = E.values()\nfunction main(): none { x: readonly E[] := E.values() }"), "")
+  Assert.equal(errors("enum E { A, B }\nfunction main(): none { x := E.values(1) }"), "2: \"values\" takes 0 arguments, got 1")
+  Assert.equal(errors("enum E { A, B }\nfunction main(): none { x := E.values }"), "2: E has no variant \"values\"")
 }
 
 export function testResultsHaveNoValueYet(): none {

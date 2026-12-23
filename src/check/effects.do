@@ -9,8 +9,8 @@ import { SourceSpan } from "../syntax/ast"
 import { SEPARATOR } from "./program"
 import {
   CheckedDefault, CheckedModule, Clause, Construct, Declare, LambdaNode, Node, PatternTest, ProgramCall, Step,
-  ArrayFind, ArrayPop, ArrayPush, ArraySort, ArrayValue, AsOptional, Assign, BinaryNode, BlockValue, CaseStep, CaseValue, CatchPanic, Chain,
-  Choice, Coalesce, Convert, EnumLookup, EnumValue, Equality, Evaluate, FieldValue, ForArray, ForMap, ForRange, GlobalValue, Group, Guard,
+  ArrayFind, ArrayPop, ArrayPush, ArraySort, ArrayValue, AsOptional, Assign, BinaryNode, BlockValue, YieldBlock, Yield, CaseStep, CaseValue, CatchPanic, Chain,
+  Choice, Coalesce, Convert, EnumLookup, EnumValue, EnumValues, Equality, Evaluate, FieldValue, ForArray, ForMap, ForRange, GlobalValue, Group, Guard,
   If, IndexValue, IsAbsent, JoinText, Leave, LocalValue, MakeResult, MakeWeak, MapCall, MapValue, NoneValue, NumberFits, PanicCall,
   PayloadValue, RangeBound, RangeValue, ReadWeak, Recast, Return, RuntimeCall, ScalarLiteral, ShortCircuit, TextLiteral, ThisValue, ToText,
   UnaryNode, Unwrap, Update, ValueCall, While, Widen,
@@ -137,7 +137,7 @@ class Collector {
 
   node(value: Node): none {
     case value {
-      _: ScalarLiteral | TextLiteral | NoneValue | EnumValue | LocalValue | ThisValue -> { }
+      _: ScalarLiteral | TextLiteral | NoneValue | EnumValue | EnumValues | LocalValue | ThisValue -> { }
       n: GlobalValue -> { use(TOUCHES + n.key, n.line) }
       n: FieldValue -> { node(n.object) }
       n: IndexValue -> { node(n.object); node(n.index) }
@@ -190,6 +190,7 @@ class Collector {
       n: MakeWeak -> { node(n.value) }
       n: ReadWeak -> { node(n.value) }
       n: BlockValue -> { steps(n.steps); node(n.value) }
+      n: YieldBlock -> { steps(n.steps) }
       // Whoever makes a function answers for what it does.
       n: LambdaNode -> {
         for capture of n.captures { maybe(capture.value) }
@@ -217,6 +218,7 @@ class Collector {
       s: ForMap -> { node(s.map); steps(s.body); steps(s.then_) }
       s: Return -> { maybe(s.value) }
       _: Leave -> { }
+      s: Yield -> { node(s.value) }
       s: Group -> { steps(s.body) }
     }
   }

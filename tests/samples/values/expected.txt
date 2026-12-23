@@ -1,0 +1,28 @@
+Mars 4
+Earth 3
+Venus 2
+3 Earth high
+Venus
+3 2
+<zero>
+<small 0>
+<small 6 even>
+<small 10>
+<big 6>
+1 2.5 3
+none some 3
+0 9
+7 seven
+ax+z ay2+z apz aqz
+9 4
+a13 21
+10 -1 4
+failed true
+failed Union narrowing failed
+ok five
+gone
+Nullable narrowing failed
+found
+1
+no score
+exit 0

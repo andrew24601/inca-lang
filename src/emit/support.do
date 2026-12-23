@@ -323,7 +323,8 @@ export function structPrototype(key: string, what: string): string {
 export function interfaceTest(key: string): string => "bool ${helperName(key, "is")}(const inca_object *object)"
 
 export function enumPrototype(key: string, what: string, text: bool): string =>
-  if what.startsWith("from") then "bool ${helperName(key, what)}(${if text then "const inca_string *" else "int32_t "}given, int32_t *variant)"
+  if what == "values" then "inca_array *${helperName(key, what)}(void)"
+  else if what.startsWith("from") then "bool ${helperName(key, what)}(${if text then "const inca_string *" else "int32_t "}given, int32_t *variant)"
   else (if text then "inca_string *" else "int32_t ") + "${helperName(key, what)}(int32_t variant)"
 
 // Structs are returned through a pointer, as from any other function.

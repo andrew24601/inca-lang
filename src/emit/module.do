@@ -183,11 +183,15 @@ function enumHelpers(support: Support, type_: Type): string {
     byValue.push("if (${if info.texts then "inca_equal(given, ${support.literal(value)})" else "given == ${value}"})" + found)
   }
   for lines of [byName, byValue] { lines.push("return false;") }
+  let variants = ""
+  for variant of info.declaration.variants { variants += (if variants == "" then "" else ", ") + globalName("${key}.${variant.name}") }
+  all := ["return inca_array_of(${support.element(type_)}, (int32_t[]){${variants}}, ${info.declaration.variants.length});"]
+  _ := support.enumHelper(key, "values")
   _ := support.enumHelper(key, "fromName")
   _ := support.enumHelper(key, "fromValue")
   _ := support.enumHelper(key, "name")
   _ := support.enumHelper(key, "value")
-  return functionText(enumPrototype(key, "fromName", true), byName) + functionText(enumPrototype(key, "fromValue", info.texts), byValue) +
+  return functionText(enumPrototype(key, "values", false), all) + functionText(enumPrototype(key, "fromName", true), byName) + functionText(enumPrototype(key, "fromValue", info.texts), byValue) +
     functionText(enumPrototype(key, "name", true), names) + functionText(enumPrototype(key, "value", info.texts), values)
 }
 

@@ -20,7 +20,7 @@ import { Unit } from "./units"
 import {
   Assign, BlockValue, ForMap, MapCall, ProgramCall, Recast, ThisValue, CaseArmStep, CaseStep, CheckedDefault, CheckedFunction, CheckedGlobal, CheckedModule, Clause,
   Declare, Evaluate, FieldValue, ForArray, ForRange, GlobalValue, Group, Guard, If, IndexValue, Leave, Local, LocalValue,
-  IsAbsent, MakeResult, Node, NoneValue, PayloadValue, Return, Step, ToText, Update, While,
+  IsAbsent, MakeResult, Node, NoneValue, PayloadValue, Return, Step, ToText, Update, While, Yield,
 } from "./tree"
 import { Type, arrayOf, frozen, hasUnknown, isMixed, mapOf, optional, presentType, setOf, simple, typeName } from "./types"
 
@@ -335,12 +335,14 @@ function checkStatement(body: Body, statement: Statement, steps: Step[]): bool {
       return true
     }
     yield_: YieldStatement -> {
-      if !body.asyncBlock { body.error(yield_.span, "\"yield\" is only supported in an async block"); return false }
+      if body.yielding.length > 0 { checkYield(body, yield_, steps); return false }
+      if !body.asyncBlock { body.error(yield_.span, "\"yield\" is only allowed in an async block, or a block that is a case value"); return false }
       checkReturn(body, yield_.value, yield_.span, steps)
       return false
     }
     return_: ReturnStatement -> {
-      if body.asyncBlock { body.error(return_.span, "An async block ends with \"yield\", not \"return\"") }
+      if body.yielding.length > 0 { body.error(return_.span, "A block that is a case value ends with \"yield\", not \"return\"") }
+      else if body.asyncBlock { body.error(return_.span, "An async block ends with \"yield\", not \"return\"") }
       else { checkReturn(body, return_.value, return_.span, steps) }
       return false
     }
@@ -352,6 +354,17 @@ function checkStatement(body: Body, statement: Statement, steps: Step[]): bool {
       return true
     }
   }
+}
+
+function checkYield(body: Body, yield_: YieldStatement, steps: Step[]): none {
+  scope := body.yielding[body.yielding.length - 1]
+  value := check(body, yield_.value, scope.hint)
+  if scope.hint == none && value.type_.kind != .Never { scope.hint = value.type_ }
+  // `yieldBlock` converts the value once it knows them all.
+  step := Yield { value }
+  scope.yields.push(step)
+  scope.spans.push(yield_.span)
+  steps.push(step)
 }
 
 function checkReturn(body: Body, given: Expression | none, span: SourceSpan, steps: Step[]): none {
@@ -570,6 +583,7 @@ function bindPresent(
 
 // `try` is a guard whose else block returns the failure.
 function checkTry(body: Body, try_: TryStatement, steps: Step[]): bool {
+  if body.yielding.length > 0 { body.error(try_.span, "\"try\" cannot leave a block that is a case value"); return true }
   let name = "_"
   let annotation: TypeAnnotation | none = none
   let syntax: Expression | none = none
@@ -822,11 +836,13 @@ function methodOf(program: Program, type_: Type, name: string): FunctionInfo | n
 function checkLeave(body: Body, label: string | none, again: bool, span: SourceSpan, steps: Step[]): bool {
   word := if again then "continue" else "break"
   let index = body.loops.length - 1
+  outside := if body.yielding.length > 0 then body.yielding[body.yielding.length - 1].loops else 0
   if name := label {
     while index >= 0 && (body.loops[index].label ?? "") != name { index -= 1 }
     if index < 0 { body.error(span, "No enclosing loop is labelled \"${name}\""); return false }
   }
   if index < 0 { body.error(span, "\"${word}\" is only allowed in a loop"); return false }
+  if index < outside { body.error(span, "\"${word}\" cannot leave a block that is a case value"); return false }
   steps.push(Leave { loop: body.loops[index].id, again })
   return false
 }

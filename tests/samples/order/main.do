@@ -4,6 +4,10 @@
 
 struct Tag { let text: string; let count: int = 0; add(): int { count += 1; return count } }
 
+enum Tone { Low, High }
+// Doof allows only literals here.
+readonly TONES = Tone.values()
+
 class Holder {
   let name: string
   let tag: Tag = Tag { text: "tag" }
@@ -32,4 +36,5 @@ function main(): none {
   println(h.tag.count + h.tag.add() * 10 + h.tag.count * 100)
   for tag of h.tags.slice(0, 2) { println(tag.add()) }
   println(h.tags[0].count)
+  for tone of TONES { println(tone.name) }
 }

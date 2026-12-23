@@ -12,13 +12,12 @@ not listed behaves as in Doof.
 
 - Actors (`Actor<T>`, `retire`) — no plan to add.
 - `post`, `tryPost`, `dispatch` on functions; `takeFirstCompleted` — use `onMain`.
-- `yield` outside `async`.
+- `<-` before a block.
 - `.metadata`; `...Source` field inclusion.
 - Static interface members; static fields of generic classes; default methods
   on interfaces; spread in map literals; top-level statements.
-- `as` on a `Result`; `Result.unwrapOr` (use `??`).
+- `Result.unwrapOr` (use `??`).
 - `mock import` — no plan to add.
-- Blocks as arms of a `case` used as a value.
 
 ## Rules that keep edits local
 

@@ -10,13 +10,12 @@ These parse, and are reported as "not supported":
 - actors (`Actor<T>`, `retire`). There is no plan to add them.
 - `post`, `tryPost` and `dispatch` on a function, and `takeFirstCompleted`.
   See "Calls on the main thread".
-- `yield` outside an `async` block
+- `<-` before a block, as in `let x <- { yield 1 }`
 - `.metadata`
 - `...Source` field inclusion
 - static interface members, static fields of generic
   classes, defaults on interface methods, spread in map literals,
   and top-level statements
-- `as` on a `Result`
 - `Result.unwrapOr`; use `??`
 - `mock import`. There is no plan to add it: give the code under test its
   dependency as an interface or a function instead.

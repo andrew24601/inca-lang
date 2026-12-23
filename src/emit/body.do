@@ -10,10 +10,10 @@
 
 import {
  ArrayFind, CatchPanic, ArrayPop, ArrayPush, ArrayValue, AsOptional, Assign, BinaryNode, CaseStep, CaseValue, Chain, CheckedDefault,
-  CheckedFunction, CheckedGlobal, Choice, Clause, Coalesce, Construct, Convert, Declare, EnumLookup, EnumValue, Equality, Evaluate,
+  CheckedFunction, CheckedGlobal, Choice, Clause, Coalesce, Construct, Convert, Declare, EnumLookup, EnumValue, EnumValues, Equality, Evaluate,
   FieldValue, ForArray, ForRange, GlobalValue, Group, Guard, If, IndexValue, IsAbsent, JoinText, Leave, Local, LocalValue,
   MakeResult, Node, NoneValue, PanicCall, PatternTest, PayloadValue, ProgramCall, RangeBound, RangeValue, Return, RuntimeCall,
-  ScalarLiteral, ShortCircuit, Step, TextLiteral, ThisValue, ToText, UnaryNode, Unwrap, Update, While, ArraySort, BlockValue,
+  ScalarLiteral, ShortCircuit, Step, TextLiteral, ThisValue, ToText, UnaryNode, Unwrap, Update, While, ArraySort, BlockValue, Yield, YieldBlock,
   ForMap, LambdaNode, MakeWeak, MapCall, MapValue, NumberFits, ReadWeak, Recast, ValueCall, Widen,
 } from "../check/tree"
 import { isCompileTime } from "../check/initializers"
@@ -46,6 +46,9 @@ class Present { test: string; place: string }
 
 type Operand = (): Value
 
+// Where a `yield` puts its value and goes on, and the scopes open there.
+class YieldTarget { slot: string; label: string; depth: int }
+
 function nothing(type_: Type): Value => Value { type_, code: "" }
 
 export class BodyEmitter {
@@ -68,6 +71,7 @@ export class BodyEmitter {
   let self: string = ""
   private loopDepths: Map<int, int> = {}
   private usedLabels: Set<string> = []
+  private yielding: YieldTarget[] = []
 
   // ---- Output, scopes and ownership ----
 
@@ -319,6 +323,7 @@ export class BodyEmitter {
         write("${name}.has = ${support.enumHelper(enum_, n.what)}(${given.code}, &${name}.value);")
         return Value { type_, code: name }
       }
+      n: EnumValues -> { return save(type_, "${support.enumHelper(type_.args[0].key, "values")}()") }
       n: ArrayFind -> {
         values := pair(n.array, n.value)
         name := fresh("t")
@@ -409,6 +414,19 @@ export class BodyEmitter {
         writeAll(inner)
         write("}")
         if inner.dead { dead = true }
+        return finishSlot(type_, slot)
+      }
+      n: YieldBlock -> {
+        slot := openSlot(type_)
+        target := YieldTarget { slot, label: fresh("end"), depth: scopes.length }
+        yielding.push(target)
+        inner := capture((): none => { steps(n.steps) })
+        _ := yielding.pop()
+        write("{")
+        writeAll(inner)
+        write("}")
+        if inner.dead { dead = true }
+        mark(target.label)
         return finishSlot(type_, slot)
       }
       n: Convert -> {
@@ -1149,6 +1167,13 @@ export class BodyEmitter {
       s: ForMap -> { forMap(s) }
       s: Return -> { inScope((): none => { return_(s) }) }
       s: Leave -> { jump("${if s.again then "next" else "done"}${s.loop}", loopDepths.get(s.loop)!) }
+      s: Yield -> {
+        target := yielding[yielding.length - 1]
+        inScope((): none => {
+          fill(target.slot, s.value)
+          jump(target.label, target.depth)
+        })
+      }
       s: Group -> {
         inner := block(s.body)
         write("{")

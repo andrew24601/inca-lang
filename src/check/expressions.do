@@ -12,18 +12,19 @@ import {
 } from "../syntax/ast"
 import { conditionClauses } from "../syntax/ast-walk"
 import { arrayCall, checkArray, checkMapLiteral, mapCall } from "./collections"
+import { checkBlock } from "./check"
 import { callFactory, checkTuple, construct, genericCall, hasFactory, sourceLocation } from "./generics"
 import { asyncBlock, callValue, checkLambda, functionValue, laterCall } from "./lambdas"
 import { checkCast, mayHold, overArms } from "./unions"
 import { AliasInfo, ClassInfo, EnumInfo, FunctionInfo, GlobalInfo, Program, isCaller } from "./program"
-import { Body } from "./scope"
+import { Body, YieldScope } from "./scope"
 import { builtInCall, decodeCall, encodeCall, helper } from "./serial"
 import {
   AsOptional, BinaryNode, CatchPanic, CaseValue, CaseValueArm, Chain, Choice, Clause,
-  Coalesce, Construct, Convert, EnumLookup, EnumValue, Equality, FieldValue, GlobalValue, IndexValue, IsAbsent, JoinText, Local,
+  Coalesce, Construct, Convert, EnumLookup, EnumValue, EnumValues, Equality, FieldValue, GlobalValue, IndexValue, IsAbsent, JoinText, Local,
   LocalValue, MakeResult, Node, NoneValue, PanicCall, PatternTest, PayloadValue, ProgramCall, RangeBound, RangeValue,
   RuntimeCall, ScalarLiteral, ShortCircuit, TextLiteral, ThisValue, ToText, UnaryNode, ValueCall, Unwrap, MakeWeak, MapAction, MapCall, ReadWeak,
-  Recast, Widen,
+  Recast, Step, Widen, YieldBlock,
 } from "./tree"
 import { Kind, Type, armOf, arrayOf, frozen, hasText, isMixed, isSerialUnion, serialObject, isTuple, optional, presentType, primitive, resultOf, simple, typeName } from "./types"
 
@@ -480,6 +481,12 @@ function checkCall(body: Body, call: CallExpression, expected: Type | none): Nod
       if class_ := classNamed(body, member) { return staticCall(body, class_, member.property, call) }
       if member.property == "fromName" || member.property == "fromValue" {
         if enum_ := enumNamed(body, member) { return enumLookup(body, enum_, member.property, call) }
+      }
+      if member.property == "values" {
+        if enum_ := enumNamed(body, member) {
+          _ := matchArguments(body, [], call.args, call.span, "values")
+          return EnumValues { type_: arrayOf(enum_.type_, true) }
+        }
       }
       object := check(body, member.object)
       return throughChain(body, object, member.optional, member.force, member.shortCircuit, member.span, (present) => methodCall(body, present, member.property, call, expected))
@@ -947,7 +954,7 @@ function checkCaseValue(body: Body, case_: CaseExpression, expected: Type | none
     matched := patterns.arm(arm.patterns)
     let value: Node = NoneValue { type_: simple(.None) }
     case arm.body {
-      block: Block -> { value = body.unsupported(block.span, "Blocks in a case value are") }
+      block: Block -> { value = yieldBlock(body, block, expected, hint) }
       expression: Expression -> { value = check(body, expression, hint) }
     }
     if hint == none && value.type_.kind != .Never { hint = value.type_ }
@@ -961,6 +968,20 @@ function checkCaseValue(body: Body, case_: CaseExpression, expected: Type | none
     arms.push(CaseValueArm { tests: checked[index].tests, binding: checked[index].binding, value: convert(body, checked[index].value, type_, case_.arms[index].span) })
   }
   return CaseValue { type_, subject, local, arms }
+}
+
+// A block whose value is what it yields.
+function yieldBlock(body: Body, block: Block, expected: Type | none, hint: Type | none): Node {
+  scope := YieldScope { hint, loops: body.loops.length }
+  body.yielding.push(scope)
+  let steps: Step[] = []
+  completes := checkBlock(body, block, steps)
+  _ := body.yielding.pop()
+  if completes { return body.bad(block.span, "This block can end without yielding a value") }
+  if scope.yields.length == 0 { return YieldBlock { type_: simple(.Never), steps } }
+  type_ := branchType(body, expected, scope.yields.map<Type>((step): Type => step.value.type_), block.span)
+  for index of 0..<scope.yields.length { scope.yields[index].value = convert(body, scope.yields[index].value, type_, scope.spans[index]) }
+  return YieldBlock { type_, steps }
 }
 
 // A weak subject is read once: expired is a Failure, and absent is none.

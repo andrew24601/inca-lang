@@ -43,6 +43,8 @@ export class ArrayPush { type_: Type; array: Node; value: Node }
 export class ArrayPop { type_: Type; array: Node }
 // `Kind.fromName(...)` and `Kind.fromValue(...)`.
 export class EnumLookup { type_: Type; what: string; value: Node }
+// `Kind.values()`, in the order they are declared.
+export class EnumValues { type_: Type }
 export class ArrayFind { type_: Type; array: Node; value: Node; contains: bool }
 // `call` calls `callback`.
 export class CatchPanic { type_: Type; callback: Node; call: ValueCall }
@@ -87,6 +89,8 @@ export class ReadWeak { type_: Type; value: Node }
 
 // Steps to run before a value exists.
 export class BlockValue { type_: Type; steps: Step[]; value: Node }
+// Steps that each end in a `Yield`, which gives the value, or never end.
+export class YieldBlock { type_: Type; steps: Step[] }
 // `value` is evaluated when the lambda is made; without one, the enclosing
 // function's local is copied, or shared if it can change.
 export class Capture { local: Local; value: Node | none = none }
@@ -102,10 +106,10 @@ export class ArraySort { type_: Type; array: Node; compare: Node }
 
 export type Node =
   ScalarLiteral | TextLiteral | NoneValue | EnumValue | LocalValue | ThisValue | GlobalValue | FieldValue | IndexValue |
-  PayloadValue | RangeValue | RangeBound | ProgramCall | RuntimeCall | ArrayPush | ArrayPop | EnumLookup | ArrayFind | PanicCall | CatchPanic |
+  PayloadValue | RangeValue | RangeBound | ProgramCall | RuntimeCall | ArrayPush | ArrayPop | EnumLookup | EnumValues | ArrayFind | PanicCall | CatchPanic |
   Construct | MakeResult | ArrayValue | Convert | ToText | JoinText | UnaryNode | BinaryNode | Equality | IsAbsent |
   ShortCircuit | Choice | CaseValue | Unwrap | Coalesce | Chain | AsOptional | Recast |
-  Widen | NumberFits | MakeWeak | ReadWeak | BlockValue | LambdaNode | ValueCall | MapValue | MapCall | ArraySort
+  Widen | NumberFits | MakeWeak | ReadWeak | BlockValue | YieldBlock | LambdaNode | ValueCall | MapValue | MapCall | ArraySort
 
 // One `&&` operand of a condition: a plain test, or a binding that holds when
 // its value is present.
@@ -130,10 +134,12 @@ export class ForArray { id: int; local: Local; array: Node; body: Step[]; then_:
 export class ForMap { id: int; key: Local; value: Local | none; map: Node; body: Step[]; then_: Step[] }
 export class Return { value: Node | none }
 export class Leave { loop: int; again: bool }
+// Ends the innermost `YieldBlock`.
+export class Yield { let value: Node }
 export class Group { body: Step[] }
 
 export type Step =
-  Declare | Evaluate | Assign | Update | If | Guard | CaseStep | While | ForRange | ForArray | ForMap | Return | Leave | Group
+  Declare | Evaluate | Assign | Update | If | Guard | CaseStep | While | ForRange | ForArray | ForMap | Return | Leave | Yield | Group
 
 export class CheckedFunction {
   key: string

@@ -54,9 +54,8 @@ Exit status: 0 success, 1 compile/test failure, 2 bad usage. Errors print as
   type. An exported binding may omit its type only for a literal or construction.
 - Union element inference does not happen: `xs: (int | string)[] := [1, "a"]`
   needs the annotation.
-- `case` arms cannot be blocks when the `case` is used as a value ("Blocks in a
-  case value are not supported yet"). Move the logic into a helper function that
-  returns `T | none`, then use declaration-`else`.
+- A block as an arm of a `case` used as a value gives its value with `yield`.
+  `return`, `try`, and `break` or `continue` of a loop around it cannot leave it.
 - A mutable array is not a `readonly` array. Use `items.cloneReadonly()` to get
   one (e.g. to pass to `async` work or a `readonly T[]` parameter).
 - `Promise.get()` returns a `Result`: write `promise.get()!`.
@@ -73,10 +72,10 @@ Exit status: 0 success, 1 compile/test failure, 2 bad usage. Errors print as
 ## Not supported (they parse, then error "not supported")
 
 Actors (`Actor<T>`, `retire`); `post`/`tryPost`/`dispatch` on functions (use
-`onMain`); `takeFirstCompleted`; `yield` outside `async`; `.metadata`;
+`onMain`); `takeFirstCompleted`; `<-` blocks; `.metadata`;
 `...Source` field inclusion; static interface members; static fields of
 generic classes; default interface methods; spread in map literals; top-level
-statements; `as` on a `Result`; `Result.unwrapOr` (use `??`); `mock import` (inject an
+statements; `Result.unwrapOr` (use `??`); `mock import` (inject an
 interface or function instead). Std packages other than those listed in
 [references/stdlib.md](./references/stdlib.md) do not exist (no http, regex,
 sqlite, csv, crypto, cli, log, ...).
