@@ -5,8 +5,8 @@ import { Timer, clearMainEventWakeHandler, drainMainEventLoop, setInterval, setM
 import { GameApp, GameAppOptions, GameRenderMode, GameWindowMode, initGameApp } from "std/game"
 import { Duration, Thread } from "std/time"
 
-import function run(): bool from "main_loop.hpp" as test_loop::run
-import function stop(): none from "main_loop.hpp" as test_loop::stop
+import function run(): bool from "main_loop.h" as main_loop_run
+import function stop(): none from "main_loop.h" as main_loop_stop
 
 export function testTheHostIsWokenForEachTimer(): none {
   let order: string[] = []

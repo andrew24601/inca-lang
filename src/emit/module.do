@@ -20,7 +20,7 @@ export class ModuleOutput {
   header: string
   source: string
   facts: Facts
-  // "c", or "cpp" or "mm" for C++ and Objective-C++.
+  // "c", "m" for Objective-C, or "cpp" or "mm" for C++ and Objective-C++.
   extension: string = "c"
 }
 

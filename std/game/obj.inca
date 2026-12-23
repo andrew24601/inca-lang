@@ -7,11 +7,45 @@ import { Color, Point, Point3 } from "./render"
 
 readonly EPSILON = 0.000001
 
-import class NativeObjTokenizer from "native_obj.hpp" as doof_game::NativeObjTokenizer {
-  isolated static constructor(source: string): NativeObjTokenizer
-  isolated next(): bool
-  isolated lineNumber(): int
-  isolated tokens(): string[]
+// Splits one line after another into words, without a copy of the whole text.
+class ObjTokenizer {
+  private source: string
+  private let position: int = 0
+  let lineNumber: int = 0
+  let tokens: string[] = []
+
+  // Moves to the next line with words. False if there is none.
+  next(): bool {
+    tokens = []
+    while tokens.length == 0 && position < source.length {
+      lineNumber += 1
+      readLine()
+    }
+    return tokens.length > 0
+  }
+
+  private readLine(): none {
+    let at = position
+    let start = -1
+    let comment = false
+    while at < source.length {
+      c := source[at]
+      lineEnds := c == '\n' || c == '\r'
+      if lineEnds || c == '#' || c == ' ' || (c >= '\t' && c <= '\r') {
+        if start >= 0 { tokens.push(source.substring(start, at)) }
+        start = -1
+        if lineEnds { break }
+        if c == '#' { comment = true }
+      } else if start < 0 && !comment {
+        start = at
+      }
+      at += 1
+    }
+    if start >= 0 { tokens.push(source.substring(start, at)) }
+    // A line ends with "\n", "\r" or both.
+    if at + 1 < source.length && source[at] == '\r' && source[at + 1] == '\n' { at += 1 }
+    position = at + 1
+  }
 }
 
 class ObjTexCoord {
@@ -231,15 +265,15 @@ function parseFace(
   }
 }
 
-function parseObjData(tokenizer: NativeObjTokenizer, source: string): Result<ObjData, ObjError> {
+function parseObjData(tokenizer: ObjTokenizer, source: string): Result<ObjData, ObjError> {
   positions: Point3[] := []
   uvs: ObjTexCoord[] := []
   normals: Point3[] := []
   faces: ObjFace[] := []
 
   while tokenizer.next() {
-    lineNumber := tokenizer.lineNumber()
-    tokens := tokenizer.tokens()
+    lineNumber := tokenizer.lineNumber
+    tokens := tokenizer.tokens
     kind := tokens[0]
     if kind == "v" {
       try position := parsePosition(tokens, lineNumber, source)
@@ -380,7 +414,7 @@ export function parseObjMeshSpec(
   source: string = "input",
   color: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
 ): Result<SimpleMeshSpec, ObjError> {
-  tokenizer := NativeObjTokenizer(text)
+  tokenizer := ObjTokenizer { source: text }
   try data := parseObjData(tokenizer, source)
   return Success {
     value: buildSimpleMeshSpec(data, color)

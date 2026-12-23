@@ -117,6 +117,21 @@ gives "resources for one directory" 0 onetwo run
 
 [ "$(uname)" = Darwin ] || { echo "passed: files and projects"; exit 0; }
 
+# Objective-C beside a header, which needs no C++ compiler.
+mkdir "$work/objective"; cd "$work/objective"
+echo '{ "build": { "entry": "main.inca", "native": { "linkLibraries": ["objc"], "frameworks": ["Foundation"] } } }' >doof.json
+echo 'int count(void);' >count.h
+echo '#import <Foundation/Foundation.h>
+#include "count.h"
+int count(void) { @autoreleasepool { return (int)[@"four" length]; } }' >count.m
+echo 'import function count(): int from "count.h"
+function main(): none { println(count()) }' >main.inca
+export CXX=no-such-cxx
+gives "Objective-C" 0 4 run
+sed 's/four/seven/' count.m >edited.m; mv edited.m count.m
+gives "Objective-C that was edited" 0 5 run
+unset CXX
+
 # ---- An application ----------------------------------------------------------
 
 mkdir -p "$work/window/art" "$work/home"; cd "$work/window"

@@ -1,134 +1,174 @@
-export import class NativeGameSurface from "native_game.hpp" as doof_game::NativeGameSurface {
-  pixelWidth(): int
-  pixelHeight(): int
-  scale(): double
-  metalDeviceHandle(): long
-  metalCommandQueueHandle(): long
-  metalLayerHandle(): long
-  static createOffscreen(pixelWidth: int, pixelHeight: int, scale: double): Result<NativeGameSurface, string>
-  isOffscreen(): bool
-  // Only valid when isOffscreen() is true.
-  offscreenTexture(): NativeTexture
+// What the C and Objective-C code beside this file offers. It holds an
+// Objective-C object as a number, its address, which its class here releases.
+//
+// Metal's own objects cross as numbers too. Those named `metal...Handle` stay
+// with whatever they came from.
+
+import { SimpleMaterial } from "./mesh"
+import { Mat4 } from "./render"
+import { Mat3 } from "./transform"
+
+import isolated function _problem(): string from "problem.h" as inca_game_problem
+import isolated function _release(object: long): none from "metal.h" as inca_game_release
+import isolated function _newBuffer(device: long, length: long): long from "metal.h" as inca_game_buffer_new
+import isolated function _bufferOfBytes(device: long, data: readonly byte[]): long from "metal.h" as inca_game_buffer_of
+import isolated function _bufferOfInts(device: long, data: readonly int[]): long from "metal.h" as inca_game_buffer_of
+import isolated function _bufferOfFloats(device: long, data: readonly float[]): long from "metal.h" as inca_game_buffer_of
+import isolated function _writeBytes(buffer: long, at: long, data: readonly byte[]): none from "metal.h" as inca_game_buffer_write
+
+import isolated function _environment(name: string): string | none from "<stdlib.h>" as getenv
+export isolated function gameEnvironmentValue(name: string): string => _environment(name) ?? ""
+import isolated function _fontMetrics(): byte[] from "font.h" as inca_game_font_metrics
+import isolated function _fontPixels(): byte[] from "font.h" as inca_game_font_pixels
+export isolated function intrinsicFontGzip(): readonly byte[] => _fontMetrics().drainToReadonly()
+export isolated function intrinsicFontAlpha4Gzip(): readonly byte[] => _fontPixels().drainToReadonly()
+
+// What was made, or why it could not be.
+isolated function made(handle: long): Result<long, string> => if handle == 0L then Failure(_problem()) else Success(handle)
+isolated function done(succeeded: bool): Result<none, string> => if succeeded then Success() else Failure(_problem())
+
+// ---- Surfaces and textures ---------------------------------------------------
+
+import function _newSurface(width: int, height: int, scale: double): long from "render.h" as inca_game_surface_new
+import function _surfaceWidth(surface: long): int from "render.h" as inca_game_surface_width
+import function _surfaceHeight(surface: long): int from "render.h" as inca_game_surface_height
+import function _surfaceScale(surface: long): double from "render.h" as inca_game_surface_scale
+import function _surfaceDevice(surface: long): long from "render.h" as inca_game_surface_device
+import function _surfaceQueue(surface: long): long from "render.h" as inca_game_surface_queue
+import function _surfaceLayer(surface: long): long from "render.h" as inca_game_surface_layer
+import function _surfaceIsOffscreen(surface: long): bool from "render.h" as inca_game_surface_is_offscreen
+import function _surfaceTexture(surface: long): long from "render.h" as inca_game_surface_texture
+
+export class NativeGameSurface {
+  readonly handle: long
+
+  static createOffscreen(pixelWidth: int, pixelHeight: int, scale: double): Result<NativeGameSurface, string> {
+    try handle := made(_newSurface(pixelWidth, pixelHeight, scale))
+    return Success(NativeGameSurface { handle })
+  }
+
+  pixelWidth(): int => _surfaceWidth(handle)
+  pixelHeight(): int => _surfaceHeight(handle)
+  scale(): double => _surfaceScale(handle)
+  metalDeviceHandle(): long => _surfaceDevice(handle)
+  metalCommandQueueHandle(): long => _surfaceQueue(handle)
+  metalLayerHandle(): long => _surfaceLayer(handle)
+  isOffscreen(): bool => _surfaceIsOffscreen(handle)
+  // Only for a surface that is offscreen.
+  offscreenTexture(): NativeTexture => NativeTexture { handle: _surfaceTexture(handle) }
+
+  destructor { _release(handle) }
 }
 
-export import class NativeGameEvent from "native_game.hpp" as doof_game::NativeGameEvent {
-  isolated static create(
-    kindCode: int,
-    keyCode: int,
-    mouseButtonCode: int,
-    x: double,
-    y: double,
-    deltaX: double,
-    deltaY: double,
-    panDeltaX: double,
-    panDeltaY: double,
-    scrollDeltaX: double,
-    scrollDeltaY: double,
-    pixelWidth: int,
-    pixelHeight: int,
-    magnificationDelta: double,
-    controllerSlotCode: int,
-    controllerName: string,
-  ): NativeGameEvent
-  isolated kindCode(): int
-  isolated keyCode(): int
-  isolated mouseButtonCode(): int
-  isolated controllerSlotCode(): int
-  isolated controllerName(): string
-  isolated x(): double
-  isolated y(): double
-  isolated deltaX(): double
-  isolated deltaY(): double
-  isolated panDeltaX(): double
-  isolated panDeltaY(): double
-  isolated scrollDeltaX(): double
-  isolated scrollDeltaY(): double
-  isolated pixelWidth(): int
-  isolated pixelHeight(): int
-  isolated magnificationDelta(): double
-}
+import isolated function _loadTexture(path: string, device: long): long from "render.h" as inca_game_texture_load
+import isolated function _textureOfRgba(data: readonly byte[], width: int, height: int, alpha: int, device: long): long from "render.h" as inca_game_texture_rgba
+import isolated function _textureOfAlpha4(data: readonly byte[], width: int, height: int, device: long): long from "render.h" as inca_game_texture_alpha4
+import isolated function _newTarget(width: int, height: int, device: long): long from "render.h" as inca_game_texture_target
+import isolated function _textureWidth(texture: long): int from "render.h" as inca_game_texture_width
+import isolated function _textureHeight(texture: long): int from "render.h" as inca_game_texture_height
+import isolated function _textureHandle(texture: long): long from "render.h" as inca_game_texture_metal
+import isolated function _textureIsTarget(texture: long): bool from "render.h" as inca_game_texture_is_target
+import function _readTexture(texture: long, queue: long): byte[] | none from "render.h" as inca_game_texture_read
+import isolated function _newDepthTexture(width: int, height: int, device: long): long from "render.h" as inca_game_depth_new
 
-export import class NativeInputState from "native_game.hpp" as doof_game::NativeInputState {
-  static create(): NativeInputState
-  resetFrameDeltas(): none
-  setKeyDownCode(key: int, isDown: bool): none
-  setMouseButtonDownCode(button: int, isDown: bool): none
-  setControllerConnectedCode(slot: int, name: string, isConnected: bool): none
-  setControllerButtonDownCode(slot: int, button: int, isDown: bool): none
-  setControllerAxisCode(slot: int, axis: int, value: double): none
-  setMousePosition(x: double, y: double): none
-  addMouseDelta(x: double, y: double): none
-  addPanDelta(x: double, y: double): none
-  addScrollDelta(x: double, y: double): none
-  addMagnificationDelta(delta: double): none
-  isKeyDownCode(key: int): bool
-  isMouseButtonDownCode(button: int): bool
-  isControllerConnectedCode(slot: int): bool
-  controllerNameCode(slot: int): string
-  isControllerButtonDownCode(slot: int, button: int): bool
-  controllerAxisCode(slot: int, axis: int): double
-  mouseX(): double
-  mouseY(): double
-  mouseDeltaX(): double
-  mouseDeltaY(): double
-  panDeltaX(): double
-  panDeltaY(): double
-  scrollDeltaX(): double
-  scrollDeltaY(): double
-  magnificationDelta(): double
-}
+export class NativeTexture {
+  readonly handle: long
 
-export import class NativeGameApp from "native_game.hpp" as doof_game::NativeGameApp {
-  static create(title: string, windowed: bool, windowWidth: int, windowHeight: int): NativeGameApp
-  surface(): NativeGameSurface
-  input(): NativeInputState
-  isolated fps(): double
-  run(
-    continuousRendering: bool,
-    onEvent: (event: NativeGameEvent, input: NativeInputState): none,
-    onRender: (surface: NativeGameSurface, input: NativeInputState): none,
-    drainEvents: (): int,
-  ): Result<none, string>
-}
-
-export import class NativeTexture from "native_game.hpp" as doof_game::NativeTexture {
-  isolated static load(path: string, metalDeviceHandle: long): Result<NativeTexture, string>
+  isolated static load(path: string, metalDeviceHandle: long): Result<NativeTexture, string> => wrapTexture(_loadTexture(path, metalDeviceHandle))
   isolated static createRgba(
     data: readonly byte[],
     pixelWidth: int,
     pixelHeight: int,
     alphaMode: int,
     metalDeviceHandle: long,
-  ): Result<NativeTexture, string>
+  ): Result<NativeTexture, string> => wrapTexture(_textureOfRgba(data, pixelWidth, pixelHeight, alphaMode, metalDeviceHandle))
   isolated static createAlpha4(
     data: readonly byte[],
     pixelWidth: int,
     pixelHeight: int,
     metalDeviceHandle: long,
-  ): Result<NativeTexture, string>
-  isolated static createRenderTarget(pixelWidth: int, pixelHeight: int, metalDeviceHandle: long): Result<NativeTexture, string>
-  isolated pixelWidth(): int
-  isolated pixelHeight(): int
-  isolated metalTextureHandle(): long
-  isolated isRenderTarget(): bool
-  readRgba(commandQueueHandle: long): Result<readonly byte[], string>
+  ): Result<NativeTexture, string> => wrapTexture(_textureOfAlpha4(data, pixelWidth, pixelHeight, metalDeviceHandle))
+  isolated static createRenderTarget(pixelWidth: int, pixelHeight: int, metalDeviceHandle: long): Result<NativeTexture, string> {
+    return wrapTexture(_newTarget(pixelWidth, pixelHeight, metalDeviceHandle))
+  }
+
+  isolated pixelWidth(): int => _textureWidth(handle)
+  isolated pixelHeight(): int => _textureHeight(handle)
+  isolated metalTextureHandle(): long => _textureHandle(handle)
+  isolated isRenderTarget(): bool => _textureIsTarget(handle)
+  readRgba(commandQueueHandle: long): Result<readonly byte[], string> {
+    pixels := _readTexture(handle, commandQueueHandle) else { return Failure(_problem()) }
+    return Success(pixels.drainToReadonly())
+  }
+
+  destructor { _release(handle) }
 }
 
-export import class NativeDepthTexture from "native_game.hpp" as doof_game::NativeDepthTexture {
-  isolated static create(pixelWidth: int, pixelHeight: int, metalDeviceHandle: long): Result<NativeDepthTexture, string>
-  isolated pixelWidth(): int
-  isolated pixelHeight(): int
-  isolated metalTextureHandle(): long
+isolated function wrapTexture(result: long): Result<NativeTexture, string> {
+  try handle := made(result)
+  return Success(NativeTexture { handle })
 }
 
-export import isolated function gameEnvironmentValue(name: string): string from "native_game.hpp" as doof_game::gameEnvironmentValue
-export import isolated function intrinsicFontGzip(): readonly byte[] from "native_intrinsic_font.hpp" as doof_game::intrinsicFontGzip
-export import isolated function intrinsicFontAlpha4Gzip(): readonly byte[] from "native_intrinsic_font.hpp" as doof_game::intrinsicFontAlpha4Gzip
+export class NativeDepthTexture {
+  readonly metalTextureHandle: long
+  readonly pixelWidth: int
+  readonly pixelHeight: int
 
-export import class NativeRenderFrame from "native_game.hpp" as doof_game::NativeRenderFrame {
-  static create(surface: NativeGameSurface): NativeRenderFrame
-  static createOffscreen(surface: NativeGameSurface): NativeRenderFrame
+  isolated static create(pixelWidth: int, pixelHeight: int, metalDeviceHandle: long): Result<NativeDepthTexture, string> {
+    try handle := made(_newDepthTexture(pixelWidth, pixelHeight, metalDeviceHandle))
+    return Success(NativeDepthTexture { metalTextureHandle: handle, pixelWidth, pixelHeight })
+  }
+
+  destructor { _release(metalTextureHandle) }
+}
+
+// ---- Frames ------------------------------------------------------------------
+
+// Frames and passes stay on the thread that made them, so releasing them is not
+// isolated.
+import function _releaseHere(object: long): none from "metal.h" as inca_game_release
+import function _newFrame(surface: long, offscreen: bool): long from "render.h" as inca_game_frame_new
+import function _commitFrame(frame: long): none from "render.h" as inca_game_frame_commit
+import function _newPass(
+  frame: long,
+  target: long,
+  clear: int,
+  red: double,
+  green: double,
+  blue: double,
+  alpha: double,
+  clearDepth: double,
+  depth: int,
+  blend: int,
+  winding: int,
+  cull: int,
+): long from "render.h" as inca_game_pass_new
+import function _newDepthPass(
+  frame: long,
+  texture: long,
+  clearDepth: double,
+  depth: int,
+  blend: int,
+  winding: int,
+  cull: int,
+): long from "render.h" as inca_game_pass_depth
+import function _endPass(pass: long): none from "render.h" as inca_game_pass_end
+import function _passEncoder(pass: long): long from "render.h" as inca_game_pass_encoder
+import function _passCommands(pass: long): long from "render.h" as inca_game_pass_commands
+import function _passDevice(pass: long): long from "render.h" as inca_game_pass_device
+import function _passHasColor(pass: long): bool from "render.h" as inca_game_pass_has_color
+import function _passHasDepth(pass: long): bool from "render.h" as inca_game_pass_has_depth
+
+export class NativeRenderFrame {
+  private handle: long
+
+  static create(surface: NativeGameSurface): NativeRenderFrame => NativeRenderFrame { handle: _newFrame(surface.handle, false) }
+  // Never touches the window.
+  static createOffscreen(surface: NativeGameSurface): NativeRenderFrame => NativeRenderFrame { handle: _newFrame(surface.handle, true) }
+
+  // Draws into the texture, or without one into the surface.
   beginPass(
+    target: NativeTexture | none,
     clearKind: int,
     clearRed: double,
     clearGreen: double,
@@ -139,7 +179,23 @@ export import class NativeRenderFrame from "native_game.hpp" as doof_game::Nativ
     blendMode: int,
     windingMode: int,
     cullMode: int,
-  ): NativeRenderPass
+  ): NativeRenderPass {
+    pass := _newPass(
+      handle,
+      target?.handle ?? 0L,
+      clearKind,
+      clearRed,
+      clearGreen,
+      clearBlue,
+      clearAlpha,
+      clearDepth,
+      depthMode,
+      blendMode,
+      windingMode,
+      cullMode,
+    )
+    return NativeRenderPass { handle: pass }
+  }
   beginDepthPass(
     depthTexture: NativeDepthTexture,
     clearDepth: double,
@@ -147,440 +203,446 @@ export import class NativeRenderFrame from "native_game.hpp" as doof_game::Nativ
     blendMode: int,
     windingMode: int,
     cullMode: int,
-  ): NativeRenderPass
-  beginTexturePass(
-    target: NativeTexture,
-    clearKind: int,
-    clearRed: double,
-    clearGreen: double,
-    clearBlue: double,
-    clearAlpha: double,
-    clearDepth: double,
-    depthMode: int,
-    blendMode: int,
-    windingMode: int,
-    cullMode: int,
-  ): NativeRenderPass
-  commit(): none
+  ): NativeRenderPass {
+    pass := _newDepthPass(handle, depthTexture.metalTextureHandle, clearDepth, depthMode, blendMode, windingMode, cullMode)
+    return NativeRenderPass { handle: pass }
+  }
+  commit(): none => _commitFrame(handle)
+
+  destructor { _releaseHere(handle) }
 }
 
-export import class NativeRenderPass from "native_game.hpp" as doof_game::NativeRenderPass {
-  end(): none
-  metalRenderCommandEncoderHandle(): long
-  metalCommandBufferHandle(): long
-  metalDeviceHandle(): long
-  hasColorAttachment(): bool
-  hasDepthAttachment(): bool
+export class NativeRenderPass {
+  readonly handle: long
+
+  end(): none => _endPass(handle)
+  metalRenderCommandEncoderHandle(): long => _passEncoder(handle)
+  metalCommandBufferHandle(): long => _passCommands(handle)
+  metalDeviceHandle(): long => _passDevice(handle)
+  hasColorAttachment(): bool => _passHasColor(handle)
+  hasDepthAttachment(): bool => _passHasDepth(handle)
+
+  destructor { _releaseHere(handle) }
 }
 
-export import class NativeSimpleMeshBuilder from "native_mesh.hpp" as doof_game::NativeSimpleMeshBuilder {
-  isolated static create(): NativeSimpleMeshBuilder
-  isolated addVertex(
-    x: double,
-    y: double,
-    z: double,
-    red: double,
-    green: double,
-    blue: double,
-    alpha: double,
-    u: double,
-    v: double,
-    normalX: double,
-    normalY: double,
-    normalZ: double,
-  ): int
-  isolated addTriangle(a: int, b: int, c: int): NativeSimpleMeshBuilder
-  isolated build(metalDeviceHandle: long): Result<NativeSimpleMesh, string>
+// ---- Drawing -----------------------------------------------------------------
+
+// draw.h says what the arrays hold.
+import function _drawMesh(
+  pass: long,
+  vertices: long,
+  indices: long,
+  indexCount: int,
+  texture: long,
+  viewProjection: double[],
+  model: double[],
+  normal: double[],
+  lighting: double[],
+  material: double[],
+): none from "draw.h" as inca_game_draw_mesh
+import function _drawModels(
+  pass: long,
+  vertices: long,
+  indices: long,
+  indexCount: int,
+  instances: long,
+  instanceCount: int,
+  texture: long,
+  viewProjection: double[],
+  lighting: double[],
+): none from "draw.h" as inca_game_draw_models
+import function _writeInstance(
+  instances: long,
+  slot: int,
+  m00: double, m01: double, m02: double, m03: double, m10: double, m11: double, m12: double, m13: double,
+  m20: double, m21: double, m22: double, m23: double, m30: double, m31: double, m32: double, m33: double,
+  n00: double, n01: double, n02: double, n10: double, n11: double, n12: double, n20: double, n21: double,
+  n22: double, red: double, green: double, blue: double, alpha: double, whiteBlend: double, specular: double,
+  shininess: double, fresnel: double, uvOffsetX: double, uvOffsetY: double, uvScaleX: double, uvScaleY: double,
+  fresnelPower: double, alphaCutoff: double,
+): none from "draw.h" as inca_game_instance_write
+import function _drawSky(pass: long, texture: long, uniforms: double[]): none from "draw.h" as inca_game_draw_sky
+import function _drawDust(pass: long, particles: long, count: int, uniforms: double[]): none from "draw.h" as inca_game_draw_dust
+
+// Memory that the GPU reads too.
+class NativeBuffer {
+  readonly handle: long
+
+  destructor { _release(handle) }
 }
 
-export import class NativeSimpleMesh from "native_mesh.hpp" as doof_game::NativeSimpleMesh {
-  isolated vertexCount(): int
-  isolated indexCount(): int
+isolated function wrapBuffer(handle: long, problem: string): Result<NativeBuffer, string> {
+  if handle == 0L { return Failure(problem) }
+  return Success(NativeBuffer { handle })
 }
 
-export import class NativeSimpleModelBatch from "native_mesh.hpp" as doof_game::NativeSimpleModelBatch {
-  static create(metalDeviceHandle: long, capacity: int): Result<NativeSimpleModelBatch, string>
-  capacity(): int
-  count(): int
-  setCount(count: int): none
-  setInstance(
-    slot: int,
-    m00: double,
-    m01: double,
-    m02: double,
-    m03: double,
-    m10: double,
-    m11: double,
-    m12: double,
-    m13: double,
-    m20: double,
-    m21: double,
-    m22: double,
-    m23: double,
-    m30: double,
-    m31: double,
-    m32: double,
-    m33: double,
-    n00: double,
-    n01: double,
-    n02: double,
-    n10: double,
-    n11: double,
-    n12: double,
-    n20: double,
-    n21: double,
-    n22: double,
-    red: double,
-    green: double,
-    blue: double,
-    alpha: double,
-    whiteBlend: double,
-    uvOffsetX: double,
-    uvOffsetY: double,
-    uvScaleX: double,
-    uvScaleY: double,
-    specular: double,
-    shininess: double,
-    fresnel: double,
-    fresnelPower: double,
-    alphaCutoff: double,
-  ): none
+export class NativeSimpleMesh {
+  // Without any, there is nothing to draw.
+  private vertices: NativeBuffer | none = none
+  private indices: NativeBuffer | none = none
+  readonly vertexCount: int
+  readonly indexCount: int
+
+  // `vertices` has 14 numbers for each.
+  isolated static create(metalDeviceHandle: long, vertices: readonly float[], indices: readonly int[]): Result<NativeSimpleMesh, string> {
+    if metalDeviceHandle == 0L { return Failure("Metal device handle is invalid") }
+    vertexCount := vertices.length \ 14
+    if vertexCount == 0 { return Success(NativeSimpleMesh { vertexCount: 0, indexCount: 0 }) }
+    for index of indices {
+      if index < 0 || index >= vertexCount { return Failure("Simple mesh triangle index is out of range") }
+    }
+    try vertexBuffer := wrapBuffer(_bufferOfFloats(metalDeviceHandle, vertices), "Failed to create simple mesh vertex buffer")
+    try indexBuffer := wrapBuffer(_bufferOfInts(metalDeviceHandle, indices), "Failed to create simple mesh index buffer")
+    return Success(NativeSimpleMesh { vertices: vertexBuffer, indices: indexBuffer, vertexCount, indexCount: indices.length })
+  }
+
+  draw(
+    pass: NativeRenderPass,
+    metalTextureHandle: long,
+    viewProjection: double[],
+    model: double[],
+    normal: double[],
+    lighting: double[],
+    material: double[],
+  ): none {
+    vertexBuffer := vertices else { return }
+    indexBuffer := indices else { return }
+    _drawMesh(pass.handle, vertexBuffer.handle, indexBuffer.handle, indexCount, metalTextureHandle, viewProjection, model, normal, lighting, material)
+  }
+
+  // Once for each of the batch's first `count` instances.
+  drawBatch(pass: NativeRenderPass, batch: NativeSimpleModelBatch, count: int, metalTextureHandle: long, viewProjection: double[], lighting: double[]): none {
+    vertexBuffer := vertices else { return }
+    indexBuffer := indices else { return }
+    _drawModels(
+      pass.handle,
+      vertexBuffer.handle,
+      indexBuffer.handle,
+      indexCount,
+      batch.instances.handle,
+      count,
+      metalTextureHandle,
+      viewProjection,
+      lighting,
+    )
+  }
 }
 
-export import class NativeSpaceDustBuilder from "native_mesh.hpp" as doof_game::NativeSpaceDustBuilder {
-  isolated static create(): NativeSpaceDustBuilder
-  isolated addParticle(x: double, y: double, z: double, brightness: double): NativeSpaceDustBuilder
-  isolated build(metalDeviceHandle: long): Result<NativeSpaceDust, string>
+readonly INSTANCE_BYTES = 176L
+
+export class NativeSimpleModelBatch {
+  readonly instances: NativeBuffer
+
+  static create(metalDeviceHandle: long, capacity: int): Result<NativeSimpleModelBatch, string> {
+    if metalDeviceHandle == 0L { return Failure("Metal device handle is invalid") }
+    if capacity <= 0 { return Failure("Simple model batch capacity must be positive") }
+    try instances := wrapBuffer(
+      _newBuffer(metalDeviceHandle, long(capacity) * INSTANCE_BYTES),
+      "Failed to create simple model batch instance buffer",
+    )
+    return Success(NativeSimpleModelBatch { instances })
+  }
+
+  setInstance(slot: int, matrix: Mat4, normal: Mat3, material: SimpleMaterial): none {
+    _writeInstance(
+      instances.handle, slot,
+      matrix.m00, matrix.m01, matrix.m02, matrix.m03,
+      matrix.m10, matrix.m11, matrix.m12, matrix.m13,
+      matrix.m20, matrix.m21, matrix.m22, matrix.m23,
+      matrix.m30, matrix.m31, matrix.m32, matrix.m33,
+      normal.m00, normal.m01, normal.m02,
+      normal.m10, normal.m11, normal.m12,
+      normal.m20, normal.m21, normal.m22,
+      material.tint.r, material.tint.g, material.tint.b, material.tint.a,
+      material.whiteBlend, material.specular, material.shininess, material.fresnel,
+      material.uvOffset.x, material.uvOffset.y, material.uvScale.x, material.uvScale.y,
+      material.fresnelPower, material.alphaCutoff,
+    )
+  }
 }
 
-export import class NativeSpaceDust from "native_mesh.hpp" as doof_game::NativeSpaceDust {
-  isolated particleCount(): int
+export class NativeSpaceDust {
+  private particles: NativeBuffer
+  readonly particleCount: int
+
+  // `particles` has 4 numbers for each.
+  isolated static create(metalDeviceHandle: long, particles: readonly float[]): Result<NativeSpaceDust, string> {
+    if metalDeviceHandle == 0L { return Failure("Metal device handle is invalid") }
+    try buffer := wrapBuffer(_bufferOfFloats(metalDeviceHandle, particles), "Failed to create space dust particle buffer")
+    return Success(NativeSpaceDust { particles: buffer, particleCount: particles.length \ 4 })
+  }
+
+  draw(pass: NativeRenderPass, uniforms: double[]): none => _drawDust(pass.handle, particles.handle, particleCount, uniforms)
 }
 
-export import class NativeShaderBuffer from "native_mesh.hpp" as doof_game::NativeShaderBuffer {
-  isolated static create(metalDeviceHandle: long, data: readonly byte[]): Result<NativeShaderBuffer, string>
-  isolated byteLength(): int
-  isolated metalBufferHandle(): long
-  isolated update(data: readonly byte[], offset: int): Result<none, string>
+export function drawNativeEquirectangularSkyMap(pass: NativeRenderPass, metalTextureHandle: long, uniforms: double[]): none {
+  _drawSky(pass.handle, metalTextureHandle, uniforms)
 }
 
-export import class NativeShaderPipeline from "native_mesh.hpp" as doof_game::NativeShaderPipeline {
+// ---- Shaders -----------------------------------------------------------------
+
+// shader.h says how the arrays are grouped.
+import isolated function _newShader(
+  device: long,
+  vertexSource: string,
+  fragmentSource: string,
+  vertexFunction: string,
+  fragmentFunction: string,
+  attributes: int[],
+  layouts: int[],
+  uniforms: int[],
+  textures: int[],
+): long from "shader.h" as inca_game_shader_new
+import function _drawShader(
+  pass: long,
+  shader: long,
+  vertexBuffers: long[],
+  uniforms: long[],
+  uniformBytes: readonly byte[],
+  textures: long[],
+  indexBuffer: long,
+  count: int,
+  instanceCount: int,
+): bool from "shader.h" as inca_game_shader_draw
+
+export class NativeShaderBuffer {
+  private buffer: NativeBuffer
+  readonly byteLength: int
+
+  isolated static create(metalDeviceHandle: long, data: readonly byte[]): Result<NativeShaderBuffer, string> {
+    if metalDeviceHandle == 0L { return Failure("Metal device handle is invalid") }
+    try buffer := wrapBuffer(_bufferOfBytes(metalDeviceHandle, data), "Failed to create shader buffer")
+    return Success(NativeShaderBuffer { buffer, byteLength: data.length })
+  }
+
+  isolated metalBufferHandle(): long => buffer.handle
+  // The caller has checked that there is room.
+  isolated update(data: readonly byte[], offset: int): none => _writeBytes(buffer.handle, long(offset), data)
+}
+
+export class NativeShaderPipeline {
+  private handle: long
+
   isolated static create(
     metalDeviceHandle: long,
     vertexSource: string,
     fragmentSource: string,
     vertexFunction: string,
     fragmentFunction: string,
-    attributeIndices: int[],
-    attributeBuffers: int[],
-    attributeOffsets: int[],
-    attributeFormats: int[],
-    layoutBuffers: int[],
-    layoutStrides: int[],
-    layoutStepFunctions: int[],
-    layoutStepRates: int[],
-    uniformNames: string[],
-    uniformIndices: int[],
-    uniformStages: int[],
-    textureNames: string[],
-    textureIndices: int[],
-    textureStages: int[],
-  ): Result<NativeShaderPipeline, string>
+    attributes: int[],
+    layouts: int[],
+    uniforms: int[],
+    textures: int[],
+  ): Result<NativeShaderPipeline, string> {
+    try handle := made(_newShader(
+      metalDeviceHandle,
+      vertexSource,
+      fragmentSource,
+      vertexFunction,
+      fragmentFunction,
+      attributes,
+      layouts,
+      uniforms,
+      textures,
+    ))
+    return Success(NativeShaderPipeline { handle })
+  }
+
+  // Without an index buffer, that is 0 and `count` is of vertices.
+  draw(
+    pass: NativeRenderPass,
+    vertexBuffers: long[],
+    uniforms: long[],
+    uniformBytes: readonly byte[],
+    textures: long[],
+    indexBufferHandle: long,
+    count: int,
+    instanceCount: int,
+  ): Result<none, string> {
+    return done(_drawShader(pass.handle, handle, vertexBuffers, uniforms, uniformBytes, textures, indexBufferHandle, count, instanceCount))
+  }
+
+  destructor { _release(handle) }
 }
 
-export import function drawNativeSimpleMesh(
-  mesh: NativeSimpleMesh,
-  metalRenderCommandEncoderHandle: long,
-  metalDeviceHandle: long,
-  blendMode: int,
-  hasColorAttachment: bool,
-  hasDepthAttachment: bool,
-  m00: double,
-  m01: double,
-  m02: double,
-  m03: double,
-  m10: double,
-  m11: double,
-  m12: double,
-  m13: double,
-  m20: double,
-  m21: double,
-  m22: double,
-  m23: double,
-  m30: double,
-  m31: double,
-  m32: double,
-  m33: double,
-  modelM00: double,
-  modelM01: double,
-  modelM02: double,
-  modelM03: double,
-  modelM10: double,
-  modelM11: double,
-  modelM12: double,
-  modelM13: double,
-  modelM20: double,
-  modelM21: double,
-  modelM22: double,
-  modelM23: double,
-  modelM30: double,
-  modelM31: double,
-  modelM32: double,
-  modelM33: double,
-  n00: double,
-  n01: double,
-  n02: double,
-  n10: double,
-  n11: double,
-  n12: double,
-  n20: double,
-  n21: double,
-  n22: double,
-  ambientLight: double,
-  directionalLight: double,
-  lightDirectionX: double,
-  lightDirectionY: double,
-  lightDirectionZ: double,
-  eyeX: double,
-  eyeY: double,
-  eyeZ: double,
-  lightRed: double,
-  lightGreen: double,
-  lightBlue: double,
-  ambientRed: double,
-  ambientGreen: double,
-  ambientBlue: double,
-  red: double,
-  green: double,
-  blue: double,
-  alpha: double,
-  whiteBlend: double,
-  uvOffsetX: double,
-  uvOffsetY: double,
-  uvScaleX: double,
-  uvScaleY: double,
-  specular: double,
-  shininess: double,
-  fresnel: double,
-  fresnelPower: double,
-  alphaCutoff: double,
-): none from "native_mesh.hpp" as doof_game::drawNativeSimpleMesh
+// ---- Events and input ----------------------------------------------------------
 
-export import function drawNativeTexturedSimpleMesh(
-  mesh: NativeSimpleMesh,
-  metalTextureHandle: long,
-  metalRenderCommandEncoderHandle: long,
-  metalDeviceHandle: long,
-  blendMode: int,
-  hasColorAttachment: bool,
-  hasDepthAttachment: bool,
-  m00: double,
-  m01: double,
-  m02: double,
-  m03: double,
-  m10: double,
-  m11: double,
-  m12: double,
-  m13: double,
-  m20: double,
-  m21: double,
-  m22: double,
-  m23: double,
-  m30: double,
-  m31: double,
-  m32: double,
-  m33: double,
-  modelM00: double,
-  modelM01: double,
-  modelM02: double,
-  modelM03: double,
-  modelM10: double,
-  modelM11: double,
-  modelM12: double,
-  modelM13: double,
-  modelM20: double,
-  modelM21: double,
-  modelM22: double,
-  modelM23: double,
-  modelM30: double,
-  modelM31: double,
-  modelM32: double,
-  modelM33: double,
-  n00: double,
-  n01: double,
-  n02: double,
-  n10: double,
-  n11: double,
-  n12: double,
-  n20: double,
-  n21: double,
-  n22: double,
-  ambientLight: double,
-  directionalLight: double,
-  lightDirectionX: double,
-  lightDirectionY: double,
-  lightDirectionZ: double,
-  eyeX: double,
-  eyeY: double,
-  eyeZ: double,
-  lightRed: double,
-  lightGreen: double,
-  lightBlue: double,
-  ambientRed: double,
-  ambientGreen: double,
-  ambientBlue: double,
-  red: double,
-  green: double,
-  blue: double,
-  alpha: double,
-  whiteBlend: double,
-  uvOffsetX: double,
-  uvOffsetY: double,
-  uvScaleX: double,
-  uvScaleY: double,
-  specular: double,
-  shininess: double,
-  fresnel: double,
-  fresnelPower: double,
-  alphaCutoff: double,
-): none from "native_mesh.hpp" as doof_game::drawNativeTexturedSimpleMesh
+export class NativeGameEvent {
+  readonly kindCode: int
+  readonly keyCode: int = 0
+  readonly mouseButtonCode: int = 0
+  readonly x: double = 0.0
+  readonly y: double = 0.0
+  readonly deltaX: double = 0.0
+  readonly deltaY: double = 0.0
+  readonly panDeltaX: double = 0.0
+  readonly panDeltaY: double = 0.0
+  readonly scrollDeltaX: double = 0.0
+  readonly scrollDeltaY: double = 0.0
+  readonly pixelWidth: int = 0
+  readonly pixelHeight: int = 0
+  readonly magnificationDelta: double = 0.0
+  readonly controllerSlotCode: int = 0
+  readonly controllerName: string = ""
+}
 
-export import function drawNativeSimpleModelBatch(
-  mesh: NativeSimpleMesh,
-  batch: NativeSimpleModelBatch,
-  metalTextureHandle: long,
-  textured: bool,
-  metalRenderCommandEncoderHandle: long,
-  metalDeviceHandle: long,
-  blendMode: int,
-  hasColorAttachment: bool,
-  hasDepthAttachment: bool,
-  m00: double,
-  m01: double,
-  m02: double,
-  m03: double,
-  m10: double,
-  m11: double,
-  m12: double,
-  m13: double,
-  m20: double,
-  m21: double,
-  m22: double,
-  m23: double,
-  m30: double,
-  m31: double,
-  m32: double,
-  m33: double,
-  ambientLight: double,
-  directionalLight: double,
-  lightDirectionX: double,
-  lightDirectionY: double,
-  lightDirectionZ: double,
-  eyeX: double,
-  eyeY: double,
-  eyeZ: double,
-  lightRed: double,
-  lightGreen: double,
-  lightBlue: double,
-  ambientRed: double,
-  ambientGreen: double,
-  ambientBlue: double,
-): none from "native_mesh.hpp" as doof_game::drawNativeSimpleModelBatch
+import function _newInput(): long from "input.h" as inca_game_input_new
+import function _freeInput(input: long): none from "input.h" as inca_game_input_free
+import function _nextFrame(input: long): none from "input.h" as inca_game_input_next_frame
+import function _setKey(input: long, key: int, down: bool): none from "input.h" as inca_game_input_set_key
+import function _setMouseButton(input: long, button: int, down: bool): none from "input.h" as inca_game_input_set_mouse_button
+import function _setValue(input: long, which: int, value: double): none from "input.h" as inca_game_input_set
+import function _addValue(input: long, which: int, amount: double): none from "input.h" as inca_game_input_add
+import function _setController(input: long, slot: int, name: string, connected: bool): none from "input.h" as inca_game_input_set_controller
+import function _setButton(input: long, slot: int, button: int, down: bool): none from "input.h" as inca_game_input_set_button
+import function _setAxis(input: long, slot: int, axis: int, value: double): none from "input.h" as inca_game_input_set_axis
+import function _key(input: long, key: int): bool from "input.h" as inca_game_input_key
+import function _mouseButton(input: long, button: int): bool from "input.h" as inca_game_input_mouse_button
+import function _value(input: long, which: int): double from "input.h" as inca_game_input_value
+import function _connected(input: long, slot: int): bool from "input.h" as inca_game_input_connected
+import function _name(input: long, slot: int): string from "input.h" as inca_game_input_name
+import function _button(input: long, slot: int, button: int): bool from "input.h" as inca_game_input_button
+import function _axis(input: long, slot: int, axis: int): double from "input.h" as inca_game_input_axis
 
-export import function drawNativeShader(
-  pipeline: NativeShaderPipeline,
-  vertexBufferIndices: int[],
-  vertexBufferHandles: long[],
-  vertexBufferOffsets: int[],
-  uniformSlots: int[],
-  uniformBufferHandles: long[],
-  uniformOffsets: int[],
-  uniformLengths: int[],
-  uniformBytes: readonly byte[],
-  textureSlots: int[],
-  textureHandles: long[],
-  indexBufferHandle: long,
-  indexCount: int,
-  vertexCount: int,
-  instanceCount: int,
-  metalRenderCommandEncoderHandle: long,
-  blendMode: int,
-  hasColorAttachment: bool,
-  hasDepthAttachment: bool,
-): Result<none, string> from "native_mesh.hpp" as doof_game::drawNativeShader
+// The numbers in input.h.
+readonly MOUSE_X = 0
+readonly MOUSE_Y = 1
+readonly MOUSE_DELTA_X = 2
+readonly MOUSE_DELTA_Y = 3
+readonly PAN_DELTA_X = 4
+readonly PAN_DELTA_Y = 5
+readonly SCROLL_DELTA_X = 6
+readonly SCROLL_DELTA_Y = 7
+readonly MAGNIFICATION = 8
 
-export import function drawNativeEquirectangularSkyMap(
-  metalTextureHandle: long,
-  metalRenderCommandEncoderHandle: long,
-  metalDeviceHandle: long,
-  hasDepthAttachment: bool,
-  pixelWidth: int,
-  pixelHeight: int,
-  fovYRadians: double,
-  exposure: double,
-  rotationM00: double,
-  rotationM01: double,
-  rotationM02: double,
-  rotationM10: double,
-  rotationM11: double,
-  rotationM12: double,
-  rotationM20: double,
-  rotationM21: double,
-  rotationM22: double,
-): none from "native_mesh.hpp" as doof_game::drawNativeEquirectangularSkyMap
+export class NativeInputState {
+  readonly handle: long
 
-export import function drawNativeSpaceDust(
-  dust: NativeSpaceDust,
-  metalRenderCommandEncoderHandle: long,
-  metalDeviceHandle: long,
-  hasDepthAttachment: bool,
-  pixelWidth: int,
-  pixelHeight: int,
-  cameraX: double,
-  cameraY: double,
-  cameraZ: double,
-  fieldSize: double,
-  particleSize: double,
-  fadeStart: double,
-  fadeEnd: double,
-  opacity: double,
-  red: double,
-  green: double,
-  blue: double,
-  m00: double,
-  m01: double,
-  m02: double,
-  m03: double,
-  m10: double,
-  m11: double,
-  m12: double,
-  m13: double,
-  m20: double,
-  m21: double,
-  m22: double,
-  m23: double,
-  m30: double,
-  m31: double,
-  m32: double,
-  m33: double,
-): none from "native_mesh.hpp" as doof_game::drawNativeSpaceDust
+  static create(): NativeInputState => NativeInputState { handle: _newInput() }
+  resetFrameDeltas(): none => _nextFrame(handle)
+  setKeyDownCode(key: int, isDown: bool): none => _setKey(handle, key, isDown)
+  setMouseButtonDownCode(button: int, isDown: bool): none => _setMouseButton(handle, button, isDown)
+  setControllerConnectedCode(slot: int, name: string, isConnected: bool): none => _setController(handle, slot, name, isConnected)
+  setControllerButtonDownCode(slot: int, button: int, isDown: bool): none => _setButton(handle, slot, button, isDown)
+  setControllerAxisCode(slot: int, axis: int, value: double): none => _setAxis(handle, slot, axis, value)
+  setMousePosition(x: double, y: double): none {
+    _setValue(handle, MOUSE_X, x)
+    _setValue(handle, MOUSE_Y, y)
+  }
+  addMouseDelta(x: double, y: double): none {
+    _addValue(handle, MOUSE_DELTA_X, x)
+    _addValue(handle, MOUSE_DELTA_Y, y)
+  }
+  addPanDelta(x: double, y: double): none {
+    _addValue(handle, PAN_DELTA_X, x)
+    _addValue(handle, PAN_DELTA_Y, y)
+  }
+  addScrollDelta(x: double, y: double): none {
+    _addValue(handle, SCROLL_DELTA_X, x)
+    _addValue(handle, SCROLL_DELTA_Y, y)
+  }
+  addMagnificationDelta(delta: double): none => _addValue(handle, MAGNIFICATION, delta)
+  isKeyDownCode(key: int): bool => _key(handle, key)
+  isMouseButtonDownCode(button: int): bool => _mouseButton(handle, button)
+  isControllerConnectedCode(slot: int): bool => _connected(handle, slot)
+  controllerNameCode(slot: int): string => _name(handle, slot)
+  isControllerButtonDownCode(slot: int, button: int): bool => _button(handle, slot, button)
+  controllerAxisCode(slot: int, axis: int): double => _axis(handle, slot, axis)
+  mouseX(): double => _value(handle, MOUSE_X)
+  mouseY(): double => _value(handle, MOUSE_Y)
+  mouseDeltaX(): double => _value(handle, MOUSE_DELTA_X)
+  mouseDeltaY(): double => _value(handle, MOUSE_DELTA_Y)
+  panDeltaX(): double => _value(handle, PAN_DELTA_X)
+  panDeltaY(): double => _value(handle, PAN_DELTA_Y)
+  scrollDeltaX(): double => _value(handle, SCROLL_DELTA_X)
+  scrollDeltaY(): double => _value(handle, SCROLL_DELTA_Y)
+  magnificationDelta(): double => _value(handle, MAGNIFICATION)
 
-export import function runNativeGameApp(
-  title: string,
-  windowed: bool,
-  windowWidth: int,
-  windowHeight: int,
-  continuousRendering: bool,
-  onEvent: (event: NativeGameEvent, input: NativeInputState): none,
-  onRender: (surface: NativeGameSurface, input: NativeInputState): none,
+  destructor { _freeInput(handle) }
+}
+
+// ---- Apps --------------------------------------------------------------------
+
+import function _newApp(title: string, windowed: bool, width: int, height: int, input: long): long from "window.h" as inca_game_app_new
+import function _appSurface(app: long): long from "window.h" as inca_game_app_surface
+import isolated function _appFps(app: long): double from "window.h" as inca_game_app_fps
+import function _runApp(
+  app: long,
+  continuous: bool,
+  onEvent: (kind: int, code: int, x: double, y: double, deltaX: double, deltaY: double, name: string): none,
+  onRender: (): none,
   drainEvents: (): int,
-): Result<none, string> from "native_game.hpp" as doof_game::runNativeGameApp
+): bool from "window.h" as inca_game_app_run
 
-export import function requestGameAppWake(): none from "native_game.hpp" as doof_game::requestGameAppWake
-export import function requestGameAppRender(): none from "native_game.hpp" as doof_game::requestGameAppRender
-export import function requestGameAppStop(): none from "native_game.hpp" as doof_game::requestGameAppStop
-export import function beginGameAppPanGesture(x: double, y: double): none from "native_game.hpp" as doof_game::beginGameAppPanGesture
-export import function updateGameAppPanGesture(x: double, y: double): none from "native_game.hpp" as doof_game::updateGameAppPanGesture
-export import function endGameAppPanGesture(): none from "native_game.hpp" as doof_game::endGameAppPanGesture
-export import function cancelGameAppPanGesture(): none from "native_game.hpp" as doof_game::cancelGameAppPanGesture
-export import function cancelGameAppPanInertia(): none from "native_game.hpp" as doof_game::cancelGameAppPanInertia
+export class NativeGameApp {
+  private handle: long
+  private appSurface: NativeGameSurface
+  private appInput: NativeInputState
+
+  static create(title: string, windowed: bool, windowWidth: int, windowHeight: int): NativeGameApp {
+    appInput := NativeInputState.create()
+    handle := _newApp(title, windowed, windowWidth, windowHeight, appInput.handle)
+    return NativeGameApp { handle, appSurface: NativeGameSurface { handle: _appSurface(handle) }, appInput }
+  }
+
+  surface(): NativeGameSurface => appSurface
+  input(): NativeInputState => appInput
+  isolated fps(): double => _appFps(handle)
+
+  run(
+    continuousRendering: bool,
+    onEvent: (event: NativeGameEvent, input: NativeInputState): none,
+    onRender: (surface: NativeGameSurface, input: NativeInputState): none,
+    drainEvents: (): int,
+  ): Result<none, string> {
+    return done(_runApp(
+      handle,
+      continuousRendering,
+      (kind: int, code: int, x: double, y: double, deltaX: double, deltaY: double, name: string): none =>
+        onEvent(nativeEvent(kind, code, x, y, deltaX, deltaY, name), appInput),
+      (): none => onRender(appSurface, appInput),
+      drainEvents,
+    ))
+  }
+
+  destructor { _releaseHere(handle) }
+}
+
+// The kinds that window.m reports, which are among those in event.inca.
+readonly RESIZED = 1
+readonly KEY_DOWN = 2
+readonly KEY_UP = 3
+readonly MOUSE_DOWN = 4
+readonly MOUSE_UP = 5
+readonly MOUSE_MOVE = 6
+readonly SCROLL = 7
+readonly MAGNIFY = 9
+readonly PAN = 10
+readonly CONTROLLER_CONNECTED = 11
+readonly CONTROLLER_DISCONNECTED = 12
+readonly OTHER_BUTTON = 3
+
+function nativeEvent(kindCode: int, code: int, x: double, y: double, deltaX: double, deltaY: double, name: string): NativeGameEvent {
+  return case kindCode {
+    RESIZED -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, pixelWidth: int(x), pixelHeight: int(y) },
+    KEY_DOWN | KEY_UP -> NativeGameEvent { kindCode, keyCode: code },
+    MOUSE_DOWN | MOUSE_UP -> NativeGameEvent { kindCode, mouseButtonCode: code, x, y },
+    MOUSE_MOVE -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, x, y, deltaX, deltaY },
+    SCROLL -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, x, y, scrollDeltaX: deltaX, scrollDeltaY: deltaY },
+    MAGNIFY -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, x, y, magnificationDelta: deltaX },
+    PAN -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, x, y, panDeltaX: deltaX, panDeltaY: deltaY },
+    CONTROLLER_CONNECTED | CONTROLLER_DISCONNECTED ->
+      NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, controllerSlotCode: code, controllerName: name },
+    _ -> NativeGameEvent { kindCode },
+  }
+}
+
+// These do nothing unless an app runs.
+export import function requestGameAppWake(): none from "window.h" as inca_game_app_wake
+export import function requestGameAppRender(): none from "window.h" as inca_game_app_render
+export import function requestGameAppStop(): none from "window.h" as inca_game_app_stop
+export import function beginGameAppPanGesture(x: double, y: double): none from "window.h" as inca_game_app_begin_pan
+export import function updateGameAppPanGesture(x: double, y: double): none from "window.h" as inca_game_app_update_pan
+export import function endGameAppPanGesture(): none from "window.h" as inca_game_app_end_pan
+export import function cancelGameAppPanGesture(): none from "window.h" as inca_game_app_cancel_pan
+export import function cancelGameAppPanInertia(): none from "window.h" as inca_game_app_cancel_pan_inertia

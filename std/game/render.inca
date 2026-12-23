@@ -444,9 +444,9 @@ export class RenderTarget {
 export class DepthTexture {
   private native: NativeDepthTexture
 
-  pixelWidth(): int => native.pixelWidth()
-  pixelHeight(): int => native.pixelHeight()
-  nativeTextureHandle(): long => native.metalTextureHandle()
+  pixelWidth(): int => native.pixelWidth
+  pixelHeight(): int => native.pixelHeight
+  nativeTextureHandle(): long => native.metalTextureHandle
   metalTextureHandle(): long => nativeTextureHandle()
 }
 
@@ -719,6 +719,7 @@ export class RenderPass {
 
   surface(): GameSurface => gameSurface
   camera(): Camera => passCamera
+  nativePass(): NativeRenderPass => native
   nativeCommandEncoderHandle(): long => native.metalRenderCommandEncoderHandle()
   metalRenderCommandEncoderHandle(): long => nativeCommandEncoderHandle()
   metalCommandBufferHandle(): long => native.metalCommandBufferHandle()
@@ -759,7 +760,7 @@ export class Renderer {
 
   pass(desc: RenderPassDescriptor, draw: (pass: RenderPass): none): none {
     let passSurface = gameSurface
-    let nativePass: NativeRenderPass | none = none
+    let target: NativeTexture | none = none
     if desc.target.kind == RenderTargetKind.Texture {
       texture := desc.target.texture else {
         panic("RenderTarget.into needs a texture")
@@ -768,37 +769,23 @@ export class Renderer {
         panic("render passes can only draw into textures made with createRenderTexture")
       }
       passSurface = gameSurface.sizedAs(texture.pixelWidth(), texture.pixelHeight(), texture.scale())
-      nativePass = nativeFrame.beginTexturePass(
-        texture.native,
-        clearKindCode(desc.clear.kind),
-        desc.clear.colorValue.r,
-        desc.clear.colorValue.g,
-        desc.clear.colorValue.b,
-        desc.clear.colorValue.a,
-        desc.clear.depthValue,
-        depthModeCode(desc.depth.mode),
-        blendModeCode(desc.blend.mode),
-        windingModeCode(desc.winding),
-        cullModeCode(desc.cull),
-      )
-    } else {
-      if offscreen && !gameSurface.isOffscreen() {
-        panic("renderOffscreen can only draw into render textures")
-      }
-      nativePass = nativeFrame.beginPass(
-        clearKindCode(desc.clear.kind),
-        desc.clear.colorValue.r,
-        desc.clear.colorValue.g,
-        desc.clear.colorValue.b,
-        desc.clear.colorValue.a,
-        desc.clear.depthValue,
-        depthModeCode(desc.depth.mode),
-        blendModeCode(desc.blend.mode),
-        windingModeCode(desc.winding),
-        cullModeCode(desc.cull),
-      )
+      target = texture.native
+    } else if offscreen && !gameSurface.isOffscreen() {
+      panic("renderOffscreen can only draw into render textures")
     }
-    started := nativePass!
+    started := nativeFrame.beginPass(
+      target,
+      clearKindCode(desc.clear.kind),
+      desc.clear.colorValue.r,
+      desc.clear.colorValue.g,
+      desc.clear.colorValue.b,
+      desc.clear.colorValue.a,
+      desc.clear.depthValue,
+      depthModeCode(desc.depth.mode),
+      blendModeCode(desc.blend.mode),
+      windingModeCode(desc.winding),
+      cullModeCode(desc.cull),
+    )
 
     renderPass := RenderPass {
       gameSurface: passSurface,

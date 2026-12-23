@@ -1,5 +1,5 @@
-import { NativeSimpleModelBatch, drawNativeSimpleModelBatch } from "./native"
-import { SimpleMaterial, SimpleMesh, SimpleMeshLighting } from "./mesh"
+import { NativeSimpleModelBatch } from "./native"
+import { SimpleMaterial, SimpleMesh, SimpleMeshLighting, lightingUniform, matrixUniform } from "./mesh"
 import { Point3, RenderPass, Texture } from "./render"
 import { GameSurface } from "./surface"
 import { Rotation, Transform, Vec3 } from "./transform"
@@ -105,55 +105,10 @@ export class SimpleModelBatch {
   private syncNative(): NativeSimpleModelBatch {
     target := native ?? NativeSimpleModelBatch.create(surface.metalDeviceHandle(), capacity)!
     native = target
-    target.setCount(count())
     for slot of 0..<count() {
       if dirty[slot] != 0 {
         transform := transforms[slot]
-        matrix := transform.toMat4()
-        normal := transform.toNormalMat3()
-        material := materials[slot]
-        target.setInstance(
-          slot,
-          matrix.m00,
-          matrix.m01,
-          matrix.m02,
-          matrix.m03,
-          matrix.m10,
-          matrix.m11,
-          matrix.m12,
-          matrix.m13,
-          matrix.m20,
-          matrix.m21,
-          matrix.m22,
-          matrix.m23,
-          matrix.m30,
-          matrix.m31,
-          matrix.m32,
-          matrix.m33,
-          normal.m00,
-          normal.m01,
-          normal.m02,
-          normal.m10,
-          normal.m11,
-          normal.m12,
-          normal.m20,
-          normal.m21,
-          normal.m22,
-          material.tint.r,
-          material.tint.g,
-          material.tint.b,
-          material.tint.a,
-          material.whiteBlend,
-          material.uvOffset.x,
-          material.uvOffset.y,
-          material.uvScale.x,
-          material.uvScale.y,
-          material.specular,
-          material.shininess,
-          material.fresnel,
-          material.fresnelPower,
-          material.alphaCutoff,
-        )
+        target.setInstance(slot, transform.toMat4(), transform.toNormalMat3(), materials[slot])
         dirty[slot] = 0
       }
     }
@@ -254,48 +209,13 @@ export function drawSimpleModelBatch(
     return
   }
 
-  nativeBatch := batch.syncNative()
-  mvp := pass.camera().matrix(pass.surface())
-  eye := pass.camera().transform.position
-  drawNativeSimpleModelBatch(
-    batch.mesh.nativeSimpleMesh(),
-    nativeBatch,
+  camera := pass.camera()
+  batch.mesh.nativeSimpleMesh().drawBatch(
+    pass.nativePass(),
+    batch.syncNative(),
+    batch.count(),
     batch.texture?.metalTextureHandle() ?? 0L,
-    batch.texture != none,
-    pass.metalRenderCommandEncoderHandle(),
-    pass.metalDeviceHandle(),
-    pass.nativeBlendModeCode(),
-    pass.hasColorAttachment(),
-    pass.hasDepthAttachment(),
-    mvp.m00,
-    mvp.m01,
-    mvp.m02,
-    mvp.m03,
-    mvp.m10,
-    mvp.m11,
-    mvp.m12,
-    mvp.m13,
-    mvp.m20,
-    mvp.m21,
-    mvp.m22,
-    mvp.m23,
-    mvp.m30,
-    mvp.m31,
-    mvp.m32,
-    mvp.m33,
-    lighting.ambient,
-    lighting.directional,
-    lighting.direction.x,
-    lighting.direction.y,
-    lighting.direction.z,
-    eye.x,
-    eye.y,
-    eye.z,
-    lighting.lightColor.r,
-    lighting.lightColor.g,
-    lighting.lightColor.b,
-    lighting.ambientColor.r,
-    lighting.ambientColor.g,
-    lighting.ambientColor.b,
+    matrixUniform(camera.matrix(pass.surface())),
+    lightingUniform(lighting, camera.transform.position),
   )
 }

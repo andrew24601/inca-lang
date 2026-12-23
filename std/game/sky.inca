@@ -1,3 +1,5 @@
+import { tan } from "std/math"
+
 import { drawNativeEquirectangularSkyMap } from "./native"
 import { RenderPass, Texture } from "./render"
 
@@ -14,24 +16,12 @@ export function drawEquirectangularSkyMap(
   fovYRadians: double = 1.0471975512,
   exposure: double = 1.0,
 ): none {
-  cameraRotation := pass.camera().transform.rotation.toMat3()
-  drawNativeEquirectangularSkyMap(
-    skyMap.texture.metalTextureHandle(),
-    pass.metalRenderCommandEncoderHandle(),
-    pass.metalDeviceHandle(),
-    pass.hasDepthAttachment(),
-    pass.surface().pixelWidth(),
-    pass.surface().pixelHeight(),
-    fovYRadians,
-    exposure,
-    cameraRotation.m00,
-    cameraRotation.m01,
-    cameraRotation.m02,
-    cameraRotation.m10,
-    cameraRotation.m11,
-    cameraRotation.m12,
-    cameraRotation.m20,
-    cameraRotation.m21,
-    cameraRotation.m22,
-  )
+  rotation := pass.camera().transform.rotation.toMat3()
+  drawNativeEquirectangularSkyMap(pass.nativePass(), skyMap.texture.metalTextureHandle(), [
+    double(pass.surface().pixelWidth()), double(pass.surface().pixelHeight()), tan(fovYRadians * 0.5), exposure,
+    rotation.m00, rotation.m01, rotation.m02,
+    rotation.m10, rotation.m11, rotation.m12,
+    rotation.m20, rotation.m21, rotation.m22,
+    0.0, 0.0, 0.0,
+  ])
 }

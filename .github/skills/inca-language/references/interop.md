@@ -13,6 +13,8 @@ export import isolated function ...                       // re-export to other 
 
 - A quoted header is found relative to the importing file. A `.c` file with the
   same name beside it (`lib/greet.c`) is compiled into the program automatically.
+  So is a `.m` file, in Objective-C without ARC; name `objc` in `linkLibraries`
+  and what it uses in `frameworks`. Worked example: `std/game`.
 - `as` names the C symbol when it differs from the Inca name.
 - Numbers, `bool`, `char` and enums pass as their C types. (Enum variants' C
   values are chosen by the layout store, so packages usually pass `mode.value`
@@ -66,4 +68,4 @@ C++ imports needs no C++ compiler.
   watch in `extraCopyPaths`; `frameworks` and `linkLibraries` likewise
   (entries under `macos` are added).
 
-Worked example: `tests/samples/cxx/`, and `std/game`.
+Worked example: `tests/samples/cxx/`.

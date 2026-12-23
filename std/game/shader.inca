@@ -1,10 +1,6 @@
 import { BlobBuilder } from "std/blob"
 
-import {
-  NativeShaderBuffer,
-  NativeShaderPipeline,
-  drawNativeShader,
-} from "./native"
+import { NativeShaderBuffer, NativeShaderPipeline } from "./native"
 import { GameSurface } from "./surface"
 import { DepthTexture, RenderPass, Texture } from "./render"
 import { ShaderProgram } from "./shader_program"
@@ -142,13 +138,14 @@ export class ShaderBuffer {
     if data.length == 0 {
       return Failure("Shader buffer update data must not be empty")
     }
-    if offset < 0 || offset + data.length > native.byteLength() {
+    if offset < 0 || offset + data.length > native.byteLength {
       return Failure("Shader buffer update range exceeds the buffer")
     }
-    return native.update(data, offset)
+    native.update(data, offset)
+    return Success()
   }
 
-  byteLength(): int => native.byteLength()
+  byteLength(): int => native.byteLength
   nativeHandle(): long => native.metalBufferHandle()
 }
 
@@ -205,24 +202,18 @@ export class ShaderPipeline {
       return Failure("Shader pipeline must include at least one vertex layout")
     }
 
-    let attributeIndices: int[] = []
-    let attributeBuffers: int[] = []
-    let attributeOffsets: int[] = []
-    let attributeFormats: int[] = []
+    attributes: int[] := []
     for attribute of desc.attributes {
       if attribute.attribute < 0 || attribute.buffer < 0 || attribute.offset < 0 {
         return Failure("Shader vertex attribute index, buffer, and offset must be non-negative")
       }
-      attributeIndices.push(attribute.attribute)
-      attributeBuffers.push(attribute.buffer)
-      attributeOffsets.push(attribute.offset)
-      attributeFormats.push(shaderVertexFormatCode(attribute.format))
+      attributes.push(attribute.attribute)
+      attributes.push(attribute.buffer)
+      attributes.push(attribute.offset)
+      attributes.push(shaderVertexFormatCode(attribute.format))
     }
 
-    let layoutBuffers: int[] = []
-    let layoutStrides: int[] = []
-    let layoutStepFunctions: int[] = []
-    let layoutStepRates: int[] = []
+    layouts: int[] := []
     for layout of desc.layouts {
       if layout.buffer < 0 {
         return Failure("Shader vertex layout buffer index must be non-negative")
@@ -233,15 +224,15 @@ export class ShaderPipeline {
       if layout.stepRate <= 0 {
         return Failure("Shader vertex layout step rate must be positive")
       }
-      layoutBuffers.push(layout.buffer)
-      layoutStrides.push(layout.stride)
-      layoutStepFunctions.push(shaderVertexStepFunctionCode(layout.stepFunction))
-      layoutStepRates.push(layout.stepRate)
+      layouts.push(layout.buffer)
+      layouts.push(layout.stride)
+      layouts.push(shaderVertexStepFunctionCode(layout.stepFunction))
+      layouts.push(layout.stepRate)
     }
 
     let uniformNames: string[] = []
     let uniformIndices: int[] = []
-    let uniformStageCodes: int[] = []
+    uniforms: int[] := []
     for uniform of desc.uniforms {
       // Metal shares one vertex buffer table between vertex buffers and
       // vertex-visible uniforms, so their indices must not collide.
@@ -254,17 +245,19 @@ export class ShaderPipeline {
       }
       uniformNames.push(uniform.name)
       uniformIndices.push(uniform.index)
-      uniformStageCodes.push(shaderStagesCode(uniform.stages))
+      uniforms.push(uniform.index)
+      uniforms.push(shaderStagesCode(uniform.stages))
     }
     try uniformSlots := resolveSlots(uniformNames, uniformIndices, "Shader uniform")
 
     let textureNames: string[] = []
     let textureIndices: int[] = []
-    let textureStageCodes: int[] = []
+    textures: int[] := []
     for texture of desc.textures {
       textureNames.push(texture.name)
       textureIndices.push(texture.index)
-      textureStageCodes.push(shaderStagesCode(texture.stages))
+      textures.push(texture.index)
+      textures.push(shaderStagesCode(texture.stages))
     }
     try textureSlots := resolveSlots(textureNames, textureIndices, "Shader texture")
 
@@ -274,20 +267,10 @@ export class ShaderPipeline {
       fragmentSource,
       program.vertexFunction,
       program.fragmentFunction,
-      attributeIndices,
-      attributeBuffers,
-      attributeOffsets,
-      attributeFormats,
-      layoutBuffers,
-      layoutStrides,
-      layoutStepFunctions,
-      layoutStepRates,
-      uniformNames,
-      uniformIndices,
-      uniformStageCodes,
-      textureNames,
-      textureIndices,
-      textureStageCodes,
+      attributes,
+      layouts,
+      uniforms,
+      textures,
     ) else error {
       return Failure(error)
     }
@@ -357,27 +340,16 @@ export class ShaderDraw {
   textures: readonly ShaderTextureBinding[] = []
 }
 
-class NativeVertexBuffers {
-  indices: int[] = []
-  handles: long[] = []
-  offsets: int[] = []
-}
-
+// Which of the pipeline's uniforms, its buffer or 0, an offset and a length, for
+// each of them. Without a buffer, the offset is one into `bytes`.
 class NativeUniforms {
-  slots: int[] = []
-  handles: long[] = []
-  offsets: int[] = []
-  lengths: int[] = []
+  slots: long[] = []
   let bytes: readonly byte[] = []
 }
 
-class NativeTextures {
-  slots: int[] = []
-  handles: long[] = []
-}
-
-function collectVertexBuffers(bindings: readonly ShaderVertexBufferBinding[]): Result<NativeVertexBuffers, string> {
-  result := NativeVertexBuffers {}
+function collectVertexBuffers(bindings: readonly ShaderVertexBufferBinding[]): Result<long[], string> {
+  // An index, a buffer and an offset for each.
+  result: long[] := []
   for binding of bindings {
     if binding.index < 0 {
       return Failure("Shader vertex buffer binding index must be non-negative")
@@ -388,9 +360,9 @@ function collectVertexBuffers(bindings: readonly ShaderVertexBufferBinding[]): R
     if binding.offset >= binding.buffer.byteLength() {
       return Failure("Shader vertex buffer binding offset must be smaller than its buffer")
     }
-    result.indices.push(binding.index)
-    result.handles.push(binding.buffer.nativeHandle())
-    result.offsets.push(binding.offset)
+    result.push(long(binding.index))
+    result.push(binding.buffer.nativeHandle())
+    result.push(long(binding.offset))
   }
   return Success(result)
 }
@@ -428,7 +400,7 @@ function collectUniforms(pipeline: ShaderPipeline, bindings: readonly ShaderUnif
   for binding of bindings {
     ordinal := pipeline.uniformSlotOrdinal(binding.name)
     try markBound(bound, ordinal, binding.name, "Shader uniform")
-    result.slots.push(ordinal)
+    result.slots.push(long(ordinal))
 
     if binding.bytes != none && binding.buffer != none {
       return Failure("Shader uniform binding '${binding.name}' must not set both bytes and buffer")
@@ -440,9 +412,9 @@ function collectUniforms(pipeline: ShaderPipeline, bindings: readonly ShaderUnif
       if binding.offset % SHADER_UNIFORM_BUFFER_OFFSET_ALIGNMENT != 0 {
         return Failure("Shader uniform binding '${binding.name}' offset must be a multiple of ${SHADER_UNIFORM_BUFFER_OFFSET_ALIGNMENT}")
       }
-      result.handles.push(buffer.nativeHandle())
-      result.offsets.push(binding.offset)
-      result.lengths.push(buffer.byteLength() - binding.offset)
+      result.slots.push(buffer.nativeHandle())
+      result.slots.push(long(binding.offset))
+      result.slots.push(long(buffer.byteLength() - binding.offset))
     } else if bytes := binding.bytes {
       if bytes.length == 0 {
         return Failure("Shader uniform binding '${binding.name}' bytes must not be empty")
@@ -450,9 +422,9 @@ function collectUniforms(pipeline: ShaderPipeline, bindings: readonly ShaderUnif
       if binding.offset != 0 {
         return Failure("Shader uniform binding '${binding.name}' offset applies only to buffers")
       }
-      result.handles.push(0L)
-      result.offsets.push(int(packed.length()))
-      result.lengths.push(bytes.length)
+      result.slots.push(0L)
+      result.slots.push(packed.length())
+      result.slots.push(long(bytes.length))
       packed.writeBytes(bytes)
     } else {
       return Failure("Shader uniform binding '${binding.name}' must set bytes or buffer")
@@ -463,8 +435,9 @@ function collectUniforms(pipeline: ShaderPipeline, bindings: readonly ShaderUnif
   return Success(result)
 }
 
-function collectTextures(pipeline: ShaderPipeline, bindings: readonly ShaderTextureBinding[]): Result<NativeTextures, string> {
-  result := NativeTextures {}
+function collectTextures(pipeline: ShaderPipeline, bindings: readonly ShaderTextureBinding[]): Result<long[], string> {
+  // Which of the pipeline's textures, and the texture, for each.
+  result: long[] := []
   let bound: bool[] = []
   let names: string[] = []
   for i of 0..<pipeline.textureSlotCount() {
@@ -481,8 +454,8 @@ function collectTextures(pipeline: ShaderPipeline, bindings: readonly ShaderText
     }
     ordinal := pipeline.textureSlotOrdinal(binding.name)
     try markBound(bound, ordinal, binding.name, "Shader texture")
-    result.slots.push(ordinal)
-    result.handles.push(binding.nativeHandle())
+    result.push(long(ordinal))
+    result.push(binding.nativeHandle())
   }
   try requireAllBound(bound, names, "Shader texture")
   return Success(result)
@@ -515,25 +488,14 @@ export function drawShader(pass: RenderPass, draw: ShaderDraw): Result<none, str
     return Failure("Shader non-indexed draw must include a positive vertex count")
   }
 
-  return drawNativeShader(
-    draw.pipeline.nativeShaderPipeline(),
-    vertexBuffers.indices,
-    vertexBuffers.handles,
-    vertexBuffers.offsets,
+  return draw.pipeline.nativeShaderPipeline().draw(
+    pass.nativePass(),
+    vertexBuffers,
     uniforms.slots,
-    uniforms.handles,
-    uniforms.offsets,
-    uniforms.lengths,
     uniforms.bytes,
-    textures.slots,
-    textures.handles,
+    textures,
     indexBufferHandle,
-    draw.indexCount,
-    draw.vertexCount,
+    if draw.indexBuffer != none then draw.indexCount else draw.vertexCount,
     draw.instanceCount,
-    pass.nativeCommandEncoderHandle(),
-    pass.nativeBlendModeCode(),
-    pass.hasColorAttachment(),
-    pass.hasDepthAttachment(),
   )
 }

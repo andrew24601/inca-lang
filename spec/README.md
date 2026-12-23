@@ -58,9 +58,7 @@ too, and the tests check that no object is left.
 
 ## A real program
 
-A large game written for doof compiles as it is, its Metal viewer included, with
-the C++ and Objective-C++ code of `std/game` and `std/image`. Drawn without
-a window, 13 frames from six points in the game are the same PNG files, byte
+A large game written for doof compiles as it is, its Metal viewer included. Drawn without a window, 13 frames from six points in the game are the same PNG files, byte
 for byte, as with doof. The program has not been played in its window yet.
 
 Of its 3,599 tests 3,595 pass, also under the address and undefined-behaviour

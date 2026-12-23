@@ -175,8 +175,8 @@ class Emitted {
   program: Program
   // Units that were checked and emitted, not reused.
   checked: string[]
-  // Those of the names that are C++, with their extension.
-  cxx: Map<string, string>
+  // The extensions of those of the names that are not C.
+  others: Map<string, string>
   packages: Package[]
 }
 
@@ -246,13 +246,13 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
   // C++ files take longest to compile, so they come first. Modules that import
   // from the same header share the C file beside it.
   natives: Map<string, ModuleOutput> := {}
-  cxx: Map<string, string> := {}
+  others: Map<string, string> := {}
   packages := Packages { library: program.library + "/" }
   addNative := (output: ModuleOutput): none => {
     if natives.has(output.name) { return }
     natives.set(output.name, output)
     names.push(output.name)
-    if output.extension != "c" { cxx.set(output.name, output.extension) }
+    if output.extension != "c" { others.set(output.name, output.extension) }
   }
   for module of program.modules {
     cxx_ := importsCxx(module)
@@ -274,10 +274,10 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     }
     for source of package_.manifest.sources { addNative(sourceOutput(package_, source, Facts { declarations, store })) }
   }
-  if cxx.size > 0 {
+  if hasCxx(others) {
     for name of ["inca_cxx.hpp", "doof_runtime.hpp"] {
       if !writeIfChanged("${code}/${name}", resource("runtime/" + name)) { continue }
-      for user, _ of cxx { deleteFile("${code}/${user}.o") }
+      for user, _ of others { deleteFile("${code}/${user}.o") }
     }
   }
   for _, output of natives { if output.extension != "c" { save(output.name, output.source, output.header, output.extension) } }
@@ -309,7 +309,7 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     names.push(output.name)
   }
   compiling?.start()
-  removeOthers(code, names, cxx)
+  removeOthers(code, names, others)
   // The order units are found in depends on what was reused.
   names.sort((a, b) => compareText(a, b))
   pendingLayout := options.directory + "/layout.next"
@@ -322,7 +322,7 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     writeState(options.directory, sources, units, answers)
   }
   options.timings.mark("save")
-  return Emitted { names, program, checked, cxx, packages: packages.found }
+  return Emitted { names, program, checked, others, packages: packages.found }
 }
 
 // Reports a problem, unless another attempt without the saved state follows.
@@ -377,17 +377,23 @@ function discardObjects(directory: string): none {
 }
 
 // Files of modules that are no longer part of the program.
-function removeOthers(directory: string, names: string[], cxx: Map<string, string>): none {
+function removeOthers(directory: string, names: string[], others: Map<string, string>): none {
   let kept: Set<string> = ["inca.h"]
-  for name of names { kept.add("${name}.${extensionOf(cxx, name)}"); kept.add(name + ".h"); kept.add(name + ".o") }
+  for name of names { kept.add("${name}.${extensionOf(others, name)}"); kept.add(name + ".h"); kept.add(name + ".o") }
   for name of listFiles(directory) {
-    generated := [".c", ".h", ".o", ".cpp", ".mm"].some((end): bool => name.endsWith(end))
+    generated := [".c", ".h", ".o", ".m", ".cpp", ".mm"].some((end): bool => name.endsWith(end))
     if generated && !kept.has(name) { deleteFile("${directory}/${name}") }
   }
 }
 
-function extensionOf(cxx: Map<string, string>, name: string): string {
-  extension := cxx.get(name) else { return "c" }
+// Whether any of the files needs the C++ compiler, also for linking.
+function hasCxx(others: Map<string, string>): bool {
+  for _, extension of others { if extension != "m" { return true } }
+  return false
+}
+
+function extensionOf(others: Map<string, string>, name: string): string {
+  extension := others.get(name) else { return "c" }
   return extension
 }
 
@@ -453,7 +459,7 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   for name of names {
     objects += "c/${name}.o\n"
     // Those of a build that was stopped are still to do.
-    compiling.add(name, extensionOf(emitted.cxx, name))
+    compiling.add(name, extensionOf(emitted.others, name))
     if compiling.taken.has(name) { compiled.push(name) }
   }
   executable := options.directory + "/program"
@@ -465,13 +471,13 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   options.timings.mark("compile")
   let libraries = ""
   for package_ of emitted.packages {
-    for name of package_.manifest.libraries { libraries += " -l" + name }
+    for name of package_.manifest.libraries { if !libraries.contains(" -l${name} ") { libraries += " -l${name} " } }
     for name of package_.manifest.frameworks { if !libraries.contains("-framework ${name} ") { libraries += " -framework ${name} " } }
   }
   if writeIfChanged(options.directory + "/libraries.txt", libraries) { deleteFile(executable) }
   if !placeResources(entry, options) { return BuildReport { ok: false, compiled, checked } }
   objectsChanged := writeIfChanged(options.directory + "/objects.txt", objects)
-  script := "${if emitted.cxx.size > 0 then compilerCxx else compiler} ${extra} ${options.linkFlags} -o program @objects.txt ${environment("INCA_LDFLAGS")}${libraries} -lm -pthread"
+  script := "${if hasCxx(emitted.others) then compilerCxx else compiler} ${extra} ${options.linkFlags} -o program @objects.txt ${environment("INCA_LDFLAGS")}${libraries} -lm -pthread"
   scriptChanged := writeIfChanged(options.directory + "/link.txt", script)
   if objectsChanged || scriptChanged || !fileExists(executable) {
     deleteFile(executable)

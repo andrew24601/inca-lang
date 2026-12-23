@@ -1,12 +1,7 @@
-import {
-  NativeSimpleMesh,
-  NativeSimpleMeshBuilder,
-  drawNativeSimpleMesh,
-  drawNativeTexturedSimpleMesh,
-} from "./native"
+import { NativeSimpleMesh } from "./native"
 import { GameSurface } from "./surface"
 import { Color, Mat4, Point, Point3, RenderPass, Texture } from "./render"
-import { Vec3 } from "./transform"
+import { Mat3, Vec3 } from "./transform"
 
 export struct Vec2 {
   readonly x: double
@@ -112,44 +107,34 @@ export class SimpleMesh {
       panic("Simple mesh normals length must match positions length")
     }
 
-    nativeBuilder := NativeSimpleMeshBuilder.create()
+    vertices: float[] := []
     for index of 0..<spec.positions.length {
       position := spec.positions[index]
       color := spec.colors[index]
       uv := spec.uvs[index]
       normal := spec.normals[index]
-      nativeBuilder.addVertex(
-        position.x,
-        position.y,
-        position.z,
-        color.r,
-        color.g,
-        color.b,
-        color.a,
-        uv.x,
-        uv.y,
-        normal.x,
-        normal.y,
-        normal.z,
-      )
+      vertices.push(float(position.x))
+      vertices.push(float(position.y))
+      vertices.push(float(position.z))
+      vertices.push(1.0f)
+      vertices.push(float(color.r))
+      vertices.push(float(color.g))
+      vertices.push(float(color.b))
+      vertices.push(float(color.a))
+      vertices.push(float(uv.x))
+      vertices.push(float(uv.y))
+      vertices.push(float(normal.x))
+      vertices.push(float(normal.y))
+      vertices.push(float(normal.z))
+      vertices.push(0.0f)
     }
 
-    let index = 0
-    while index < spec.indices.length {
-      nativeBuilder.addTriangle(
-        spec.indices[index],
-        spec.indices[index + 1],
-        spec.indices[index + 2],
-      )
-      index += 3
-    }
-
-    native := nativeBuilder.build(surface.metalDeviceHandle())!
+    native := NativeSimpleMesh.create(surface.metalDeviceHandle(), vertices.drainToReadonly(), spec.indices)!
     return SimpleMesh { native: native }
   }
 
-  vertexCount(): int => native.vertexCount()
-  indexCount(): int => native.indexCount()
+  vertexCount(): int => native.vertexCount
+  indexCount(): int => native.indexCount
   nativeSimpleMesh(): NativeSimpleMesh => native
 }
 
@@ -307,6 +292,57 @@ export class SimpleMeshBuilder {
   }
 }
 
+// What the shaders of std/game read, in rows of 4 numbers.
+
+export function matrixUniform(m: Mat4): double[] => [
+  m.m00, m.m01, m.m02, m.m03,
+  m.m10, m.m11, m.m12, m.m13,
+  m.m20, m.m21, m.m22, m.m23,
+  m.m30, m.m31, m.m32, m.m33,
+]
+
+function normalUniform(m: Mat3): double[] => [
+  m.m00, m.m01, m.m02, 0.0,
+  m.m10, m.m11, m.m12, 0.0,
+  m.m20, m.m21, m.m22, 0.0,
+  0.0, 0.0, 0.0, 1.0,
+]
+
+export function lightingUniform(lighting: SimpleMeshLighting, eye: Point3): double[] => [
+  lighting.direction.x, lighting.direction.y, lighting.direction.z, 0.0,
+  lighting.ambient, lighting.directional, 0.0, 0.0,
+  eye.x, eye.y, eye.z, 0.0,
+  lighting.lightColor.r, lighting.lightColor.g, lighting.lightColor.b, 0.0,
+  lighting.ambientColor.r, lighting.ambientColor.g, lighting.ambientColor.b, 0.0,
+]
+
+function materialUniform(material: SimpleMaterial): double[] => [
+  material.tint.r, material.tint.g, material.tint.b, material.tint.a,
+  material.whiteBlend, material.specular, material.shininess, material.fresnel,
+  material.uvOffset.x, material.uvOffset.y, material.uvScale.x, material.uvScale.y,
+  material.fresnelPower, material.alphaCutoff, 0.0, 0.0,
+]
+
+function drawMesh(
+  pass: RenderPass,
+  mesh: SimpleMesh,
+  textureHandle: long,
+  model: Mat4,
+  material: SimpleMaterial,
+  lighting: SimpleMeshLighting,
+): none {
+  camera := pass.camera()
+  mesh.native.draw(
+    pass.nativePass(),
+    textureHandle,
+    matrixUniform(camera.matrix(pass.surface())),
+    matrixUniform(model),
+    normalUniform(model.toNormalMat3()),
+    lightingUniform(lighting, camera.transform.position),
+    materialUniform(material),
+  )
+}
+
 export function drawSimpleMesh(
   pass: RenderPass,
   mesh: SimpleMesh,
@@ -319,86 +355,7 @@ export function drawSimpleMesh(
   material: SimpleMaterial = SimpleMaterial {},
   lighting: SimpleMeshLighting = SimpleMeshLighting {},
 ): none {
-  viewProjection := pass.camera().matrix(pass.surface())
-  normal := model.toNormalMat3()
-  eye := pass.camera().transform.position
-  drawNativeSimpleMesh(
-    mesh.native,
-    pass.metalRenderCommandEncoderHandle(),
-    pass.metalDeviceHandle(),
-    pass.nativeBlendModeCode(),
-    pass.hasColorAttachment(),
-    pass.hasDepthAttachment(),
-    viewProjection.m00,
-    viewProjection.m01,
-    viewProjection.m02,
-    viewProjection.m03,
-    viewProjection.m10,
-    viewProjection.m11,
-    viewProjection.m12,
-    viewProjection.m13,
-    viewProjection.m20,
-    viewProjection.m21,
-    viewProjection.m22,
-    viewProjection.m23,
-    viewProjection.m30,
-    viewProjection.m31,
-    viewProjection.m32,
-    viewProjection.m33,
-    model.m00,
-    model.m01,
-    model.m02,
-    model.m03,
-    model.m10,
-    model.m11,
-    model.m12,
-    model.m13,
-    model.m20,
-    model.m21,
-    model.m22,
-    model.m23,
-    model.m30,
-    model.m31,
-    model.m32,
-    model.m33,
-    normal.m00,
-    normal.m01,
-    normal.m02,
-    normal.m10,
-    normal.m11,
-    normal.m12,
-    normal.m20,
-    normal.m21,
-    normal.m22,
-    lighting.ambient,
-    lighting.directional,
-    lighting.direction.x,
-    lighting.direction.y,
-    lighting.direction.z,
-    eye.x,
-    eye.y,
-    eye.z,
-    lighting.lightColor.r,
-    lighting.lightColor.g,
-    lighting.lightColor.b,
-    lighting.ambientColor.r,
-    lighting.ambientColor.g,
-    lighting.ambientColor.b,
-    material.tint.r,
-    material.tint.g,
-    material.tint.b,
-    material.tint.a,
-    material.whiteBlend,
-    material.uvOffset.x,
-    material.uvOffset.y,
-    material.uvScale.x,
-    material.uvScale.y,
-    material.specular,
-    material.shininess,
-    material.fresnel,
-    material.fresnelPower,
-    material.alphaCutoff,
-  )
+  drawMesh(pass, mesh, 0L, model, material, lighting)
 }
 
 export function drawTexturedSimpleMesh(
@@ -414,85 +371,5 @@ export function drawTexturedSimpleMesh(
   material: SimpleMaterial = SimpleMaterial {},
   lighting: SimpleMeshLighting = SimpleMeshLighting {},
 ): none {
-  viewProjection := pass.camera().matrix(pass.surface())
-  normal := model.toNormalMat3()
-  eye := pass.camera().transform.position
-  drawNativeTexturedSimpleMesh(
-    mesh.native,
-    texture.metalTextureHandle(),
-    pass.metalRenderCommandEncoderHandle(),
-    pass.metalDeviceHandle(),
-    pass.nativeBlendModeCode(),
-    pass.hasColorAttachment(),
-    pass.hasDepthAttachment(),
-    viewProjection.m00,
-    viewProjection.m01,
-    viewProjection.m02,
-    viewProjection.m03,
-    viewProjection.m10,
-    viewProjection.m11,
-    viewProjection.m12,
-    viewProjection.m13,
-    viewProjection.m20,
-    viewProjection.m21,
-    viewProjection.m22,
-    viewProjection.m23,
-    viewProjection.m30,
-    viewProjection.m31,
-    viewProjection.m32,
-    viewProjection.m33,
-    model.m00,
-    model.m01,
-    model.m02,
-    model.m03,
-    model.m10,
-    model.m11,
-    model.m12,
-    model.m13,
-    model.m20,
-    model.m21,
-    model.m22,
-    model.m23,
-    model.m30,
-    model.m31,
-    model.m32,
-    model.m33,
-    normal.m00,
-    normal.m01,
-    normal.m02,
-    normal.m10,
-    normal.m11,
-    normal.m12,
-    normal.m20,
-    normal.m21,
-    normal.m22,
-    lighting.ambient,
-    lighting.directional,
-    lighting.direction.x,
-    lighting.direction.y,
-    lighting.direction.z,
-    eye.x,
-    eye.y,
-    eye.z,
-    lighting.lightColor.r,
-    lighting.lightColor.g,
-    lighting.lightColor.b,
-    lighting.ambientColor.r,
-    lighting.ambientColor.g,
-    lighting.ambientColor.b,
-    material.tint.r,
-    material.tint.g,
-    material.tint.b,
-    material.tint.a,
-    material.whiteBlend,
-    material.uvOffset.x,
-    material.uvOffset.y,
-    material.uvScale.x,
-    material.uvScale.y,
-    material.specular,
-    material.shininess,
-    material.fresnel,
-    material.fresnelPower,
-    material.alphaCutoff,
-  )
+  drawMesh(pass, mesh, texture.metalTextureHandle(), model, material, lighting)
 }

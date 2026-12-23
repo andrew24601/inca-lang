@@ -25,7 +25,8 @@ export function emitNative(
 ): ModuleOutput[] {
   let outputs: ModuleOutput[] = []
   sources: Set<string> := []
-  // Adds the C code beside a header, once, and returns the line for the header.
+  // Adds the C and Objective-C code beside a header, once, and returns the line
+  // for the header.
   include := (header: string): string => {
     if header.startsWith("<") { return "#include ${header}\n" }
     // One spelling for each file, so that modules in different directories
@@ -33,12 +34,13 @@ export function emitNative(
     beside := relativeBase(module.file, header, program.root)
     path := program.physical(beside)
     text := stamp(read(path) ?? "missing")
-    source := beside.substring(0, beside.length - 2) + ".c"
-    if !sources.has(source) {
+    for extension of ["c", "m"] {
+      source := beside.substring(0, beside.length - 1) + extension
+      if sources.has(source) { continue }
       sources.add(source)
       if code := read(program.physical(source)) {
         outputs.push(ModuleOutput {
-          name: fileName("native:${source.substring(1)}"), header: "", facts: Facts { declarations, store },
+          name: fileName("native:${source.substring(1)}"), header: "", facts: Facts { declarations, store }, extension,
           source: "#include ${quoted(program.physical(source))}  // ${stamp(code)} ${text}\n",
         })
       }

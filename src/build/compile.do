@@ -13,7 +13,8 @@ class Job { compiler: string; result: Promise<Outcome> }
 export class Compiling {
   // Where the C files are.
   directory: string
-  // The compilers for C and for C++, with their flags.
+  // The compilers for C and for C++, with their flags. The first is also for
+  // Objective-C.
   command: string
   commandCxx: string
   // Every file it was given that had no object yet.
@@ -30,7 +31,8 @@ export class Compiling {
     if taken.has(name) || fileExists("${directory}/${name}.o") { return }
     taken.add(name)
     if extension != "c" {
-      jobs.push(Job { compiler: commandCxx.split(" ")[0], result: async compile(directory, "${commandCxx} -c ${name}.${extension}") })
+      with := if extension == "m" then command else commandCxx
+      jobs.push(Job { compiler: with.split(" ")[0], result: async compile(directory, "${with} -c ${name}.${extension}") })
       return
     }
     waiting.push(name)

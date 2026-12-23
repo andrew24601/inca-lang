@@ -227,7 +227,8 @@ type is generated only if the program uses it, in C files of its own.
     import function greet(name: string): string from "greet.h"
 
 - A quoted header is found relative to the importing file, and a `.c` file with
-  the same name beside it is compiled into the program. Without `from`, the
+  the same name beside it is compiled into the program. So is a `.m` file, in
+  Objective-C without automatic reference counting. Without `from`, the
   function is declared from its Inca signature.
 - Numbers, `bool`, `char` and enums pass as their C types. A `string` argument
   is a `const char *` lent for the call. A returned `const char *` is copied, so
@@ -242,7 +243,7 @@ type is generated only if the program uses it, in C files of its own.
   type-generic macro.
 - Structs, classes and other unions cannot cross.
 - Only one generated file includes the header. Editing the header or its `.c`
-  file recompiles them; editing a header that those include does not, so use a
+  or `.m` file recompiles them; editing a header that those include does not, so use a
   clean build after that.
 - `INCA_LDFLAGS` adds linker flags.
 

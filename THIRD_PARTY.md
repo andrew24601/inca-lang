@@ -5,7 +5,7 @@ from two fonts, which keep their own licenses.
 
 | Font | Where | License |
 |---|---|---|
-| DejaVu Sans | `std/game/native_intrinsic_font_data.inc`, also in `bootstrap/seed.tar.xz`, in releases, and in programs that import `std/game` | [Bitstream Vera and Arev](#dejavu-sans) |
+| DejaVu Sans | `std/game/font_data.inc`, also in `bootstrap/seed.tar.xz`, in releases, and in programs that import `std/game` | [Bitstream Vera and Arev](#dejavu-sans) |
 | Caveat | `tests/std/files/samples/text/fonts`, only for tests | [SIL Open Font License 1.1](#caveat) |
 
 Whoever distributes a program that imports `std/game` should include the notice

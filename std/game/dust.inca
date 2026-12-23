@@ -1,5 +1,6 @@
-import { floor, sin } from "std/math"
-import { NativeSpaceDust, NativeSpaceDustBuilder, drawNativeSpaceDust } from "./native"
+import { floor, max, sin } from "std/math"
+import { matrixUniform } from "./mesh"
+import { NativeSpaceDust } from "./native"
 import { GameSurface } from "./surface"
 import { Color, RenderPass } from "./render"
 
@@ -26,21 +27,24 @@ export class SpaceDust {
       panic("Space dust field size must be positive")
     }
 
-    builder := NativeSpaceDustBuilder.create()
+    particles: float[] := []
     halfField := config.fieldSize * 0.5
     for index of 0..<config.particleCount {
       x := randomSigned(index, config.seed, 0.13) * halfField
       y := randomSigned(index, config.seed, 3.71) * halfField
       z := randomSigned(index, config.seed, 8.29) * halfField
       brightness := 0.45 + randomUnit(index, config.seed, 13.97) * 0.55
-      builder.addParticle(x, y, z, brightness)
+      particles.push(float(x))
+      particles.push(float(y))
+      particles.push(float(z))
+      particles.push(float(brightness))
     }
 
-    native := builder.build(surface.metalDeviceHandle())!
+    native := NativeSpaceDust.create(surface.metalDeviceHandle(), particles.drainToReadonly())!
     return SpaceDust { native: native, config: config }
   }
 
-  particleCount(): int => native.particleCount()
+  particleCount(): int => native.particleCount
 }
 
 function randomUnit(index: int, seed: double, salt: double): double {
@@ -53,41 +57,17 @@ function randomSigned(index: int, seed: double, salt: double): double {
 }
 
 export function drawSpaceDust(pass: RenderPass, dust: SpaceDust): none {
-  matrix := pass.camera().matrix(pass.surface())
-  cameraPosition := pass.camera().transform.position
-  drawNativeSpaceDust(
-    dust.native,
-    pass.metalRenderCommandEncoderHandle(),
-    pass.metalDeviceHandle(),
-    pass.hasDepthAttachment(),
-    pass.surface().pixelWidth(),
-    pass.surface().pixelHeight(),
-    cameraPosition.x,
-    cameraPosition.y,
-    cameraPosition.z,
-    dust.config.fieldSize,
-    dust.config.particleSize,
-    dust.config.fadeStart,
-    dust.config.fadeEnd,
-    dust.config.opacity,
-    dust.config.color.r,
-    dust.config.color.g,
-    dust.config.color.b,
-    matrix.m00,
-    matrix.m01,
-    matrix.m02,
-    matrix.m03,
-    matrix.m10,
-    matrix.m11,
-    matrix.m12,
-    matrix.m13,
-    matrix.m20,
-    matrix.m21,
-    matrix.m22,
-    matrix.m23,
-    matrix.m30,
-    matrix.m31,
-    matrix.m32,
-    matrix.m33,
-  )
+  eye := pass.camera().transform.position
+  config := dust.config
+  uniforms := matrixUniform(pass.camera().matrix(pass.surface()))
+  for value of [
+    eye.x, eye.y, eye.z, 0.0,
+    config.color.r, config.color.g, config.color.b, 1.0,
+    config.fieldSize, config.particleSize, config.fadeStart, config.fadeEnd,
+    // Particles have their size at a height of 720 pixels.
+    config.opacity, double(max(pass.surface().pixelHeight(), 1)) / 720.0, 0.0, 0.0,
+  ] {
+    uniforms.push(value)
+  }
+  dust.native.draw(pass.nativePass(), uniforms)
 }
