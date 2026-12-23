@@ -14,6 +14,8 @@ export class Packages {
   // The standard library, with a slash at the end. What is around it has
   // nothing to do with it.
   library: string
+  // Whose part of each manifest counts.
+  platform: string
   found: Package[] = []
   // Why `find` failed, if it did more than find nothing.
   let problem: string = ""
@@ -25,7 +27,7 @@ export class Packages {
       if known := found.find(=> it.directory == current) { return known }
       path := current + "doof.json"
       if text := readFile(path) {
-        manifest := parseManifest(text, "macos") else error { problem = "${path}: ${error}"; return none }
+        manifest := parseManifest(text, platform) else error { problem = "${path}: ${error}"; return none }
         package_ := Package { directory: current, manifest }
         found.push(package_)
         return package_

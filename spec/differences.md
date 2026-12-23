@@ -119,6 +119,9 @@ A called function need not say `isolated` if it is so in fact, as in doof. This
 is worked out separately from signatures, so it never causes a recompile. The
 callee of `async` is checked in the same way.
 
+Reading JSON with `fromSerialValue` counts as calling the defaults of the fields
+that it may leave out.
+
 For an imported C function, `isolated` is its author's promise. The
 function may have shared state if it guards it, as time-zone conversion does.
 
@@ -286,8 +289,56 @@ resources in `dist`, or for the target `macos-app` a signed and archived bundle.
   listed, are deleted from there. `.DS_Store` files are left out.
 - An application is compiled for its `minimumSystemVersion`, so the compiler
   warns about calls that such a system does not have.
-- There are no `ios-app` or `wasm` packages, `embeddedLibraries`, or patterns
+- There are no `ios-app` packages, `embeddedLibraries`, or patterns
   such as `*.png` in `resources`. The `DOOF_MACOS_...` variables are not read.
+
+## WebAssembly
+
+`"target": "wasm"` in `doof.json`, or the option `--target wasm`, compiles with
+Emscripten (`emcc`, or what `EMCC` names) for 32-bit WebAssembly.
+`--target native` goes against the manifest. The parts of `build.native` under
+`wasm` count, instead of those under `macos`. The result is a `.wasm` file and a
+`.js` file that loads it, which stay together; in Doof it is only the first.
+
+- An entry with `main()` is a program for Node.js. `inca run` and
+  `inca test --target wasm` work, with the real files, variables and exit code.
+  `inca test` is native without the option, whatever the manifest says.
+- An entry without `main()` is a library. JavaScript can call its exported
+  functions, for which it needs neither Node.js nor files:
+
+      const load = require("./marks.js")        // in a page: the global incaLoad
+      const library = await load(host)
+      library.add(1, 2)
+
+- Arguments are given in order, and those with a default may be left out.
+  Arguments and results cross as JSON, by the rules of `fromSerialValue` and
+  `toSerialObject`; what has no JSON form is an error when the library is
+  built. A `long` beyond 2^53 loses digits in JavaScript.
+- A `Failure` is thrown as an `Error`, whose `value` is what the failure holds.
+  A panic is thrown too, and the library goes on. Only a panic in `async`
+  work, or a stack overflow, ends it: then every call throws.
+- The library calls JavaScript through C functions that a header declares with
+  `INCA_HOST`; see `runtime/inca.h` and `tests/wasm`. `host` has functions by
+  these names, or is a function that returns them. It is given `text`, which
+  reads a string argument, and `give`, which makes a string to return.
+- `INCA_HOST_ASYNC` is for a function that may return a promise. Inca code
+  waits for it as for any other call, and a rejected promise is a panic. This
+  needs JavaScript Promise Integration (JSPI): `load` fails without it.
+- An exported function that can get to one of these returns a promise itself,
+  and the others do not. Inca decides that when it builds, erring towards a
+  promise. It does not see a call that other C code makes; there,
+  waiting ends the library with an error that says so.
+- Functions that return promises run one after another, in the order of the
+  calls. While one waits, a call to any other function throws. A host function
+  that the library waits for must not await the library, as neither could
+  finish: that call fails. In a browser this is only noticed until the host
+  function first awaits something; after that, both wait forever.
+- There are no threads. `async` work runs when something waits for it. In a
+  library all of it, and every `onComplete` and `post`, is done before a call
+  returns. Timers of `std/event` run only in `runMainEventLoop`, which does not
+  let JavaScript continue meanwhile.
+- `load(host, { wasm })` takes the bytes of the `.wasm` file, or a
+  `WebAssembly.Module`, where the `.js` file cannot find it by itself.
 
 ## Interfaces
 

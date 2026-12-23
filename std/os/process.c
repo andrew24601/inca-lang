@@ -25,6 +25,8 @@ const char *inca_os_platform(void) {
   return "darwin";
 #elif defined(__linux__)
   return "linux";
+#elif defined(__EMSCRIPTEN__)
+  return "wasm";
 #else
   return "unknown";
 #endif
@@ -41,6 +43,8 @@ const char *inca_os_architecture(void) {
   return "x86";
 #elif defined(__riscv) && __riscv_xlen == 64
   return "riscv64";
+#elif defined(__wasm32__)
+  return "wasm32";
 #else
   return "unknown";
 #endif
@@ -108,6 +112,10 @@ static bool overridden(const char *entry, const inca_array *names) {
 static pthread_rwlock_t marking = PTHREAD_RWLOCK_INITIALIZER;
 
 static char *text_at(const inca_array *texts, int32_t index) { return (char *)((inca_string *const *)texts->data)[index]->bytes; }
+
+#ifdef __EMSCRIPTEN__
+#define posix_spawnp(...) ENOTSUP  // WebAssembly cannot start programs
+#endif
 
 static int start(
     pid_t *id, const char *command, char **arguments, char **environment, const char *cwd, int32_t settings,

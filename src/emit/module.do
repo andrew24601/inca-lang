@@ -299,6 +299,24 @@ function dispatcher(support: Support, key: string, implementors: string[], arm: 
 
 // ---- Program entry ---------------------------------------------------------
 
+// A library in WebAssembly, whose functions JavaScript calls. Each has a name
+// there and one in the entry module; the latter takes and returns JSON.
+export function emitLibrary(program: Program, declarations: Declarations, names: string[], callerName: (name: string): string): string {
+  let text = "#include \"inca.h\"\n#include <emscripten/emscripten.h>\n\n"
+  let start = "\nstatic void start(void) {\n"
+  for module of program.modules {
+    text += "void ${helperName(module.path, "init")}(void);\n"
+    start += "  ${helperName(module.path, "init")}();\n"
+  }
+  let calls = ""
+  for name of names {
+    key := "${program.entry!.path}:${callerName(name)}"
+    text += prototype(declarations.functions.get(key)!) + ";\n"
+    calls += "EMSCRIPTEN_KEEPALIVE char *inca_export_${name}(const char *json) { return inca_library_call(${globalName(key)}, json); }\n"
+  }
+  return "${text}${start}}\nEMSCRIPTEN_KEEPALIVE char *inca_library_begin(void) { return inca_library_start(start); }\n${calls}"
+}
+
 // Depends only on the list of modules and the signature of main().
 export function emitMain(program: Program, declarations: Declarations): string {
   key := "${program.entry!.path}:main"

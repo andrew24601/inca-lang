@@ -268,6 +268,9 @@ bool inca_main_expects(void);
 // Returns when a call waits, or after a time at the latest. Without a time
 // (-1) it returns false if no work is left that could post one.
 bool inca_main_wait(int64_t nanos);
+// Runs all work that has not begun and makes all calls that wait, also those
+// they lead to. For a library in WebAssembly, which has no event loop.
+void inca_main_settle(void);
 // Called on any thread when the first call begins to wait.
 void inca_main_notify(void (*notify)(void));
 
@@ -289,7 +292,8 @@ typedef struct inca_any {
 typedef struct inca_box {
   inca_object object;
   const inca_element *element;
-  char bytes[];
+  // Aligned for any value, also after a 32-bit pointer.
+  __attribute__((aligned(8))) char bytes[];
 } inca_box;
 
 // Moves the bytes at `value` into a union, which then owns them.
@@ -411,6 +415,23 @@ static inline int64_t inca_rem_long(int64_t a, int64_t b, const char *file, int3
 // f float, d double.
 bool inca_long_fits(int64_t value, char target);
 bool inca_double_fits(double value, char target);
+
+// ---- WebAssembly -----------------------------------------------------------
+
+#ifdef __EMSCRIPTEN__
+// Declares a C function that JavaScript provides, under this name in what is
+// given to the library's `load`:
+//   INCA_HOST(showMessage) void show_message(const char *text);
+#define INCA_HOST(name) __attribute__((import_module("host"), import_name("inca_host_" #name)))
+// The same for a function that may return a promise. Inca code waits for it
+// without holding up JavaScript, and goes on with what it promised.
+#define INCA_HOST_ASYNC(name) __attribute__((import_module("host"), import_name("inca_wait_" #name)))
+// Calls an exported function, which takes and returns JSON. The result begins
+// with "=", or with "!" and the message of a panic; the caller frees it.
+char *inca_library_call(inca_string *(*function)(inca_string *), const char *json);
+// Sets up the library. NULL, or the message of a panic as above.
+char *inca_library_start(void (*start)(void));
+#endif
 
 // ---- Program entry ---------------------------------------------------------
 

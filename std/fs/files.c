@@ -213,6 +213,10 @@ int32_t inca_fs_copy_permissions(const char *source, const char *destination) {
 // ---- Files with a position -------------------------------------------------
 
 int32_t inca_file_open(const char *path, bool writable, bool create, int32_t lock, bool wait) {
+#ifdef __EMSCRIPTEN__
+  // flock() would claim to have locked the file, and does nothing.
+  if (lock != 0) return FAILED(UNSUPPORTED);
+#endif
   // Without O_NONBLOCK, opening a pipe would wait for its other end.
   int number = open(path, (writable ? O_RDWR : O_RDONLY) | (create ? O_CREAT : 0) | O_CLOEXEC | O_NONBLOCK, 0666);
   if (number < 0) return file_failure();

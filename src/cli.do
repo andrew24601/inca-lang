@@ -2,11 +2,12 @@
 
 import { checkProgram, succeeded } from "./check/check"
 import { BuildOptions, build, emitProgram, load, printDiagnostics } from "./build/build"
+import { Library, libraryOf } from "./build/library"
 import { findProject, parent } from "./build/project"
 import { developmentApp } from "./package/develop"
 import { PackageOptions, makePackage } from "./package/package"
 import { TestOptions, runTests } from "./test/run"
-import { Timings, execute, fullPath, isDirectory, workingDirectory } from "./host/host"
+import { Timings, execute, fullPath, isDirectory, readFile, workingDirectory } from "./host/host"
 
 // Kept the same as "version" in doof.json; scripts/release.sh checks.
 readonly VERSION = "0.0.1"
@@ -31,6 +32,9 @@ readonly USAGE = `usage: inca <check|emit|build|run> [<directory> | <file>] [opt
 options:
   -o <directory>  where generated files go (default: build, beside the file,
                   or build/inca-program in the project)
+  --target wasm   make WebAssembly, with Emscripten: a program for Node.js, or
+                  without main() a library whose exported functions JavaScript
+                  can call. "native" goes against a doof.json that says "wasm"
   --release       optimize, with layouts that ignore earlier builds
   --compact       lay out every type again without gaps
   --full          check and emit everything, even if it has not changed
@@ -43,7 +47,7 @@ options of test, besides those but --compact:
   --exact-filter <name>
                   only the test with exactly this name
 
-options of package, besides -o, --full and --timings:
+options of package, besides -o, --target, --full and --timings:
   --distdir <directory>     where the package goes (default: dist)
   --sign                    sign a program that is not an application as an
                             application is, and notarize it if a profile is
@@ -66,16 +70,21 @@ function main(arguments: string[]): int {
   let end = 1
   while end < arguments.length && arguments[end] != "--" { end += 1 }
   rest: string[] := if end < arguments.length then arguments.slice(end + 1, arguments.length) else []
-  given := parse(arguments.slice(1, end), ["-o"], ["--release", "--compact", "--full", "--verbose", "--timings"]) else problem { println(problem); return 2 }
+  given := parse(arguments.slice(1, end), ["-o", "--target"], ["--release", "--compact", "--full", "--verbose", "--timings"]) else problem { println(problem); return 2 }
+  if !isTarget(given.value("--target")) { println(NO_TARGET); return 2 }
   project := findProject(given.path) else problem { println("error: ${problem}"); return 2 }
   entry := project.entry
   release := given.has("--release")
   verbose := given.has("--verbose")
 
+  wasm := project.isWasm(given.value("--target"))
+
   if command == "check" {
-    program := load(entry)
+    let library: Library | none = none
+    if wasm { library = libraryOf(readFile(entry) ?? "") }
+    program := load(entry, library)
     _ := checkProgram(program)
-    printDiagnostics(program)
+    printDiagnostics(program, library)
     return if succeeded(program) then 0 else 1
   }
   let base = fullPath(given.value("-o"))
@@ -83,7 +92,7 @@ function main(arguments: string[]): int {
     base = if given.path == "" || isDirectory(given.path) then project.directory + "/build/inca-program" else parent(entry) + "/build"
   }
   // Release and development objects never mix.
-  options := BuildOptions { directory: base + (if release then "/release" else "/dev"), release, compact: given.has("--compact"), full: given.has("--full"), timings: Timings {} }
+  options := BuildOptions { directory: base + (if wasm then "/wasm" else "") + (if release then "/release" else "/dev"), wasm, release, compact: given.has("--compact"), full: given.has("--full"), timings: Timings {} }
   if command == "emit" {
     emitted := emitProgram(entry, options) else { return 1 }
     if verbose { for name of emitted.checked { println("checked ${name}") } }
@@ -95,7 +104,11 @@ function main(arguments: string[]): int {
   if verbose { for name of report.compiled { println("compiled ${name}") } }
   if !report.ok { return 1 }
   let program = report.executable
-  if project.isApp() {
+  if options.library != none && command == "run" {
+    println("${entry} has no main() to run; it is a library, now in ${program}")
+    return 1
+  }
+  if project.isApp() && !wasm {
     bundled := developmentApp(project, program, options.directory) else problem { println("error: ${problem}"); return 1 }
     program = bundled
   }
@@ -103,24 +116,29 @@ function main(arguments: string[]): int {
 }
 
 function test(arguments: string[]): int {
-  given := parse(arguments, ["-o", "--filter", "--exact-filter"], ["--list", "--release", "--full", "--verbose", "--timings"]) else problem { println(problem); return 2 }
+  given := parse(arguments, ["-o", "--target", "--filter", "--exact-filter"], ["--list", "--release", "--full", "--verbose", "--timings"]) else problem { println(problem); return 2 }
+  if !isTarget(given.value("--target")) { println(NO_TARGET); return 2 }
   return runTests(TestOptions {
-    selector: given.path, filter: given.value("--filter"), exact: given.value("--exact-filter"), directory: given.value("-o"),
+    selector: given.path, filter: given.value("--filter"), exact: given.value("--exact-filter"), wasm: given.value("--target") == "wasm", directory: given.value("-o"),
     list: given.has("--list"), release: given.has("--release"), full: given.has("--full"), verbose: given.has("--verbose"), timings: given.has("--timings"),
   })
 }
 
 function package_(arguments: string[]): int {
   given := parse(
-    arguments, ["-o", "--distdir", "--macos-signing", "--macos-sign-identity", "--macos-entitlements", "--macos-notary-profile"],
+    arguments, ["-o", "--target", "--distdir", "--macos-signing", "--macos-sign-identity", "--macos-entitlements", "--macos-notary-profile"],
     ["--full", "--timings", "--macos-sandbox", "--sign"]) else problem { println(problem); return 2 }
+  if !isTarget(given.value("--target")) { println(NO_TARGET); return 2 }
   return makePackage(PackageOptions {
     path: given.path, distribution: given.value("--distdir"), directory: given.value("-o"), full: given.has("--full"), timings: given.has("--timings"),
     signing: given.value("--macos-signing"), identity: given.value("--macos-sign-identity"), sandbox: given.has("--macos-sandbox"),
     entitlements: given.value("--macos-entitlements"), notaryProfile: given.value("--macos-notary-profile"),
-    sign: given.has("--sign"),
+    sign: given.has("--sign"), target: given.value("--target"),
   })
 }
+
+readonly NO_TARGET = "--target can be wasm or native"
+function isTarget(name: string): bool => ["", "wasm", "native"].contains(name)
 
 class Given {
   let path: string = ""

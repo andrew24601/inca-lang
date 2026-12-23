@@ -61,6 +61,19 @@ also holds the generic functions behind generated JSON, which are private.
   a child sees the end of its input as soon as it is closed.
 - `File.readBytes` and similar calls hold at most 2 GB, the limit of an array.
 
+## In WebAssembly
+
+All packages work but `image` and `game`, except for the following.
+
+- `platform()` is `"wasm"` and `architecture()` is `"wasm32"`.
+- `std/os` cannot start programs: that is a `Failure`.
+- Opening a `File` with a lock fails with `IoError.Unsupported`.
+- A library has files in memory only, which begin empty. Programs have the real
+  ones.
+- `std/time` gets time zones from JavaScript. It does not count the American war
+  time of 1942 to 1945 as summer time.
+- `gzip` uses Emscripten's zlib, which Emscripten downloads the first time.
+
 ## C code in a package
 
 C reports failure with a number or a message, and the Inca side turns that into

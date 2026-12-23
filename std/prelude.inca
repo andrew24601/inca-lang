@@ -40,12 +40,14 @@ isolated function encodeMap<T>(values: ReadonlyMap<string, T>): SerialValue {
   return items.drainToReadonly()
 }
 
-isolated function decodeObject<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
-isolated function decodeVariant<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
-isolated function decodeTuple<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
+// Not isolated, as a class's defaults may not be. Whoever is isolated and reads
+// JSON answers for those of its own types.
+function decodeObject<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
+function decodeVariant<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
+function decodeTuple<T>(json: SerialValue, lenient: bool): Result<T, string> => panic("built in")
 isolated function decodeEnum<T>(json: SerialValue): Result<T, string> => panic("built in")
 
-isolated function decodeArray<T>(json: SerialValue, lenient: bool): Result<T[], string> {
+function decodeArray<T>(json: SerialValue, lenient: bool): Result<T[], string> {
   items := json as readonly SerialValue[] else { return Failure("Expected array") }
   values: T[] := []
   values.reserve(items.length)
@@ -59,7 +61,7 @@ isolated function decodeArray<T>(json: SerialValue, lenient: bool): Result<T[], 
   return Success(values)
 }
 
-isolated function decodeMap<T>(json: SerialValue, lenient: bool): Result<Map<string, T>, string> {
+function decodeMap<T>(json: SerialValue, lenient: bool): Result<Map<string, T>, string> {
   items := json as SerialObject else { return Failure("Expected object") }
   values: Map<string, T> := {}
   for key, item of items {

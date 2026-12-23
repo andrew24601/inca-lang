@@ -14,7 +14,7 @@ export class Compiling {
   // Where the C files are.
   directory: string
   // The compiler for C and Objective-C, with its flags.
-  command: string
+  let command: string
   // Every file it was given that had no object yet.
   taken: Set<string> = []
   private let waiting: string[] = []
@@ -35,6 +35,9 @@ export class Compiling {
     waiting.push(name)
     if waiting.length >= (if taken.size > FEW then 16 else 1) { start() }
   }
+
+  // Another flag for every file still to come.
+  addFlag(flag: string): none { command += " " + flag }
 
   // Compiles what still waits for more files to go with.
   start(): none {
@@ -80,5 +83,7 @@ export class Compiling {
 isolated function compile(directory: string, command: string): Outcome =>
   executeCaptured("/bin/sh", ["-c", "exec nice -n 5 ${command}"], directory)
 
-export function noCompiler(name: string): string =>
+export function noCompiler(name: string): string => if name == "emcc"
+  then "error: Cannot run \"${name}\"; WebAssembly needs Emscripten, on a Mac from \"brew install emscripten\", or name its compiler in EMCC"
+  else
   "error: Cannot run the compiler \"${name}\"; install one, on a Mac with \"xcode-select --install\", or name another in CC"

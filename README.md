@@ -100,6 +100,12 @@ inca package                # optimized program and resources in dist/,
                             # or a signed macOS application
 ```
 
+With `"target": "wasm"` in `doof.json`, or `--target wasm`, Inca makes
+WebAssembly, for which it needs [Emscripten](https://emscripten.org). A program
+runs in Node.js. A file without `main()` is a library, whose exported functions
+JavaScript can call; [spec/differences.md](spec/differences.md#webassembly) says
+how.
+
 Each command takes a file, a folder, or nothing for the project around the
 working directory. Run `inca` alone for every option. Output goes to
 `build/inca-program`.
@@ -126,7 +132,8 @@ All work goes onto `main`. Work begun on another branch is merged into it as
 soon as it is done and `scripts/test.sh` passes.
 
 ```sh
-scripts/test.sh                  # every check; needs only Clang
+scripts/test.sh                  # every check; needs only Clang, and for
+                                 # WebAssembly Emscripten and Node.js
 scripts/self-host.sh --release   # Inca builds itself twice; the C must match
 ```
 

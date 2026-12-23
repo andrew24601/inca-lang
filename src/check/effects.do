@@ -25,6 +25,9 @@ export readonly MAKES = "n"
 // A default that the callee's module supplies.
 export readonly OMITS = "d"
 
+// Names the line, in the same unit, of what is judged apart.
+export readonly STARTS = "s"
+
 // These describe a value that goes to another thread. Then, after BETWEEN,
 // comes the class it is or holds, or what is wrong with it.
 export readonly CROSSES = "x"
@@ -37,7 +40,7 @@ export readonly ASYNC = "!"
 export readonly FUNCTION = "?"
 
 // Begins the key of every kind of `MainHandler`.
-readonly HANDLER = "@std/prelude:MainHandler<"
+export readonly HANDLER = "@std/prelude:MainHandler<"
 
 export function defaultKey(owner: string, name: string): string => "${owner}#${name}"
 export function destructorKey(class_: string): string => class_ + ".~"
@@ -105,6 +108,7 @@ class Collector {
   private begin(marker: string, span: SourceSpan): Collector {
     inner := Collector { key: "${marker}${span.start.line}:${span.start.column}", apart }
     apart.push(inner)
+    use(STARTS + inner.key, span.start.line)
     return inner
   }
 
@@ -159,7 +163,8 @@ class Collector {
       n: PanicCall -> { node(n.message) }
       n: Construct -> {
         let given = ""
-        for field of n.fields { given += if given == "" then field.name else "," + field.name }
+        // One that JSON may leave out can still get its default.
+        for field of n.fields { if !field.whenHeld { given += if given == "" then field.name else "," + field.name } }
         use("${MAKES}${given} ${n.type_.key}", n.line)
         for field of n.fields { node(field.value) }
       }

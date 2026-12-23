@@ -29,6 +29,7 @@ may do without a `doof.json`.
 | Option | Meaning |
 | --- | --- |
 | `-o <dir>` | Where generated files go. |
+| `--target <kind>` | `wasm`, or `native` against a manifest that says `wasm`. |
 | `--release` | Optimize (`-O2`), with layouts that ignore earlier builds. Release and dev objects never mix (`<dir>/release` vs `<dir>/dev`). |
 | `--compact` | Lay out every type again without gaps. |
 | `--full` | Check and emit everything, ignoring what earlier builds found. Result must be identical; use it if you suspect a stale build. |
@@ -104,17 +105,66 @@ A project is a directory with `doof.json`. Inca reads the same manifest as Doof:
   compiler warns about unavailable calls), `infoPlist`. Signing under
   `build.package.macos`: `signing`, `identity`, `sandbox`, `entitlements`,
   `notaryProfile`.
-- No `ios-app` or `wasm` targets, no `embeddedLibraries`; `DOOF_MACOS_...`
+- `target`: `"wasm"` makes WebAssembly; see below.
+- No `ios-app` target, no `embeddedLibraries`; `DOOF_MACOS_...`
   variables are not read.
 - Std packages need no dependency entry.
 
 Unknown keys are silently ignored, so check spelling.
+
+## WebAssembly
+
+`"target": "wasm"` or `--target wasm` (on `check`, `emit`, `build`, `run`,
+`test`, `package`) needs Emscripten (`brew install emscripten`).
+
+- Entry with `main()`: a Node.js program, `build/inca-program/wasm/dev/program.js`.
+- Entry without `main()`: a library. Its exported functions are callable from
+  JavaScript (Node.js CommonJS, workers, pages):
+
+```js
+const load = require("./dist/marks.js")   // from `inca package`, with marks.wasm beside it
+const lib = await load((inca) => ({       // or a plain object of functions
+  showMessage(text) { console.log(inca.text(text)) },        // C string to JS
+  setting(name) { return inca.give(settings[inca.text(name)]) },  // JS string, or null
+}))
+lib.find("some text")   // positional arguments, JSON-like values; throws on Failure or panic
+```
+
+- Parameters and results must have a JSON form (as `toSerialObject` does); no
+  functions, sets, promises or generic functions. Errors name the function.
+- Calling JavaScript: declare it in a header with `INCA_HOST`, import it as C:
+
+```c
+#include "inca.h"
+INCA_HOST(showMessage) void host_show(const char *text);
+INCA_HOST(setting) const char *host_setting(const char *name);
+```
+```inca
+import function show(text: string): none from "host.h" as host_show
+import function setting(name: string): string | none from "host.h" as host_setting
+```
+
+- For a JavaScript function that returns a promise, write `INCA_HOST_ASYNC`
+  instead of `INCA_HOST`. Inca calls it like any other function and waits; a
+  rejection is a panic (`catchPanic` catches it).
+- An exported function that can get to such a function returns a promise; the
+  others stay synchronous. Inca works this out, but not through other C code:
+  import the function straight from the header with `INCA_HOST_ASYNC`.
+- Calls that return promises queue: one runs at a time. While one waits,
+  synchronous exports throw. A host function being waited for must not await the
+  library; start such calls after it has returned.
+- This needs JSPI in the JavaScript engine (`WebAssembly.Suspending`). `load`
+  fails without it, but only for libraries that use `INCA_HOST_ASYNC`.
+- A `long` parameter of a host function is a `BigInt`.
+- No threads (`async` work runs when waited for, or before the call returns), no
+  processes, no file locks; a library's files are in memory only.
 
 ## Environment variables
 
 | Variable | Effect |
 | --- | --- |
 | `CC` | C compiler (default `cc`). |
+| `EMCC` | The same for WebAssembly (default `emcc`). |
 | `INCA_CFLAGS` | Extra compiler flags, e.g. `-fsanitize=address,undefined`. Give such a build its own `-o` directory. |
 | `INCA_LDFLAGS` | Extra linker flags. |
 | `INCA_THREADS` | Number of worker threads for `async` (default: one per processor). |

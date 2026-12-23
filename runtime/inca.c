@@ -201,6 +201,10 @@ void inca_catch(inca_catcher *catcher) {
 }
 void inca_uncatch(inca_catcher *catcher) { own.catching = catcher->outer; }
 
+#ifdef __EMSCRIPTEN__
+static bool is_library;
+#endif
+
 static _Noreturn void stop(const char *file, int32_t line, const char *prefix, const char *message, int64_t length) {
   inca_catcher *catcher = own.catching;
   if (catcher) {
@@ -217,6 +221,10 @@ static _Noreturn void stop(const char *file, int32_t line, const char *prefix, c
   }
   fflush(stdout);
   fprintf(stderr, "panic: %s:%d: %s%.*s\n", file, line, prefix, (int)length, message);
+#ifdef __EMSCRIPTEN__
+  // In a program, abort() would add a report of JavaScript's own.
+  if (!is_library) _exit(134);
+#endif
   abort();
 }
 
@@ -227,8 +235,11 @@ _Noreturn void inca_panic_text(const char *file, int32_t line, const char *prefi
   stop(file, line, prefix, message->bytes, message->length);
 }
 
-// Sanitizers have their own report, with more in it.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+// Sanitizers have their own report, with more in it. WebAssembly has no signals,
+// and its host reports a stack overflow.
+#if defined(__EMSCRIPTEN__)
+#define OWN_REPORT 0
+#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define OWN_REPORT 0
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
@@ -1269,6 +1280,10 @@ static void *serve(void *unused) {
   return NULL;
 }
 
+#ifdef __EMSCRIPTEN__
+// Work runs when somebody waits for it.
+static int most_threads(void) { return 0; }
+#else
 static int most_threads(void) {
   static int most;
   if (!most) {
@@ -1278,6 +1293,7 @@ static int most_threads(void) {
   }
   return most;
 }
+#endif
 
 int64_t inca_work_start(inca_function *function) {
   work *item = checked_alloc(calloc(1, sizeof *item));
@@ -1445,7 +1461,7 @@ bool inca_main_wait(int64_t nanos) {
   bool possible = true;
   pthread_mutex_lock(&queue_guard);
   // No thread could be made, so nobody else will do it.
-  if (!first_call && first && !threads) run(take_first());
+  while (!first_call && first && !threads) run(take_first());
   if (nanos < 0) {
     while (!first_call && (running || queued)) pthread_cond_wait(&arrived, &queue_guard);
     possible = first_call;
@@ -1462,6 +1478,17 @@ bool inca_main_wait(int64_t nanos) {
   }
   pthread_mutex_unlock(&queue_guard);
   return possible;
+}
+
+void inca_main_settle(void) {
+  while (true) {
+    pthread_mutex_lock(&queue_guard);
+    while (first) run(take_first());
+    bool done = !first_call;
+    pthread_mutex_unlock(&queue_guard);
+    if (done) return;
+    inca_main_run();
+  }
 }
 
 void inca_main_notify(void (*notify)(void)) {
@@ -1507,6 +1534,52 @@ void inca_work_quit(int status) {
   while (first_call) finish_call(take_call(), false);
   drop_unused_handlers();
 }
+
+// ---- WebAssembly ------------------------------------------------------------
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+
+static char *answer(char kind, const inca_string *text) {
+  char *result = checked_alloc(malloc((size_t)text->length + 2));
+  result[0] = kind;
+  memcpy(result + 1, text->bytes, (size_t)text->length + 1);
+  fflush(stdout);
+  return result;
+}
+
+static char *caught(inca_catcher *catcher) {
+  char *result = answer('!', catcher->message);
+  inca_release(catcher->message);
+  return result;
+}
+
+char *inca_library_call(inca_string *(*function)(inca_string *), const char *json) {
+  inca_catcher catcher;
+  if (!INCA_CATCH(&catcher)) return caught(&catcher);
+  inca_string *given = inca_text_from(json), *result = function(given);
+  inca_release(given);
+  inca_main_settle();
+  inca_uncatch(&catcher);
+  char *text = answer('=', result);
+  inca_release(result);
+  return text;
+}
+
+char *inca_library_start(void (*start)(void)) {
+  is_library = true;
+  inca_catcher catcher;
+  if (!INCA_CATCH(&catcher)) return caught(&catcher);
+  start();
+  inca_main_settle();
+  inca_uncatch(&catcher);
+  fflush(stdout);
+  return NULL;
+}
+
+// Called by JavaScript for what a function of the host threw.
+EMSCRIPTEN_KEEPALIVE void inca_library_panic(const char *message) { inca_panic("<host>", 0, message); }
+#endif
 
 // ---- Program entry ---------------------------------------------------------
 

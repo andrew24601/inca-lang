@@ -10,8 +10,13 @@ export class Project {
   entry: string
 
   // Whether the program is an application, and not another program of the project.
-  isApp(): bool {
-    if manifest.target != "macos-app" { return false }
+  isApp(): bool => isFor("macos-app")
+
+  // Whether to make WebAssembly, going by the option --target if it is given.
+  isWasm(option: string): bool => if option == "" then isFor("wasm") else option == "wasm"
+
+  private isFor(target: string): bool {
+    if manifest.target != target { return false }
     program := entryOf(directory, manifest) else { return false }
     return program == entry
   }

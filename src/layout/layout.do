@@ -68,6 +68,8 @@ export class LayoutOptions {
 }
 
 export class LayoutStore {
+  // 4 for WebAssembly. A store is only ever used for one kind of machine.
+  let pointerSize: int = 8
   let generation: int = 1
   types: Map<string, TypeLayout> = {}
   enums: Map<string, EnumLayout> = {}

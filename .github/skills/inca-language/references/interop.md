@@ -38,6 +38,10 @@ export import isolated function ...                       // re-export to other 
 - Report failure from C as a number or message and turn it into a `Result` on
   the Inca side.
 
+- In a WebAssembly library, `INCA_HOST(name)` before a C declaration means that
+  JavaScript provides the function, and `INCA_HOST_ASYNC(name)` that it may
+  return a promise; see [cli-and-projects.md](./cli-and-projects.md).
+
 Worked example: `tests/samples/native/` and every `std/*/*.c`.
 
 ## C++ libraries

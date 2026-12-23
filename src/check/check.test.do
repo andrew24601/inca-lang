@@ -283,6 +283,13 @@ export function testIsolatedModuleValues(): none {
   Assert.equal(isolation("class A { n: int }\na := A { n: 1 }\nisolated function f(): int => a.n"), "")
 }
 
+export function testIsolatedReadingOfJson(): none {
+  source := (default_: string): string => "let counter = 0\nfunction touch(): int { counter += 1; return counter }\nclass A { n: int = ${default_} }\nisolated function f(): int => case A.fromSerialValue(none) { s: Success -> s.value.n, _: Failure -> 0 }\nfunction main(): none { }"
+  Assert.equal(jsonErrors(source("1")), "")
+  // JSON may leave the field out.
+  Assert.isTrue(jsonErrors(source("touch()")).contains("\"f\" is not isolated"))
+}
+
 export function testIsolatedCalls(): none {
   chain := "calls \"touch\" (line 6), which uses the module value \"counter\", which can change"
   Assert.equal(isolation("isolated function f(): int => touch(1)"), "6: \"f\" is not isolated: it ${chain}")

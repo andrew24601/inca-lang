@@ -139,9 +139,9 @@ function after(millis: long, handler: (): none, keepsAlive: bool = true): Timer 
 
 export function testTimersRunInTheOrderOfTheirTimes(): none {
   let order: string[] = []
-  _ := after(6L, (): none => order.push("c"))
-  _ := after(2L, (): none => order.push("a"))
-  _ := after(4L, (): none => order.push("b"))
+  _ := after(60L, (): none => order.push("c"))
+  _ := after(20L, (): none => order.push("a"))
+  _ := after(40L, (): none => order.push("b"))
   runMainEventLoop()
   Assert.equal("${order}", "[a, b, c]")
 }

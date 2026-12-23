@@ -17,6 +17,7 @@ export class TestOptions {
   // Where the program is built, or "" for a directory in the project's own.
   directory: string = ""
   release: bool = false
+  wasm: bool = false
   full: bool = false
   verbose: bool = false
   timings: bool = false
@@ -59,7 +60,7 @@ export function runTests(options: TestOptions): int {
   }
 
   buildOptions := BuildOptions {
-    directory: output + (if options.release then "/release" else "/dev"), release: options.release, full: options.full, generated: testProgram(tests),
+    directory: output + (if options.wasm then "/wasm" else "") + (if options.release then "/release" else "/dev"), wasm: options.wasm, release: options.release, full: options.full, generated: testProgram(tests),
   }
   report := build(root + "/inca_tests.do", buildOptions)
   if options.timings { println("timings ${buildOptions.timings.text}") }

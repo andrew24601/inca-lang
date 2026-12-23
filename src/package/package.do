@@ -6,7 +6,7 @@ import { Manifest, Signing } from "../build/manifest"
 import { findProject } from "../build/project"
 import { copyFile, deleteFile, executeCaptured, fileExists, fullPath, isDirectory, makeDirectory, readFile, writeIfChanged } from "../host/host"
 import { appProblem, assemble, entitlementsFor, release, signProgram, signingProblem } from "./app"
-import { copyResources, planResources, within } from "./resources"
+import { Copy, copyResources, planResources, within } from "./resources"
 
 export class PackageOptions {
   // A directory in a project, or the file to build in place of the manifest's.
@@ -26,6 +26,8 @@ export class PackageOptions {
   // Sign a program that is not an application with a Developer ID, and
   // notarize it if there is a profile. Otherwise it is signed ad hoc.
   sign: bool = false
+  // "wasm", "native", or "" for what the manifest says.
+  target: string = ""
 }
 
 // Returns the exit code.
@@ -44,8 +46,9 @@ function packageProject(options: PackageOptions): Result<none, string> {
   manifest := found.manifest
   entry := found.entry
   try resources := planResources(project, manifest.resources)
-  isApp := manifest.target == "macos-app"
-  if manifest.target != "" && !isApp { return Failure("Packages for the target \"${manifest.target}\" are not supported") }
+  wasm := found.isWasm(options.target)
+  isApp := manifest.target == "macos-app" && !wasm
+  if manifest.target == "ios-app" && !wasm { return Failure("Packages for the target \"${manifest.target}\" are not supported") }
   signing := signingFor(manifest, options)
   // An option is worth a complaint even where it makes no difference.
   if options.signing != "" { if problem := signingProblem(Signing { kind: options.signing }) { return Failure(problem) } }
@@ -53,6 +56,10 @@ function packageProject(options: PackageOptions): Result<none, string> {
   if name == "" { name = project.substring(lastSlash(project) + 1) }
   // Several programs of a project must not take each other's place.
   if !isApp && options.path != "" && !isDirectory(options.path) && entry != project + "/" + manifest.entry { name = withoutExtension(entry.substring(lastSlash(entry) + 1)) }
+  if wasm {
+    if options.sign { return Failure("WebAssembly cannot be signed") }
+    return packageWasm(options, project, entry, name, manifest, resources)
+  }
   let icon = ""
   let entitlements = ""
   output := if options.directory == "" then project + "/build/inca-package" else fullPath(options.directory)
@@ -74,8 +81,7 @@ function packageProject(options: PackageOptions): Result<none, string> {
     if options.sign && signing.sandbox { return Failure("Only an application can have the App Sandbox") }
     for resource_ of resources { if resource_.to == name { return Failure("The resource \"${name}\" would take the place of the program") } }
   }
-  let distribution = if options.distribution == "" then "" else fullPath(options.distribution)
-  if distribution == "" { try inside := within(manifest.distribution); distribution = if inside == "" then project else "${project}/${inside}" }
+  try distribution := distributionFor(options, project, manifest)
 
   buildOptions := BuildOptions {
     directory: output + "/release", release: true, full: options.full,
@@ -104,17 +110,7 @@ function packageProject(options: PackageOptions): Result<none, string> {
       outcome = said
     }
     try copyFile(program, "${distribution}/${name}")
-    // What an earlier package had and this one has not.
-    record := "${output}/${name}.txt"
-    let now = distribution + "\n"
-    kept: Set<string> := []
-    for resource_ of resources { now += resource_.to + "\n"; kept.add(resource_.to) }
-    before := (readFile(record) ?? "").split("\n")
-    if before[0] == distribution {
-      for index of 1..<before.length { if before[index] != "" && !kept.has(before[index]) { deleteFile("${distribution}/${before[index]}") } }
-    }
-    try copyResources(resources, distribution)
-    _ := writeIfChanged(record, now)
+    try placeCopies("${output}/${name}.txt", distribution, resources)
     println("Package: ${distribution}/${name}")
     if outcome != "" { println(outcome) }
     return Success()
@@ -126,6 +122,47 @@ function packageProject(options: PackageOptions): Result<none, string> {
   println("Application: ${bundle}")
   println("Package: ${archive}")
   println(outcome)
+  return Success()
+}
+
+function distributionFor(options: PackageOptions, project: string, manifest: Manifest): Result<string, string> {
+  if options.distribution != "" { return Success(fullPath(options.distribution)) }
+  try inside := within(manifest.distribution)
+  return Success(if inside == "" then project else "${project}/${inside}")
+}
+
+// Copies resources beside a program, and deletes those that an earlier package
+// had and this one has not, going by the record of that one.
+function placeCopies(record: string, distribution: string, resources: Copy[]): Result<none, string> {
+  let now = distribution + "\n"
+  kept: Set<string> := []
+  for resource_ of resources { now += resource_.to + "\n"; kept.add(resource_.to) }
+  before := (readFile(record) ?? "").split("\n")
+  if before[0] == distribution {
+    for index of 1..<before.length { if before[index] != "" && !kept.has(before[index]) { deleteFile("${distribution}/${before[index]}") } }
+  }
+  try copyResources(resources, distribution)
+  _ := writeIfChanged(record, now)
+  return Success()
+}
+
+// A .wasm file, and the .js file that loads it.
+function packageWasm(options: PackageOptions, project: string, entry: string, name: string, manifest: Manifest, resources: Copy[]): Result<none, string> {
+  for index of 0..<name.length {
+    if !"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-".contains(name.substring(index, index + 1)) { return Failure("The name \"${name}\" of a WebAssembly package may only have letters, digits, \".\", \"_\" and \"-\"") }
+  }
+  output := if options.directory == "" then project + "/build/inca-package" else fullPath(options.directory)
+  try distribution := distributionFor(options, project, manifest)
+  files := [name + ".js", name + ".wasm"]
+  for resource_ of resources { if files.contains(resource_.to) { return Failure("The resource \"${resource_.to}\" would take the place of the program") } }
+  buildOptions := BuildOptions { directory: output + "/wasm/release", release: true, wasm: true, full: options.full, name }
+  report := build(entry, buildOptions)
+  if options.timings { println("timings ${buildOptions.timings.text}") }
+  if !report.ok { return Failure("") }
+  makeDirectory(distribution)
+  for file of files { try copyFile("${buildOptions.directory}/${file}", "${distribution}/${file}") }
+  try placeCopies("${output}/${name}.wasm.txt", distribution, resources)
+  println("Package: ${distribution}/${name}.js and ${name}.wasm")
   return Success()
 }
 

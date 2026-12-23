@@ -1,0 +1,19 @@
+contents of a Error: no none
+in turn: [1,2,3,4,5]
+contents of a fixed fixed
+[2,4,6] 2
+4 7 contents of m back
+kept: 3 ["closed it","nested 21","work 2"]
+Error: counted cannot be called now, as next waits for "pause"; await that first
+6 6
+Error: panic: readFile: disk on fire
+Error: panic: Index out of bounds: 3
+caught readFile: disk on fire / contents of b
+["Error: panic: readFile: disk on fire","contents of fine","Error: no none"]
+TypeError: load: Field "path" expected string but got number TypeError: next takes at most 1 arguments, not 2
+Error: panic: readFile: next was called by the host function "readFile" while the library waits for that, so neither could finish; call it once "readFile" has returned
+contents of later number
+deep: true
+many: 2000
+["Error: The library has stopped: panic: <host>:0: pause: negative","Error: The library has stopped: panic: <host>:0: pause: negative"] Error: The library has stopped: panic: <host>:0: pause: negative
+Error: The library waits for functions of its host, for whic

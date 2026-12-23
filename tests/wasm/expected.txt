@@ -1,0 +1,16 @@
+3 11
+TypeError: add: Field "a" expected int but got string
+TypeError: add: Field "a" expected int but got null
+TypeError: add takes at most 2 arguments, not 3
+Hello, Zoë! [{"title":"TODO // x b","line":2,"level":"high"}]
+1 1
+1 Error: not one: 2 "not one: 2"
+true Error: {"title":"bad","line":1,"level":"low"} {"title":"bad","line":1,"level":"low"}
+Error: panic: Index out of bounds: 3 1 2
+välue null
+Error: panic: setting: no such setting välue
+printed
+["greeting Zoë","done 42"]
+1 3
+The library needs a host function "showMessage"
+true true 4

@@ -1,0 +1,54 @@
+// A library that JavaScript calls, and that calls JavaScript; see use.js.
+import function show(text: string): none from "host.h" as host_show
+import function setting(name: string): string | none from "host.h" as host_setting
+
+export enum Level { Low = "low", High = "high" }
+export class Mark { title: string; line: int; level: Level = Level.Low }
+
+let calls = 0
+
+export function add(a: int, b: int = 10): int => a + b
+
+export function greet(name: string): string {
+  show("greeting ${name}")
+  return "Hello, ${name}!"
+}
+
+export function find(text: string,
+  marker: string = "TODO // x"): Mark[] {  // it's a comment with a "
+  let found: Mark[] = []
+  lines := text.split("\n")
+  for index of 0..<lines.length {
+    if lines[index].contains(marker) { found.push(Mark { title: lines[index], line: index + 1, level: .High }) }
+  }
+  return found
+}
+
+export function count(marks: Mark[], only: Level | none): int => marks.filter((mark): bool => only == none || mark.level == only!).length
+
+export function parse(text: string): Result<int, string> => if text == "1" then Success(1) else Failure("not one: ${text}")
+export function check(ok: bool): Result<none, Mark> => if ok then Success() else Failure(Mark { title: "bad", line: 1 })
+
+export function outside(): int {
+  let none_: int[] = []
+  return none_[3]
+}
+
+export function tick(): int {
+  calls += 1
+  return calls
+}
+
+export function lookup(name: string): string | none => setting(name)
+
+// The work and what follows it are done when the call returns.
+export function later(): none {
+  work := async { yield 6 * 7 }
+  work.onComplete((result) => { show("done ${result!}") })
+}
+
+// Nothing that a compiler could make a loop of.
+export function deep(n: int): int => if n == 0 then 0 else deep(n - 1) % 7 * 3 + 1
+
+function hidden(): none { println("printed") }
+export { hidden as shown }

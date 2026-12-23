@@ -15,6 +15,14 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#elif defined(__EMSCRIPTEN__)
+#include <emscripten/em_js.h>
+EM_JS_DEPS(inca_path, "$stringToUTF8,$lengthBytesUTF8");
+// The JavaScript that loads the program stands for it. Returns the length.
+EM_JS(int, inca_path_script, (char *path, int size), {
+  if (typeof __filename != "string" || lengthBytesUTF8(__filename) >= size) return 0;
+  return stringToUTF8(__filename, path, size);
+});
 #endif
 
 static _Thread_local char found[PATH_MAX], message[PATH_MAX + 200];
@@ -44,6 +52,8 @@ const char *inca_path_executable(void) {
   uint32_t size = sizeof path;
   if (_NSGetExecutablePath(path, &size) != 0) return NULL;
   return realpath(path, found);
+#elif defined(__EMSCRIPTEN__)
+  return inca_path_script(found, sizeof found) ? found : NULL;
 #else
   ssize_t length = readlink("/proc/self/exe", found, sizeof found - 1);
   if (length <= 0) return NULL;

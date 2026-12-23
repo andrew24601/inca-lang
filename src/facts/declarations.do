@@ -26,6 +26,7 @@ export enum ValueKind {
 export class ValueType {
   kind: ValueKind
   name: string
+  // Not of pointers, whose size the layout store knows.
   size: int = 8
   // A pointer that may be NULL, or a carrier for `T | none`.
   optional_: bool = false
@@ -151,6 +152,7 @@ export function spaceFor(type_: ValueType, store: LayoutStore): Space {
     layout := store.types.get(type_.name)!
     return Space { size: layout.capacity, align: layout.align }
   }
+  if type_.kind == .Runtime || type_.kind == .Reference { return Space { size: store.pointerSize, align: store.pointerSize } }
   if type_.kind != .Carrier { return Space { size: type_.size, align: if type_.size > 8 then 8 else type_.size } }
   let size = 0
   let align = 1

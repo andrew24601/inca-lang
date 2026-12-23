@@ -7,9 +7,11 @@
 
 import { answer, declaredQuestion, importsQuestion } from "../check/answers"
 import { Session, succeeded } from "../check/check"
+import { reaching } from "../check/reach"
 import { CheckedModule } from "../check/tree"
 import { FunctionInfo, Module, Program, SEPARATOR, isCxx, loadProgram } from "../check/program"
-import { ModuleOutput, emitInterface, emitMain, emitModule, fileName } from "../emit/module"
+import { ModuleOutput, emitInterface, emitLibrary, emitMain, emitModule, fileName } from "../emit/module"
+import { Library, callerName, declaresWaiting, describeFunctions, explained, libraryOf } from "./library"
 import { emitNative, importsC } from "../emit/native"
 import { buildDeclarations } from "../emit/values"
 import { placeDeclarations } from "../facts/declarations"
@@ -43,6 +45,12 @@ export class BuildOptions {
   // The text of the entry file, if it is not a file but made up. It stands for
   // the project in whose directory it seems to be.
   generated: string | none = none
+  // Compile to WebAssembly, with Emscripten. An entry file without main() is
+  // then a library.
+  wasm: bool = false
+  let library: Library | none = none
+  // The file name of the result, without an extension.
+  name: string = "program"
 }
 
 export class BuildReport {
@@ -63,7 +71,7 @@ class Loaded { program: Program; stamps: Map<string, string> }
 
 // Module paths are relative to the entry file's directory, and those outside it
 // start with "/..".
-export function load(entry: string): Program => loadWith(entry, none, none).program
+export function load(entry: string, library: Library | none = none): Program => loadWith(entry, library?.text, none).program
 
 // With a saved state, unchanged files are loaded without function bodies.
 function loadWith(entry: string, generated: string | none, saved: SavedState | none): Loaded {
@@ -149,14 +157,16 @@ function blameImports(program: Program, said: string, linking: bool): none {
 
 // Whether a message has a name in quotes. Linkers may put a "_" before it.
 function mentions(said: string, name: string): bool {
+  if "${said}\n".contains("undefined symbol: ${name}\n") || said.contains("undefined symbol: ${name} ") { return true }
   for start of ["'", "\"", "`", "'_", "\"_", "`_"] {
     for end of ["'", "\""] { if said.contains(start + name + end) { return true } }
   }
   return false
 }
 
-export function printDiagnostics(program: Program): none {
-  for item of program.diagnostics {
+export function printDiagnostics(program: Program, library: Library | none = none): none {
+  shown := if given := library then explained(given, program.entry?.file ?? "", program.diagnostics) else program.diagnostics
+  for item of shown {
     println("${item.module.substring(1)}:${item.span.start.line}:${item.span.start.column}: ${item.severity}: ${item.message}")
   }
 }
@@ -175,6 +185,7 @@ class Emitted {
 // Writes C for the whole program. `none` means it had errors.
 // Files are given to `compiling` as soon as they are written.
 export function emitProgram(entry: string, options: BuildOptions, compiling: Compiling | none = none): Emitted | none {
+  if options.wasm && options.generated == none { options.library = libraryOf(readFile(entry) ?? "") }
   if !options.full {
     if saved := readState(options.directory) {
       if emitted := emitWith(entry, saved, options, compiling) { return emitted }
@@ -188,7 +199,7 @@ export function emitProgram(entry: string, options: BuildOptions, compiling: Com
 
 // With a saved state, `none` can also mean that it was of no use.
 function emitWith(entry: string, saved: SavedState | none, options: BuildOptions, compiling: Compiling | none): Emitted | none {
-  loaded := loadWith(entry, options.generated, saved)
+  loaded := loadWith(entry, options.library?.text ?? options.generated, saved)
   program := loaded.program
   options.timings.mark("parse")
   code := options.directory + "/c"
@@ -204,7 +215,7 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
   if (reuse?.abandoned ?? false) || (saved != none && !succeeded(program)) { return none }
   session.finish()
   if !succeeded(program) {
-    if saved == none { printDiagnostics(program) }
+    if saved == none { printDiagnostics(program, options.library) }
     return none
   }
   options.timings.mark("check")
@@ -212,6 +223,7 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
   layoutFile := options.directory + "/layout.txt"
   // Release layouts must not depend on the history of edits.
   store := if options.release || options.compact then LayoutStore {} else earlierLayouts(layoutFile)
+  if options.wasm { store.pointerSize = 4 }
   declarations := buildDeclarations(program)
   placeDeclarations(declarations, store, LayoutOptions { spareRoom: !options.release })
   options.timings.mark("layout")
@@ -223,6 +235,8 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     if !succeeded(program) { return none }
     options.timings.mark("recheck")
   }
+
+  if library := options.library { findWaiting(program, session.modules, library) }
 
   // From here on files change, so nothing may give up.
   let unchanged = true
@@ -239,7 +253,7 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
   // import from the same header share the C file beside it.
   natives: Map<string, ModuleOutput> := {}
   others: Map<string, string> := {}
-  packages := Packages { library: program.library + "/" }
+  packages := Packages { library: program.library + "/", platform: platformOf(options) }
   addNative := (output: ModuleOutput): none => {
     if natives.has(output.name) { return }
     natives.set(output.name, output)
@@ -250,11 +264,13 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     if importsC(module) && packages.find(moduleDirectory(program, module)) == none && packages.problem != "" { return giveUp(saved, packages.problem) }
     for output of emitNative(program, declarations, store, module, readFile) { addNative(output) }
   }
+  // Emscripten has a zlib of its own, which it fetches when it is first used.
+  if options.wasm && packages.found.some(=> it.manifest.libraries.contains("z")) { compiling?.addFlag("--use-port=zlib") }
   for _, output of natives { if output.extension != "c" { save(output.name, output.source, output.header, output.extension) } }
   for _, output of natives { if output.extension == "c" { save(output.name, output.source, output.header, output.extension) } }
 
   save(RUNTIME, resource("runtime/inca.c"), "", "c")
-  save(ENTRY, emitMain(program, declarations), "", "c")
+  save(ENTRY, if library := options.library then emitLibrary(program, declarations, library.functions.map((function_): string => function_.name), callerName) else emitMain(program, declarations), "", "c")
   let checked: string[] = []
   let units: FinishedUnit[] = []
   for module of session.modules {
@@ -293,6 +309,22 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
   }
   options.timings.mark("save")
   return Emitted { names, program, checked, others, packages: packages.found }
+}
+
+// Works out which functions of a library can wait for JavaScript.
+function findWaiting(program: Program, modules: CheckedModule[], library: Library): none {
+  headers: Map<string, string> := {}
+  let goals: string[] = []
+  for key, function_ of program.functions {
+    given := function_.declaration
+    if !given.native_ || given.nativeHeader == "" || given.nativeHeader.startsWith("<") { continue }
+    path := program.physical(relativeBase(function_.module.file, given.nativeHeader, program.root))
+    if !headers.has(path) { headers.set(path, readFile(path) ?? "") }
+    if declaresWaiting(headers.get(path)!, if given.nativeCppName == "" then given.name else given.nativeCppName) { goals.push(key) }
+  }
+  if goals.length == 0 { return }
+  found := reaching(program, modules, goals)
+  for function_ of library.functions { function_.waits = found.has("${program.entry!.path}:${callerName(function_.name)}") }
 }
 
 // Reports a problem, unless another attempt without the saved state follows.
@@ -370,7 +402,7 @@ function moduleDirectory(program: Program, module: Module): string {
 // Puts what the program's manifest lists beside the program, as links.
 function placeResources(entry: string, options: BuildOptions): bool {
   directory := options.directory
-  packages := Packages { library: "" }
+  packages := Packages { library: "", platform: platformOf(options) }
   package_ := packages.find(entry.substring(0, lastSlash(entry) + 1)) else {
     if packages.problem != "" { println("error: ${packages.problem}") }
     return packages.problem == ""
@@ -387,9 +419,11 @@ function placeResources(entry: string, options: BuildOptions): bool {
 
 export function build(entry: string, options: BuildOptions): BuildReport {
   code := options.directory + "/c"
-  given := environment("CC")
-  compiler := if given == "" then "cc" else given
-  let flags = "-std=c11 -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2 -DNDEBUG" else "-O0"}"
+  given := environment(if options.wasm then "EMCC" else "CC")
+  compiler := if given != "" then given else if options.wasm then "emcc" else "cc"
+  // Standard C alone hides what Emscripten's C library has from POSIX.
+  posix := if options.wasm then " -D_GNU_SOURCE${WASM_JUMPS}" else ""
+  let flags = "-std=c11${posix} -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2 -DNDEBUG" else "-O0"}"
   extra := (options.flags + " " + environment("INCA_CFLAGS")).trim()
   if extra != "" { flags += " " + extra }
   makeDirectory(code)
@@ -411,7 +445,8 @@ export function build(entry: string, options: BuildOptions): BuildReport {
     compiling.add(name, extensionOf(emitted.others, name))
     if compiling.taken.has(name) { compiled.push(name) }
   }
-  executable := options.directory + "/program"
+  output := options.name + (if options.wasm then ".js" else "")
+  executable := "${options.directory}/${output}"
   if !compiling.finish() {
     blameImports(emitted.program, compiling.problems, false)
     return BuildReport { ok: false, compiled, checked }
@@ -426,14 +461,17 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   if writeIfChanged(options.directory + "/libraries.txt", libraries) { deleteFile(executable) }
   if !placeResources(entry, options) { return BuildReport { ok: false, compiled, checked } }
   objectsChanged := writeIfChanged(options.directory + "/objects.txt", objects)
-  script := "${compiler} ${extra} ${options.linkFlags} -o program @objects.txt ${environment("INCA_LDFLAGS")}${libraries} -lm -pthread"
+  script := "${compiler} ${extra} ${options.linkFlags} -o ${output} @objects.txt ${wasmFlags(options)}${environment("INCA_LDFLAGS")}${libraries} -lm${if options.wasm then "" else " -pthread"}"
   scriptChanged := writeIfChanged(options.directory + "/link.txt", script)
-  if objectsChanged || scriptChanged || !fileExists(executable) {
+  loaderChanged := if library := options.library then writeIfChanged(options.directory + "/library.js", loaderText(library, options.name)) else false
+  if objectsChanged || scriptChanged || loaderChanged || !fileExists(executable) {
     deleteFile(executable)
     linked := executeCaptured("/bin/sh", ["-c", script], options.directory)
-    said := if linked.exitCode == NOT_FOUND then noCompiler(script.split(" ")[0]) else linked.output.trimEnd()
+    let said = if linked.exitCode == NOT_FOUND then noCompiler(script.split(" ")[0]) else linked.output.trimEnd()
+    if options.library != none { said = withoutHost(said) }
     if said != "" { complain(said) }
-    if linked.exitCode != 0 {
+    if linked.exitCode != 0 || options.library != none && said.contains("undefined symbol: ") {
+      deleteFile(executable)
       blameImports(emitted.program, said, true)
       return BuildReport { ok: false, compiled, checked }
     }
@@ -444,6 +482,37 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   deleteFile(options.directory + "/layout.next")
   return BuildReport { ok: true, compiled, checked, executable }
 }
+
+// Panics that are caught must not pass through JavaScript, which could not wait
+// then.
+readonly WASM_JUMPS = " -sSUPPORT_LONGJMP=wasm"
+
+function platformOf(options: BuildOptions): string => if options.wasm then "wasm" else "macos"
+
+// For linking. A program is a script that Node runs, with the files, variables
+// and exit code of any other program. A library also works in browsers, so it
+// has only files in memory.
+function wasmFlags(options: BuildOptions): string {
+  if !options.wasm { return "" }
+  let flags = "${WASM_JUMPS.substring(1)} -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=4MB "
+  if options.release { flags += "-O2 " }
+  if options.library == none { return flags + "-sENVIRONMENT=node -sNODERAWFS -sEXIT_RUNTIME -sEXECUTABLE " }
+  return flags + "--no-entry -sENVIRONMENT=node,web,worker -sMODULARIZE -sEXPORT_NAME=incaCreate -sEXPORTED_FUNCTIONS=_malloc,_free " +
+    "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToUTF8,lengthBytesUTF8 --extern-post-js library.js " +
+    // Those of the host are undefined; `missing` finds the others.
+    "-sERROR_ON_UNDEFINED_SYMBOLS=0 -Wno-js-compiler "
+}
+
+// What Emscripten says of a library, but for the functions that JavaScript
+// will provide; see INCA_HOST in inca.h.
+function withoutHost(said: string): string {
+  let text = ""
+  for line of said.split("\n") { if !line.contains("inca_host_") && !line.contains("inca_wait_") { text += line + "\n" } }
+  return text.trimEnd()
+}
+
+function loaderText(library: Library, name: string): string =>
+  resource("runtime/library.js").replace("INCA_FUNCTIONS", describeFunctions(library)).replace("INCA_WASM", "\"${name}.wasm\"")
 
 function lastSlash(path: string): int {
   let index = path.length - 1

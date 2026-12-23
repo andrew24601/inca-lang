@@ -1,0 +1,54 @@
+// A library that waits for JavaScript; see use.js.
+import function readFile(path: string): string | none from "host.h" as host_read
+import isolated function pause(millis: int): int from "host.h" as host_pause
+import function note(text: string): none from "host.h" as host_note
+
+interface Source { read(): string }
+class Fixed implements Source { read(): string => "fixed" }
+class Remote implements Source { path: string; read(): string => readFile(path) ?? "nothing" }
+class Closing { name: string; destructor { _ := pause(1); note("closed ${name}") } }
+
+let count = 0
+let stored: ((): int) | none = none
+let sources: Source[] = []
+
+// ---- These wait, some in ways that are hard to see ---
+
+export function load(path: string): Result<string, string> {
+  text := readFile(path) else { return Failure("no ${path}") }
+  return Success(text)
+}
+
+// Not the same without waiting its turn.
+export function next(millis: int): int {
+  before := count
+  _ := pause(millis)
+  count = before + 1
+  return count
+}
+
+export function through(remote: bool): string {
+  source: Source := if remote then Remote { path: "a" } else Fixed {}
+  return source.read()
+}
+
+export function inLambda(): int[] => [1, 2, 3].map((n): int => pause(n) * 2)
+export function inWork(): none { work := async { yield pause(2) }; work.onComplete((r) => note("work ${r!}")) }
+export function inDestructor(): int { closing := Closing { name: "it" }; return closing.name.length }
+export function keep(): none { stored = (): int => pause(3) }
+export function useKept(): int => if kept := stored then kept() else 0
+export function viaModule(): string { sources.push(Remote { path: "m" }); return sources[0].read() }
+export function outside(): int { _ := pause(1); let none_: int[] = []; return none_[3] }
+export function caught(path: string): string => case catchPanic((): string => readFile(path) ?? "nothing") { s: Success -> s.value, f: Failure -> "caught ${f.error}" }
+export function deep(n: int): int => if n == 0 then pause(1) else deep(n - 1) % 7 * 3 + 1
+export function byDefault(millis: int = pause(4)): int => millis
+// A panic in work on its own ends the library.
+export function lost(): int { work := async pause(-1); return work.get()! }
+
+// ---- These do not ---
+
+export function add(a: int, b: int): int => a + b
+export function counted(): int => count
+// The host calls the library back.
+export function nested(): string { note("nested"); return "back" }
+export function fixed(): string => Fixed {}.read()
