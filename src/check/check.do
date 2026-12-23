@@ -205,13 +205,6 @@ function checkGlobal(program: Program, global: GlobalInfo, checked: CheckedModul
 
 function checkClass(program: Program, class_: ClassInfo, checked: CheckedModule): none {
   module := class_.module
-  // The bridge to C++ holds everything about an imported class.
-  if class_.declaration.native_ {
-    for method of class_.methods {
-      if !method.declaration.native_ { _ := program.unsupported(module, method.declaration.span, "Methods written inside an imported class are") }
-    }
-    return
-  }
   checked.types.push(class_.type_)
   let defaults: CheckedDefault[] = []
   for field of class_.fields {

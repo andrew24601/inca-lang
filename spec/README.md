@@ -22,7 +22,7 @@ and generated headers.
 The subset is the language itself: functions and lambdas, primitives, strings,
 classes, structs, enums, interfaces, unions, tuples, generics, arrays, maps,
 sets, `T | none`, `Result`, `weak`, destructors, `case`, generated JSON, modules
-and imports from C and C++.
+and imports from C.
 [differences.md](differences.md) lists what is missing, and
 [standard-library.md](standard-library.md) the `std/` packages.
 
@@ -58,15 +58,17 @@ too, and the tests check that no object is left.
 
 ## A real program
 
-A large game written for doof compiles as it is, its Metal viewer included. Drawn without a window, 13 frames from six points in the game are the same PNG files, byte
-for byte, as with doof. The program has not been played in its window yet.
+A large game written for doof compiles, its Metal viewer included. Its two
+small C++ functions had to become C, as Inca cannot import C++. The numbers below
+are from before that, when it still could. Drawn without a window,
+13 frames from six points in the game are the same PNG files, byte for byte, as
+with doof. The program has not been played in its window yet.
 
 Of its 3,599 tests 3,595 pass, also under the address and undefined-behaviour
 sanitizers. The other four divide by zero, which panics
 here and gives 0 with doof on Apple silicon.
 
-That program is 2,134 generated C and C++ files. With the optimized compiler,
-single runs:
+That program was 2,134 generated files. With the optimized compiler, single runs:
 
 | Build | Compiled | Time |
 |---|---|---|

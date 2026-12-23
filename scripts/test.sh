@@ -9,14 +9,14 @@ trap 'rm -rf "$logs"' EXIT
 # The samples and the benchmark both run this compiler.
 scripts/bootstrap.sh >"$logs/build" 2>&1 || { cat "$logs/build"; exit 1; }
 
-groups="layouts runtime samples std incremental random cxx runner package project selfhost selftests"
+groups="layouts runtime samples std incremental random native runner package project selfhost selftests"
 INCA_SKIP_BUILD=1 scripts/test-layouts.sh >"$logs/layouts" 2>&1 & layouts=$!
 scripts/test-runtime.sh >"$logs/runtime" 2>&1 & runtime=$!
 INCA_SKIP_BUILD=1 scripts/test-samples.sh >"$logs/samples" 2>&1 & samples=$!
 INCA_SKIP_BUILD=1 INCA_TEST_JOBS=4 scripts/test-std.sh >"$logs/std" 2>&1 & std=$!
 INCA_SKIP_BUILD=1 INCA_BENCH_COMPILER="$root/build/inca" scripts/bench.sh 200 >"$logs/incremental" 2>&1 & incremental=$!
 INCA_SKIP_BUILD=1 INCA_TEST_JOBS=4 scripts/test-incremental.sh 60 "$(date +%j)" >"$logs/random" 2>&1 & random=$!
-scripts/test-cxx.sh >"$logs/cxx" 2>&1 & cxx=$!
+scripts/test-native.sh >"$logs/native" 2>&1 & native=$!
 scripts/test-runner.sh >"$logs/runner" 2>&1 & runner=$!
 scripts/test-package.sh >"$logs/package" 2>&1 & package=$!
 scripts/test-project.sh >"$logs/project" 2>&1 & project=$!

@@ -97,8 +97,8 @@ A project is a directory with `doof.json`. Inca reads the same manifest as Doof:
   changing them needs no rebuild. The dev bundle is unsigned and ignores
   entitlements; `inca package` makes the signed one.
 - `build.native` (nearest `doof.json` to the importing module):
-  `sourceFiles`, `frameworks`, `linkLibraries`, `extraCopyPaths` (headers to
-  watch). Entries under `macos` are added. Other keys (e.g. `pkgConfig`) are ignored.
+  `frameworks`, `linkLibraries`. Entries under `macos` are added. Other keys
+  (e.g. `sourceFiles`) are ignored.
 - App keys (`build.macosApp`): `bundleId`, `displayName`, `icon`, `version`,
   `category`, `minimumSystemVersion` (the app is compiled for it, and the
   compiler warns about unavailable calls), `infoPlist`. Signing under
@@ -114,7 +114,7 @@ Unknown keys are silently ignored, so check spelling.
 
 | Variable | Effect |
 | --- | --- |
-| `CC`, `CXX` | C / C++ compiler (default `cc`, `c++`). C++ is only needed if the program imports C++. |
+| `CC` | C compiler (default `cc`). |
 | `INCA_CFLAGS` | Extra compiler flags, e.g. `-fsanitize=address,undefined`. Give such a build its own `-o` directory. |
 | `INCA_LDFLAGS` | Extra linker flags. |
 | `INCA_THREADS` | Number of worker threads for `async` (default: one per processor). |

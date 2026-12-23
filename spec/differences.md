@@ -119,7 +119,7 @@ A called function need not say `isolated` if it is so in fact, as in doof. This
 is worked out separately from signatures, so it never causes a recompile. The
 callee of `async` is checked in the same way.
 
-For an imported C or C++ function, `isolated` is its author's promise. The
+For an imported C function, `isolated` is its author's promise. The
 function may have shared state if it guards it, as time-zone conversion does.
 
 - Naming a function in isolated code counts as calling it, as in
@@ -243,39 +243,28 @@ type is generated only if the program uses it, in C files of its own.
   type-generic macro.
 - Structs, classes and other unions cannot cross.
 - Only one generated file includes the header. Editing the header or its `.c`
-  or `.m` file recompiles them; editing a header that those include does not, so use a
-  clean build after that.
+  or `.m` file recompiles them; editing a header that those include does not, so
+  use a clean build after that.
 - `INCA_LDFLAGS` adds linker flags.
 
-## C++ imports
-
-    import class Shop from "shop.hpp" as store::Shop { count(): int }
-    import function open(name: string): Result<Shop, string> from "shop.hpp" as store::open
-
-An import is C++ if it is a class, or if its name has `::` or its header ends in
-`.hpp`. Doof's native C++ code mostly works unchanged. The compiler writes one
-C++ file per importing module that converts the arguments and results. Only that
-file includes the headers, so changing one recompiles that file and nothing
-else. A program without such imports needs no C++ compiler.
-
-- `doof_runtime.hpp` is a small stand-in for doof's: `Result`, `Success`,
-  `Failure`, `callback` and `panic`. C++ code cannot use more of doof's runtime.
-- Strings and arrays are copied in both directions. An array that C++ changes
-  does not change for the caller, and a string or array passed to C++ lives only
-  as long as the call, so C++ must not keep a reference to it. In doof it may.
-- Numbers, `bool`, `char`, strings, imported classes, arrays of those, and
-  functions using them can cross. So can `T | none` for strings, classes and
-  arrays, and a returned `Result`.
-- An object that C++ hands out twice is not equal to itself: each time gives a
-  new reference to it.
-- A panic leaves C++ calls without running their destructors.
-- The `doof.json` nearest to the module names its `sourceFiles`, `frameworks`,
-  `linkLibraries`, and in `extraCopyPaths` the headers to watch. Entries under
-  `macos` are added. Other keys of `native`, such as `pkgConfig`, are ignored.
-  Its frameworks and libraries also count for a module that imports only C,
-  whose code is found beside the header and is not listed.
+- The `doof.json` nearest to the module names `frameworks` and `linkLibraries`
+  under `build.native`. Entries under `macos` are added. Other keys of `native`,
+  such as `sourceFiles`, are ignored: C code is found beside its header.
+- `--release` defines `NDEBUG`, as doof does when it packages a program.
 - If `doof.json` names the file being built as its `entry`, its `resources`
   appear beside the program as links, not copies.
+
+C++ cannot be imported, as doof's `import class` and names with `::` do. Inca
+needs no C++ compiler. A C++ library can be used through C functions:
+
+- Declare them in a `.h` file, as `extern "C"` where C++ reads it, and define
+  them in C++.
+- Hold an object as a `long`, in a class whose destructor calls the function
+  that deletes it. `std/game` does this with Objective-C objects.
+- Build the C++ code as a library of its own. Name it in `linkLibraries`,
+  followed by `c++`, and say where it is with `INCA_LDFLAGS="-L<directory>"`.
+- No C++ exception may leave these functions, and a panic in an Inca function
+  that they call does not run the destructors of C++.
 
 ## Packages
 
@@ -306,10 +295,6 @@ A class is an interface only if it says so, as in `class Circle implements Shape
 Doof accepts any class with the right members. Here an unrelated class that
 happens to have them is no part of an exhaustive `case`, and a missing member
 is reported at the class. Code that names its interfaces works in both.
-
-- An imported C++ class names them after its C++ name. Doof cannot read that:
-
-      import class Shop from "shop.hpp" as store::Shop implements Counted { count(): int }
 
 - A struct names the interfaces of the bounds it meets (`T: Shape`), but is
   still not a value of them. Doof accepts no `implements` on a struct.

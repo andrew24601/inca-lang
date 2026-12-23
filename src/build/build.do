@@ -8,9 +8,9 @@
 import { answer, declaredQuestion, importsQuestion } from "../check/answers"
 import { Session, succeeded } from "../check/check"
 import { CheckedModule } from "../check/tree"
-import { ClassInfo, FunctionInfo, Module, Program, SEPARATOR, loadProgram } from "../check/program"
+import { FunctionInfo, Module, Program, SEPARATOR, isCxx, loadProgram } from "../check/program"
 import { ModuleOutput, emitInterface, emitMain, emitModule, fileName } from "../emit/module"
-import { emitNative, importsC, importsCxx } from "../emit/native"
+import { emitNative, importsC } from "../emit/native"
 import { buildDeclarations } from "../emit/values"
 import { placeDeclarations } from "../facts/declarations"
 import { Facts } from "../facts/facts"
@@ -36,7 +36,7 @@ export class BuildOptions {
   // Ignore what earlier builds found out, but not their layouts.
   full: bool = false
   timings: Timings = Timings {}
-  // More for the C and C++ compilers, and for linking.
+  // More for the C compiler, and for linking.
   flags: string = ""
   // For linking alone.
   linkFlags: string = ""
@@ -120,23 +120,16 @@ function checkHeaders(program: Program): none {
   }
 }
 
-// Something that a module imports from C or C++, and its name there.
+// A function that a module imports from C, and its name there.
 class NativeImport { name: string; header: string; span: SourceSpan }
 
 function nativeImports(module: Module): NativeImport[] {
   let found: NativeImport[] = []
   for _, entity of module.own {
-    case entity {
-      class_: ClassInfo -> {
-        given := class_.declaration
-        if given.native_ { found.push(NativeImport { name: if given.nativeCppName == "" then given.name else given.nativeCppName, header: given.nativeHeader, span: given.span }) }
-      }
-      function_: FunctionInfo -> {
-        given := function_.declaration
-        if given.native_ { found.push(NativeImport { name: if given.nativeCppName == "" then given.name else given.nativeCppName, header: given.nativeHeader, span: given.span }) }
-      }
-      _ -> { }
-    }
+    function_ := entity as FunctionInfo else { continue }
+    given := function_.declaration
+    if !given.native_ || isCxx(function_) { continue }
+    found.push(NativeImport { name: if given.nativeCppName == "" then given.name else given.nativeCppName, header: given.nativeHeader, span: given.span })
   }
   return found
 }
@@ -147,18 +140,17 @@ function blameImports(program: Program, said: string, linking: bool): none {
   for module of program.modules {
     for import_ of nativeImports(module) {
       if !mentions(said, import_.name) { continue }
-      problem := if linking then "No C or C++ code that is part of the program defines \"${import_.name}\""
+      problem := if linking then "No C code that is part of the program defines \"${import_.name}\""
         else "\"${import_.name}\" cannot be used as it is imported${if import_.header == "" then "" else " from ${import_.header}"}; the compiler says why above"
       complain("${module.file.substring(1)}:${import_.span.start.line}:${import_.span.start.column}: error: ${problem}")
     }
   }
 }
 
-// Whether a message has a name in quotes. Linkers may put a "_" before it, and
-// C++ has parameters or members after it.
+// Whether a message has a name in quotes. Linkers may put a "_" before it.
 function mentions(said: string, name: string): bool {
   for start of ["'", "\"", "`", "'_", "\"_", "`_"] {
-    for end of ["'", "\"", "(", "::"] { if said.contains(start + name + end) { return true } }
+    for end of ["'", "\""] { if said.contains(start + name + end) { return true } }
   }
   return false
 }
@@ -243,8 +235,8 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
   }
   let names = [RUNTIME, ENTRY]
   if writeIfChanged(code + "/inca.h", resource("runtime/inca.h")) { discardObjects(code) }
-  // C++ files take longest to compile, so they come first. Modules that import
-  // from the same header share the C file beside it.
+  // Objective-C files take longest to compile, so they come first. Modules that
+  // import from the same header share the C file beside it.
   natives: Map<string, ModuleOutput> := {}
   others: Map<string, string> := {}
   packages := Packages { library: program.library + "/" }
@@ -255,30 +247,8 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
     if output.extension != "c" { others.set(output.name, output.extension) }
   }
   for module of program.modules {
-    cxx_ := importsCxx(module)
-    use := (directory: string): Package | none => {
-      package_ := packages.find(directory) else { return none }
-      if cxx_ { package_.cxx = true }
-      return package_
-    }
-    if cxx_ || importsC(module) {
-      if use(moduleDirectory(program, module)) == none && packages.problem != "" { return giveUp(saved, packages.problem) }
-    }
-    watched := (path: string): string => "${fileStamp(path)} ${use(path.substring(0, lastSlash(path) + 1))?.state ?? ""}"
-    for output of emitNative(program, declarations, store, module, readFile, watched) { addNative(output) }
-  }
-  for package_ of packages.found {
-    if !package_.cxx { continue }
-    for source of package_.manifest.sources {
-      if fileStamp(package_.directory + source) == "" { return giveUp(saved, "${package_.directory}doof.json: Cannot find \"${source}\", one of the sourceFiles") }
-    }
-    for source of package_.manifest.sources { addNative(sourceOutput(package_, source, Facts { declarations, store })) }
-  }
-  if hasCxx(others) {
-    for name of ["inca_cxx.hpp", "doof_runtime.hpp"] {
-      if !writeIfChanged("${code}/${name}", resource("runtime/" + name)) { continue }
-      for user, _ of others { deleteFile("${code}/${user}.o") }
-    }
+    if importsC(module) && packages.find(moduleDirectory(program, module)) == none && packages.problem != "" { return giveUp(saved, packages.problem) }
+    for output of emitNative(program, declarations, store, module, readFile) { addNative(output) }
   }
   for _, output of natives { if output.extension != "c" { save(output.name, output.source, output.header, output.extension) } }
   for _, output of natives { if output.extension == "c" { save(output.name, output.source, output.header, output.extension) } }
@@ -381,15 +351,9 @@ function removeOthers(directory: string, names: string[], others: Map<string, st
   let kept: Set<string> = ["inca.h"]
   for name of names { kept.add("${name}.${extensionOf(others, name)}"); kept.add(name + ".h"); kept.add(name + ".o") }
   for name of listFiles(directory) {
-    generated := [".c", ".h", ".o", ".m", ".cpp", ".mm"].some((end): bool => name.endsWith(end))
+    generated := [".c", ".h", ".o", ".m"].some((end): bool => name.endsWith(end))
     if generated && !kept.has(name) { deleteFile("${directory}/${name}") }
   }
-}
-
-// Whether any of the files needs the C++ compiler, also for linking.
-function hasCxx(others: Map<string, string>): bool {
-  for _, extension of others { if extension != "m" { return true } }
-  return false
 }
 
 function extensionOf(others: Map<string, string>, name: string): string {
@@ -401,17 +365,6 @@ function extensionOf(others: Map<string, string>, name: string): string {
 function moduleDirectory(program: Program, module: Module): string {
   path := program.physical(module.file)
   return path.substring(0, lastSlash(path) + 1)
-}
-
-// A C++ file that belongs to a package, compiled where the rest is.
-function sourceOutput(package_: Package, source: string, facts: Facts): ModuleOutput {
-  path := package_.directory + source
-  let dot = source.length - 1
-  while dot > 0 && source[dot] != '.' { dot -= 1 }
-  return ModuleOutput {
-    name: fileName("cxx:${package_.directory.substring(1)}${source}"), header: "", facts, extension: source.substring(dot + 1),
-    source: "#include \"${path}\"\n// ${fileStamp(path)} ${package_.state}\n",
-  }
 }
 
 // Puts what the program's manifest lists beside the program, as links.
@@ -436,17 +389,13 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   code := options.directory + "/c"
   given := environment("CC")
   compiler := if given == "" then "cc" else given
-  let flags = "-std=c11 -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2" else "-O0"}"
+  let flags = "-std=c11 -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2 -DNDEBUG" else "-O0"}"
   extra := (options.flags + " " + environment("INCA_CFLAGS")).trim()
   if extra != "" { flags += " " + extra }
-  givenCxx := environment("CXX")
-  compilerCxx := if givenCxx == "" then "c++" else givenCxx
-  let flagsCxx = "-std=c++17 -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2 -DNDEBUG" else "-O0"}"
-  if extra != "" { flagsCxx += " " + extra }
   makeDirectory(code)
-  if writeIfChanged(options.directory + "/flags.txt", "${compiler} ${flags}\n${compilerCxx} ${flagsCxx}\n") { discardObjects(code) }
+  if writeIfChanged(options.directory + "/flags.txt", "${compiler} ${flags}\n") { discardObjects(code) }
 
-  compiling := Compiling { directory: code, command: "${compiler} ${flags}", commandCxx: "${compilerCxx} ${flagsCxx}" }
+  compiling := Compiling { directory: code, command: "${compiler} ${flags}" }
   emitted := emitProgram(entry, options, compiling) else {
     _ := compiling.finish()
     return BuildReport { ok: false }
@@ -477,7 +426,7 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   if writeIfChanged(options.directory + "/libraries.txt", libraries) { deleteFile(executable) }
   if !placeResources(entry, options) { return BuildReport { ok: false, compiled, checked } }
   objectsChanged := writeIfChanged(options.directory + "/objects.txt", objects)
-  script := "${if hasCxx(emitted.others) then compilerCxx else compiler} ${extra} ${options.linkFlags} -o program @objects.txt ${environment("INCA_LDFLAGS")}${libraries} -lm -pthread"
+  script := "${compiler} ${extra} ${options.linkFlags} -o program @objects.txt ${environment("INCA_LDFLAGS")}${libraries} -lm -pthread"
   scriptChanged := writeIfChanged(options.directory + "/link.txt", script)
   if objectsChanged || scriptChanged || !fileExists(executable) {
     deleteFile(executable)

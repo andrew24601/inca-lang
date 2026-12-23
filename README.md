@@ -18,8 +18,7 @@ function main(arguments: string[]): none {
 Programs are made of classes, structs, enums, interfaces, unions, generics,
 `Result` and `case`, as in Doof, and run on reference counting without a
 garbage collector. `async` work runs on real threads, and the compiler checks
-that threads share nothing that can change. C functions and C++ classes can be
-imported directly.
+that threads share nothing that can change. C functions can be imported directly.
 
 ## Why
 
@@ -38,7 +37,7 @@ rebuilds in about half a second, compiling one C file. See
 ## Getting started
 
 Inca is released for macOS on Apple silicon. Programs need Clang or another C11
-compiler (`xcode-select --install`); a C++ compiler only if they import C++.
+compiler (`xcode-select --install`).
 
 Download `inca-<version>-macos-arm64.tar.gz` from the
 [releases](https://github.com/andrew24601/inca-lang/releases) and install it:

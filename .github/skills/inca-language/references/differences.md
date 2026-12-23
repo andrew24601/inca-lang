@@ -48,8 +48,7 @@ not listed behaves as in Doof.
   type can itself be `none`.
 - `implements` is required: a class with the right members is not an interface
   it does not name (Doof: matched by shape). Also on structs that meet a bound
-  `T: I`, and on imported C++ classes, after the C++ name. A value of one
-  interface becomes another only with `as` or `case`.
+  `T: I`. A value of one interface becomes another only with `as` or `case`.
 - Interfaces stay closed-world: a `case` naming every implementor is exhaustive.
 
 ## Generated JSON

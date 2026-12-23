@@ -1,4 +1,4 @@
-// What a package's doof.json says: about its C and C++ code, its resources, and
+// What a package's doof.json says: about its C code, its resources, and
 // how it is packaged.
 
 import { parseJsonValue } from "std/json"
@@ -6,9 +6,6 @@ import { parseJsonValue } from "std/json"
 export class Manifest {
   // Of the program it describes, relative to the manifest.
   entry: string
-  sources: string[]
-  // Files that the sources include, which have to be watched.
-  headers: string[]
   frameworks: string[]
   libraries: string[]
   // Files and directories a program finds beside itself.
@@ -109,7 +106,7 @@ export function parseManifest(text: string, platform: string): Result<Manifest, 
       kind: first([signing], ["signing"], "developer-id"), identity: first([signing], ["identity"], ""), sandbox: flag(signing.get("sandbox") ?? none),
       entitlements: first([signing], ["entitlements"], ""), notaryProfile: first([signing], ["notaryProfile"], ""),
     },
-    entry: text_(build.get("entry") ?? none), sources: both("sourceFiles"), headers: both("extraCopyPaths"),
+    entry: text_(build.get("entry") ?? none),
     frameworks: both("frameworks"), libraries: both("linkLibraries"), resources, notes,
   })
 }

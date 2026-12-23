@@ -1,6 +1,6 @@
 ---
 name: inca-language
-description: Write, build, run, test and package programs in Inca, a statically typed language close to Doof that compiles to plain C11 with very fast incremental rebuilds. Use when writing or reading .inca files (or .do files built with the inca compiler), running the `inca` command line (check, emit, build, run, test, package), writing .test.inca tests, using Inca's std/ packages, importing C or C++ functions and classes, using async/onMain/isolated, or fixing Inca compiler errors such as "not supported" features.
+description: Write, build, run, test and package programs in Inca, a statically typed language close to Doof that compiles to plain C11 with very fast incremental rebuilds. Use when writing or reading .inca files (or .do files built with the inca compiler), running the `inca` command line (check, emit, build, run, test, package), writing .test.inca tests, using Inca's std/ packages, importing C functions, using async/onMain/isolated, or fixing Inca compiler errors such as "not supported" features.
 metadata:
     version: "1.0"
 ---
@@ -161,7 +161,7 @@ With `doof.json` = `{ "name": "demo", "build": { "entry": "main.inca" } }`,
 | Commands, options, `doof.json`, output folders, env vars, macOS apps, packaging | [references/cli-and-projects.md](./references/cli-and-projects.md) |
 | Everything that differs from Doof: types, evaluation, edit-local rules, JSON | [references/differences.md](./references/differences.md) |
 | `async`, `Promise`, `onMain`/`MainHandler`, `isolated`, isolated function types, event loop | [references/concurrency.md](./references/concurrency.md) |
-| `import function` from C, `import class` from C++, writing C for a package | [references/interop.md](./references/interop.md) |
+| `import function` from C, writing C or Objective-C for a package, using C++ libraries | [references/interop.md](./references/interop.md) |
 | `std/` packages and their APIs | [references/stdlib.md](./references/stdlib.md) |
 | Test files, `Assert`, test runner, sanitizers and leak checks | [references/testing.md](./references/testing.md) |
 | General language syntax and semantics | the `doof-language` skill (`core-language.md`, `type-system.md`, `classes-and-memory.md`, `error-handling.md`, `json-and-metadata.md`) |

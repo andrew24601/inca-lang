@@ -13,10 +13,8 @@ class Job { compiler: string; result: Promise<Outcome> }
 export class Compiling {
   // Where the C files are.
   directory: string
-  // The compilers for C and for C++, with their flags. The first is also for
-  // Objective-C.
+  // The compiler for C and Objective-C, with its flags.
   command: string
-  commandCxx: string
   // Every file it was given that had no object yet.
   taken: Set<string> = []
   private let waiting: string[] = []
@@ -31,8 +29,7 @@ export class Compiling {
     if taken.has(name) || fileExists("${directory}/${name}.o") { return }
     taken.add(name)
     if extension != "c" {
-      with := if extension == "m" then command else commandCxx
-      jobs.push(Job { compiler: with.split(" ")[0], result: async compile(directory, "${with} -c ${name}.${extension}") })
+      jobs.push(Job { compiler: command.split(" ")[0], result: async compile(directory, "${command} -c ${name}.${extension}") })
       return
     }
     waiting.push(name)
@@ -84,4 +81,4 @@ isolated function compile(directory: string, command: string): Outcome =>
   executeCaptured("/bin/sh", ["-c", "exec nice -n 5 ${command}"], directory)
 
 export function noCompiler(name: string): string =>
-  "error: Cannot run the compiler \"${name}\"; install one, on a Mac with \"xcode-select --install\", or name another in CC or CXX"
+  "error: Cannot run the compiler \"${name}\"; install one, on a Mac with \"xcode-select --install\", or name another in CC"

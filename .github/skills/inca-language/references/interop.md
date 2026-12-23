@@ -1,4 +1,4 @@
-# C and C++ interop
+# C interop
 
 ## Importing C functions
 
@@ -31,41 +31,38 @@ export import isolated function ...                       // re-export to other 
   call the same C name for every type, so it should be a type-generic macro.
 - Structs, classes and other unions cannot cross.
 - Only one generated file includes the header. Editing the header or its `.c`
-  recompiles them; editing a header *they* include does not — use `--full`.
+  or `.m` recompiles them; editing a header *they* include does not — use `--full`.
+- `--release` defines `NDEBUG`.
 - Extra link flags: `INCA_LDFLAGS`, or `linkLibraries`/`frameworks` in the
-  nearest `doof.json`'s `build.native`.
+  nearest `doof.json`'s `build.native` (entries under `macos` are added).
 - Report failure from C as a number or message and turn it into a `Result` on
   the Inca side.
 
 Worked example: `tests/samples/native/` and every `std/*/*.c`.
 
-## Importing C++
+## C++ libraries
+
+C++ cannot be imported: `import class`, names with `::` and `.hpp` headers are
+errors, and no C++ is compiled. Put C functions in front of the library instead:
 
 ```inca
-import class Shop from "shop.hpp" as store::Shop {
-  count(): int
+import function shopOpen(name: string): long from "shop.h" as shop_open
+import function shopName(shop: long): string from "shop.h" as shop_name
+import function shopClose(shop: long): none from "shop.h" as shop_close
+
+class Shop {
+  private handle: long
+  static open(name: string): Shop => Shop { handle: shopOpen(name) }
+  name(): string => shopName(handle)
+  destructor { shopClose(handle) }
 }
-import function open(name: string): Result<Shop, string> from "shop.hpp" as store::open
 ```
 
-An import is C++ if it is a class, its name contains `::`, or its header ends
-in `.hpp`. The compiler writes one C++ file per importing module to convert
-arguments and results; only that file includes the headers. A program with no
-C++ imports needs no C++ compiler.
+- `shop.h` declares them inside `#ifdef __cplusplus` / `extern "C" {`, and C++
+  code defines them.
+- Build that code yourself as a library, such as `libshop.a`. Name it in
+  `linkLibraries` followed by `c++` (`["shop", "c++"]`), and set
+  `INCA_LDFLAGS="-L<directory>"` to where it is.
+- Catch C++ exceptions before they reach Inca.
 
-- An imported class can implement interfaces:
-  `import class Shop from "shop.hpp" as store::Shop implements Counted { ... }`.
-- `doof_runtime.hpp` is a small stand-in for Doof's runtime: `Result`,
-  `Success`, `Failure`, `callback`, `panic`. C++ code cannot use more of it.
-- Numbers, `bool`, `char`, strings, imported classes, arrays of those, and
-  functions using them can cross; so can `T | none` for strings, classes and
-  arrays, and a returned `Result`.
-- Strings and arrays are **copied** both ways. C++ must not keep references to
-  them beyond the call; an array C++ changes does not change for the caller.
-- An object handed out twice by C++ is not equal to itself (two references).
-- A panic leaves C++ frames without running their destructors.
-- List extra sources in `doof.json` `build.native.sourceFiles` and headers to
-  watch in `extraCopyPaths`; `frameworks` and `linkLibraries` likewise
-  (entries under `macos` are added).
-
-Worked example: `tests/samples/cxx/`.
+The same pattern holds Objective-C objects; see `std/game/native.inca`.

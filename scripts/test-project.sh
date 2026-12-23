@@ -78,19 +78,19 @@ chmod 644 closed.inca
 echo 'import function f(): int from "gone.h"
 function main(): none { println(f()) }' >header.inca
 gives "a header that is missing" 1 'header.inca:1:1: error: Cannot find the header "gone.h"' check header.inca
-echo 'import class Shop from "gone.hpp" as store::Shop { count(): int }
-function main(): none { }' >header.inca
-gives "a C++ header that is missing" 1 'header.inca:1:1: error: Cannot find the header "gone.hpp"' check header.inca
+echo 'import function f(): int from "gone.hpp" as x::f
+function main(): none { println(f()) }' >header.inca
+gives "a C++ function" 1 'header.inca:1:1: error: C++ cannot be imported; import a C function from a ".h" file, which C++ can define as extern "C"' check header.inca
 echo 'import function nowhere(x: int): int from "<math.h>"
 function main(): none { println(nowhere(1)) }' >call.inca
 for time in first second; do refuses "a C function that is missing, the $time time" 'call.inca:1:1: error: "nowhere" cannot be used as it is imported from <math.h>' build call.inca; done
 echo '
 import function nowhere(x: int): int
 function main(): none { println(nowhere(1)) }' >link.inca
-for time in first second; do refuses "a C function that nothing defines, the $time time" 'link.inca:2:1: error: No C or C++ code that is part of the program defines "nowhere"' build link.inca; done
+for time in first second; do refuses "a C function that nothing defines, the $time time" 'link.inca:2:1: error: No C code that is part of the program defines "nowhere"' build link.inca; done
 echo 'function main(): none { println("fine") }' >fine.inca
 export CC=no-such-cc
-gives "a compiler that is missing" 1 'error: Cannot run the compiler "no-such-cc"; install one, on a Mac with "xcode-select --install", or name another in CC or CXX' build fine.inca -o none
+gives "a compiler that is missing" 1 'error: Cannot run the compiler "no-such-cc"; install one, on a Mac with "xcode-select --install", or name another in CC' build fine.inca -o none
 unset CC
 echo taken >taken; refuses "a file for a directory" 'error: Cannot create' build fine.inca -o taken
 echo 'function f(n: int): int => f(n + 1) + 1
@@ -99,12 +99,20 @@ if [ -z "${INCA_CFLAGS:-}" ]; then
   refuses "recursion without end" 'panic: Stack overflow' run deep.inca -- here
   refuses "recursion without end on a thread" 'panic: Stack overflow' run deep.inca
 fi
-mkdir "$work/native"; cd "$work/native"
-echo '{ "build": { "native": { "sourceFiles": ["gone.cpp"] } } }' >doof.json
-echo 'namespace x { int f(); }' >f.hpp
-echo 'import function f(): int from "f.hpp" as x::f
-function main(): none { println(f()) }' >main.inca
-gives "a source file that is missing" 1 "error: $work/native/doof.json: Cannot find \"gone.cpp\", one of the sourceFiles" build
+
+# C code can tell a release build.
+mkdir "$work/release"; cd "$work/release"
+echo 'int released(void);' >released.h
+echo '#include "released.h"
+#ifdef NDEBUG
+int released(void) { return 1; }
+#else
+int released(void) { return 0; }
+#endif' >released.c
+echo 'import function released(): int from "released.h"
+function main(): none { println(released()) }' >main.inca
+gives "a development build" 0 0 run main.inca
+gives "a release build" 0 1 run main.inca --release
 
 # Resources that go into the same directory, which must not reach the project.
 mkdir -p "$work/mixed/data" "$work/mixed/more"; cd "$work/mixed"
@@ -117,7 +125,7 @@ gives "resources for one directory" 0 onetwo run
 
 [ "$(uname)" = Darwin ] || { echo "passed: files and projects"; exit 0; }
 
-# Objective-C beside a header, which needs no C++ compiler.
+# Objective-C beside a header.
 mkdir "$work/objective"; cd "$work/objective"
 echo '{ "build": { "entry": "main.inca", "native": { "linkLibraries": ["objc"], "frameworks": ["Foundation"] } } }' >doof.json
 echo 'int count(void);' >count.h
@@ -126,11 +134,9 @@ echo '#import <Foundation/Foundation.h>
 int count(void) { @autoreleasepool { return (int)[@"four" length]; } }' >count.m
 echo 'import function count(): int from "count.h"
 function main(): none { println(count()) }' >main.inca
-export CXX=no-such-cxx
 gives "Objective-C" 0 4 run
 sed 's/four/seven/' count.m >edited.m; mv edited.m count.m
 gives "Objective-C that was edited" 0 5 run
-unset CXX
 
 # ---- An application ----------------------------------------------------------
 

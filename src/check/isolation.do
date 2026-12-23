@@ -163,9 +163,6 @@ class Judge {
       return ""
     }
     class_ := program.classes.get(type_.key)!
-    if class_.declaration.native_ {
-      return if class_.declaration.nativeIsolated then "" else (if trail == "" then ", which " else ", whose field \"${trail}\" ") + "is imported without \"isolated\""
-    }
     for field of class_.fields {
       path := if trail == "" then field.name else "${trail}.${field.name}"
       if field.mutable { return ", whose field \"${path}\" can change" }
@@ -185,7 +182,6 @@ class Judge {
         within.push(type_.key)
         if type_.kind == .Interface { return program.implementors(type_).every((key): bool => fixed(program.classes.get(key)!.type_, within)) }
         class_ := program.classes.get(type_.key)!
-        if class_.declaration.native_ { return class_.declaration.nativeIsolated }
         return class_.fields.every((field): bool => !field.mutable && fixed(field.type_, within))
       }
       // What a function does is looked into where it is made.

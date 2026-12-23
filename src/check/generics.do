@@ -195,7 +195,6 @@ export function construct(
   body: Body, template: ClassInfo, typeArgs: TypeAnnotation[], names: string[], values: Expression[], expected: Type | none, span: SourceSpan,
   spread: Expression | none = none,
 ): Node {
-  if template.declaration.native_ { return body.bad(span, "${template.name} is a C++ class, which only its own functions can make") }
   // `...source` is read before the other values, and gives every field that it
   // has and they do not.
   let source: Node | none = none

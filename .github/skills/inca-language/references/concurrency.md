@@ -49,7 +49,7 @@ level counts as changeable; a `readonly` one does not. A callee need not be
 marked `isolated` if it is in fact. Naming a function in isolated code counts as
 calling it (`items.map(touch)`).
 
-For imported C/C++ functions, `import isolated function ...` is the author's promise.
+For imported C functions, `import isolated function ...` is the author's promise.
 
 ### Isolated function types
 

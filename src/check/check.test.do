@@ -104,8 +104,6 @@ export function testImplementsIsRequired(): none {
   Assert.equal(errors(generic + "function main(): none { r: R<string> := C<int> { v: 1 } }"), "3: Expected R<string>, got C<int>")
   Assert.equal(errors("interface R<T> { get(): T }\nclass C<T> implements R<T> { v: T }\nfunction main(): none { c := C<int> { v: 1 } }"), "2: C<int> does not implement R<int>: has no method \"get\"")
   Assert.equal(errors(begin + "class A implements A { f(): int => 1 }\nfunction main(): none {}"), "2: A is not an interface")
-  Assert.equal(errors(begin + "import class S from \"s.hpp\" as n::S implements I { f(): int }\nfunction g(s: S): I => s\nfunction main(): none {}"), "")
-  Assert.equal(errors(begin + "import class S from \"s.hpp\" as n::S implements I { g(): int }\nfunction main(): none {}"), "2: S does not implement I: has no method \"f\"")
 }
 
 export function testInterfaces(): none {
@@ -386,11 +384,15 @@ export function testCharsJoinStrings(): none {
   Assert.equal(inMain("c := 'x'; s := c + \"a\""), "1: \"+\" cannot be applied to char and string")
 }
 
-export function testImportedCxx(): none {
-  class_ := "import class S from \"s.hpp\" as n::S { size(): int; names(): string[]; each(f: (name: string): none): none; static make(): Result<S, string> }\n"
-  Assert.equal(errors(class_ + "function main(): none { s := S.make()!; s.each((name): none => println(name)); println(s.names()[0]) }"), "")
-  Assert.equal(errors("import function f(m: Map<string, int>): none from \"s.hpp\" as n::f\nfunction main(): none { }"), "1: \"m\" cannot be passed to C++ as a Map<string, int>")
-  Assert.equal(errors("import function f(): int | none from \"s.hpp\" as n::f\nfunction main(): none { }"), "1: C++ cannot return a int | none")
+export function testCxxCannotBeImported(): none {
+  class_ := "A C++ class cannot be imported; import C functions that make and use it, and hold it in a class with a destructor"
+  function_ := "C++ cannot be imported; import a C function from a \".h\" file, which C++ can define as extern \"C\""
+  m := "\nfunction main(): none { }"
+  // One message, however much the class is used.
+  Assert.equal(errors("import class S from \"s.hpp\" as n::S { size(): int; names(): string[]; static make(): Result<S, string> }\nfunction main(): none { s := S.make()!; println(s.names()[0]) }"), "1: " + class_)
+  Assert.equal(errors("import isolated class S from \"s.h\" { x: int; size(): int => 1 }" + m), "1: " + class_)
+  Assert.equal(errors("import function f(): int from \"s.hpp\"" + m), "1: " + function_)
+  Assert.equal(errors("import function f(m: Map<string, int>): none from \"s.h\" as n::f" + m), "1: " + function_)
 }
 
 export function testNothingIsDeclaredTwice(): none {

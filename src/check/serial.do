@@ -52,7 +52,6 @@ export function unfit(program: Program, type_: Type, decode: bool): string {
         for part of type_.args { problem := unfit(program, part, decode); if problem != "" { return problem } }
         return ""
       }
-      if program.classes.get(type_.key)!.declaration.native_ { return "${typeName(type_)} is a C++ class" }
       return if program.classes.get(type_.key)!.method("constructor") != none then "${typeName(type_)} has its own constructor" else ""
     }
     .Union -> { return if isSerialUnion(type_) then "" else unfitUnion(program, type_, decode) }
