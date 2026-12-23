@@ -43,15 +43,15 @@ Download `inca-<version>-macos-arm64.tar.gz` from the
 [releases](https://github.com/andrew24601/inca-lang/releases) and install it:
 
 ```sh
-tar -xzf inca-0.0.1-macos-arm64.tar.gz
-inca-0.0.1-macos-arm64/install.sh
+tar -xzf inca-0.0.2-macos-arm64.tar.gz
+inca-0.0.2-macos-arm64/install.sh
 export PATH="$HOME/.inca/bin:$PATH"      # add this to ~/.zshrc
 inca --version
 ```
 
 `install.sh` puts each version in `~/.inca/versions` (or `$INCA_HOME`) and links
 `~/.inca/bin/inca` to the newest. Given the archive itself, as
-`install.sh inca-0.0.1-macos-arm64.tar.gz`, it also checks the `.sha256` file
+`install.sh inca-0.0.2-macos-arm64.tar.gz`, it also checks the `.sha256` file
 beside it.
 
 Write `hello.inca` with the program above, then:
@@ -70,6 +70,11 @@ git clone https://github.com/andrew24601/inca-lang.git
 cd inca-lang
 ./install.sh                 # builds Inca and installs it in ~/.inca
 ```
+
+This works on Linux too, and has been tested on Ubuntu for arm64, with Clang and
+with GCC. It needs `xz`, and programs that use `std/gzip` need the headers of
+zlib (`xz-utils` and `zlib1g-dev` on Ubuntu). `std/http`, `std/game`,
+`std/image` and applications need macOS.
 
 To work on Inca itself:
 
@@ -116,6 +121,7 @@ working directory. Run `inca` alone for every option. Output goes to
 
 ## Documentation
 
+- [CHANGELOG.md](CHANGELOG.md): what is new in each version
 - [spec/README.md](spec/README.md): status, self-hosting and measurements
 - [spec/differences.md](spec/differences.md): how Inca differs from Doof; Doof's
   specification applies otherwise

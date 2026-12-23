@@ -7,7 +7,7 @@
 #
 #   ./install.sh                          from an unpacked release, install it
 #                                         from the source, build and install it
-#   install.sh inca-0.0.1-macos-arm64.tar.gz
+#   install.sh inca-0.0.2-macos-arm64.tar.gz
 #                                         install an archive; a .sha256 file
 #                                         beside it is checked if there is one
 #

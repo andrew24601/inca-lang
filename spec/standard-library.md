@@ -20,8 +20,10 @@ program imports is built, and it is rebuilt by the same rules.
 | `game` | doof's package, with its native code in C and Objective-C, for macOS and iOS |
 
 They have the API of doof's packages, but for the differences below. Importing any other package reports that
-it does not exist yet. The C parts are for macOS and Linux. Only macOS has been
-tested.
+it does not exist yet. The C parts are for macOS and Linux, but
+for those of `http`, `image` and `game`. On Linux they have been tested on arm64 only. There,
+`setMainEventWakeHandler` of `event` never calls its handler; `runMainEventLoop`
+works.
 
 `std/prelude.inca` declares `Stream<T>` and `SourceLocation`, which every module
 sees without an import. A module may declare its own things by those names. It

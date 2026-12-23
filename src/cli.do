@@ -11,7 +11,7 @@ import { TestOptions, runTests } from "./test/run"
 import { Timings, execute, fullPath, isDirectory, readFile, workingDirectory } from "./host/host"
 
 // Kept the same as "version" in doof.json; scripts/release.sh checks.
-readonly VERSION = "0.0.1"
+readonly VERSION = "0.0.2"
 
 readonly USAGE = `usage: inca <check|emit|build|run> [<directory> | <file>] [options] [-- program arguments]
        inca package [<directory> | <file>] [options]
