@@ -15,8 +15,8 @@ program imports is built, and it is rebuilt by the same rules.
 | `fs`, `os` | Inca, with C for system calls |
 | `event` | Inca, with C that wakes a host on macOS |
 | `gzip` | C, around zlib |
-| `image` | Inca, with C around ImageIO and CoreGraphics, for macOS only |
-| `game` | doof's package, with its native code in C and Objective-C, for macOS only |
+| `image` | Inca, with C around ImageIO and CoreGraphics, for macOS and iOS |
+| `game` | doof's package, with its native code in C and Objective-C, for macOS and iOS |
 
 They have the API of doof's packages, but for the differences below. Importing any other package reports that
 it does not exist yet. The C parts are for macOS and Linux. Only macOS has been

@@ -5,6 +5,7 @@ import { BuildOptions, build } from "../build/build"
 import { Manifest, Signing } from "../build/manifest"
 import { findProject } from "../build/project"
 import { copyFile, deleteFile, executeCaptured, fileExists, fullPath, isDirectory, makeDirectory, readFile, writeIfChanged } from "../host/host"
+import { IosBuild, archiveIos, iosApp, iosProblem } from "./ios"
 import { appProblem, assemble, entitlementsFor, release, signProgram, signingProblem } from "./app"
 import { Copy, copyResources, planResources, within } from "./resources"
 
@@ -26,7 +27,9 @@ export class PackageOptions {
   // Sign a program that is not an application with a Developer ID, and
   // notarize it if there is a profile. Otherwise it is signed ad hoc.
   sign: bool = false
-  // "wasm", "native", or "" for what the manifest says.
+  iosIdentity: string = ""
+  iosProfile: string = ""
+  // "wasm", "ios-app", "native", or "" for what the manifest says.
   target: string = ""
 }
 
@@ -47,8 +50,8 @@ function packageProject(options: PackageOptions): Result<none, string> {
   entry := found.entry
   try resources := planResources(project, manifest.resources)
   wasm := found.isWasm(options.target)
-  isApp := manifest.target == "macos-app" && !wasm
-  if manifest.target == "ios-app" && !wasm { return Failure("Packages for the target \"${manifest.target}\" are not supported") }
+  ios := found.isIos(options.target)
+  isApp := manifest.target == "macos-app" && !wasm && !ios
   signing := signingFor(manifest, options)
   // An option is worth a complaint even where it makes no difference.
   if options.signing != "" { if problem := signingProblem(Signing { kind: options.signing }) { return Failure(problem) } }
@@ -60,6 +63,7 @@ function packageProject(options: PackageOptions): Result<none, string> {
     if options.sign { return Failure("WebAssembly cannot be signed") }
     return packageWasm(options, project, entry, name, manifest, resources)
   }
+  if ios { return packageIos(options, project, entry, manifest) }
   let icon = ""
   let entitlements = ""
   output := if options.directory == "" then project + "/build/inca-package" else fullPath(options.directory)
@@ -163,6 +167,34 @@ function packageWasm(options: PackageOptions, project: string, entry: string, na
   for file of files { try copyFile("${buildOptions.directory}/${file}", "${distribution}/${file}") }
   try placeCopies("${output}/${name}.wasm.txt", distribution, resources)
   println("Package: ${distribution}/${name}.js and ${name}.wasm")
+  return Success()
+}
+
+// An .ipa file for the devices that an Ad Hoc provisioning profile names.
+function packageIos(options: PackageOptions, project: string, entry: string, manifest: Manifest): Result<none, string> {
+  app := manifest.iosApp
+  output := (if options.directory == "" then project + "/build/inca-package" else fullPath(options.directory)) + "/ios"
+  try distribution := distributionFor(options, project, manifest)
+  given := IosBuild { destination: "device", project, manifest, directory: output, distributed: true }
+  if problem := iosProblem(given) { return Failure(problem) }
+  signing := manifest.iosSigning
+  if options.iosIdentity != "" { signing.identity = options.iosIdentity }
+  if options.iosProfile != "" { signing.profile = fullPath(options.iosProfile) }
+  else if signing.profile != "" { try inside := within(signing.profile); signing.profile = "${project}/${inside}" }
+
+  buildOptions := BuildOptions { directory: output + "/release", release: true, full: options.full, ios: "device", iosSystem: app.system, linkFlags: "-Wl,-dead_strip" }
+  report := build(entry, buildOptions)
+  if options.timings { println("timings ${buildOptions.timings.text}") }
+  if !report.ok { return Failure("") }
+  program := output + "/stripped"
+  stripped := executeCaptured("strip", ["-x", report.executable, "-o", program], "/")
+  if stripped.exitCode != 0 { return Failure("strip failed: ${stripped.output.trim()}") }
+  try bundle := iosApp(given, program, signing)
+  makeDirectory(distribution)
+  archive := "${distribution}/${app.executable}-${fileVersion(app.version)}-ios.ipa"
+  try archiveIos(bundle, archive, output)
+  println("Package: ${archive}")
+  println("It runs on the devices that its provisioning profile names.")
   return Success()
 }
 

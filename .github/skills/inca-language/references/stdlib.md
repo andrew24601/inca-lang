@@ -16,7 +16,7 @@ cli, console, log, archive or zstd.
 | `std/blob` | `BlobBuilder`, `BlobReader`, `decodeUtf8`, `Endian`, `TextEncoding`, `EncodingError` |
 | `std/event` | timers and the main event loop |
 | `std/fs` | files, directories, streams, resources |
-| `std/game` | Doof's game package (Metal; macOS only, native code in C and Objective-C) |
+| `std/game` | Doof's game package (Metal; macOS and iOS, native code in C and Objective-C) |
 | `std/gzip` | `gzip`, `gunzip`, `deflateRaw`, `inflateRaw`, `crc32`, `GzipStream` |
 | `std/image` | `Image`, `ImageView`, `PixelBytes` (ImageIO/CoreGraphics, macOS only; reads but cannot write WebP) |
 | `std/json` | `parseJsonValue`, `parseJsonObject`, `formatJsonValue` |

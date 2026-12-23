@@ -12,6 +12,10 @@ export class Project {
   // Whether the program is an application, and not another program of the project.
   isApp(): bool => isFor("macos-app")
 
+  // Whether to make an application for iOS, going by the option --target if it
+  // is given.
+  isIos(option: string): bool => if option == "" then isFor("ios-app") else option == "ios-app"
+
   // Whether to make WebAssembly, going by the option --target if it is given.
   isWasm(option: string): bool => if option == "" then isFor("wasm") else option == "wasm"
 

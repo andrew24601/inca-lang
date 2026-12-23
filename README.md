@@ -100,6 +100,10 @@ inca package                # optimized program and resources in dist/,
                             # or a signed macOS application
 ```
 
+With `"target": "ios-app"` in `doof.json`, `inca run` runs the application on an
+iPhone simulator, and with `--ios-destination device` on a real iPhone or iPad.
+It needs Xcode; [spec/differences.md](spec/differences.md#ios) says more.
+
 With `"target": "wasm"` in `doof.json`, or `--target wasm`, Inca makes
 WebAssembly, for which it needs [Emscripten](https://emscripten.org). A program
 runs in Node.js. A file without `main()` is a library, whose exported functions

@@ -1,0 +1,35 @@
+// An application for iOS that touches itself, and says what it noticed.
+import { GameApp, GameEvent, Key, Point, Renderer } from "std/game"
+import { platform } from "std/os"
+import { resourcesDirectory } from "std/path"
+import { formatFixed } from "std/string"
+import function finger(step: int): none from "finger.h"
+
+function main(arguments: string[]): int {
+  app := GameApp("Touch")
+  texture := app.loadTextureResource("art/icon.png")!
+  println("${platform()} ${arguments} ${resourcesDirectory()!.endsWith("/touch.app")} ${texture.width()} ${app.surface.width() > 300.0}")
+  let frames = 0
+  let pans = 0
+  let afterwards = 0
+  let wide = false
+  app.screenPointer()
+    .onPressed((at: Point): none => println("pressed ${int(at.x)} ${int(at.y)}"))
+    .onReleased((at: Point): none => println("released ${int(at.x)} ${int(at.y)}"))
+    .onMoved((at: Point): none => println("moved ${int(at.x)} ${int(at.y)}"))
+  app.key(Key.A).onPressed((): none => println("key pressed")).onReleased((): none => println("key released"))
+  app.gestures()
+    .onDoubleTap((gesture): none => println("double tap ${int(gesture.point.x)} ${int(gesture.point.y)}"))
+    .onMagnify((gesture): none => println("magnify ${int(gesture.point.x)} ${formatFixed(gesture.magnificationDelta, 3)}"))
+    .onPan((gesture): none => { pans += 1; if frames > 72 { afterwards += 1 } })
+  app.onEvent((event: GameEvent): none => { if event.kind() == .Resized { wide = event.pixelWidth() > event.pixelHeight() } })
+  app.onRender((renderer: Renderer): none => {
+    frames += 1
+    if frames >= 60 && frames < 71 { finger(frames - 60) }
+    if frames == 150 { finger(11) }
+    if frames > 150 && wide || frames == 600 { app.stop() }
+  })
+  app.run()!
+  println("panned ${pans > 3}, went on ${afterwards > 5}, turned ${wide}")
+  return 0
+}

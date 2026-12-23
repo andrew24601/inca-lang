@@ -1,5 +1,5 @@
 #ifndef __APPLE__
-#error "std/image needs macOS"
+#error "std/image needs macOS or iOS"
 #endif
 #include "image.h"
 #include <CoreGraphics/CoreGraphics.h>

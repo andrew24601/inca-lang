@@ -1,5 +1,5 @@
 #ifndef __APPLE__
-#error "std/game needs macOS"
+#error "std/game needs macOS or iOS"
 #endif
 #include "metal.h"
 

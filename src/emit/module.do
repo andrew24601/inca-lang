@@ -322,14 +322,17 @@ export function emitLibrary(program: Program, declarations: Declarations, names:
 }
 
 // Depends only on the list of modules and the signature of main().
-export function emitMain(program: Program, declarations: Declarations): string {
+//
+// With `hosted`, as on iOS, std/game or other C code may define
+// inca_run_program to start the system's part of an application first.
+export function emitMain(program: Program, declarations: Declarations, hosted: bool = false): string {
   key := "${program.entry!.path}:main"
   main := declarations.functions.get(key)!
   let text = "#include \"inca.h\"\n\n"
   for module of program.modules {
     text += "void ${helperName(module.path, "init")}(void);\nvoid ${helperName(module.path, "fini")}(void);\n"
   }
-  text += prototype(main) + ";\n\nint main(int count, char **values) {\n  inca_watch_stack();\n"
+  text += prototype(main) + ";\n\n${if hosted then "static int program" else "int main"}(int count, char **values) {\n  inca_watch_stack();\n"
   for module of program.modules { text += "  ${helperName(module.path, "init")}();\n" }
   let argument = ""
   if main.params.length > 0 {
@@ -344,5 +347,10 @@ export function emitMain(program: Program, declarations: Declarations): string {
     text += "  ${helperName(program.modules[index].path, "fini")}();\n"
     index -= 1
   }
-  return text + "  return inca_finish(status);\n}\n"
+  text += "  return inca_finish(status);\n}\n"
+  if hosted {
+    text += "\n__attribute__((weak)) int inca_run_program(int count, char **values, int (*run)(int, char **)) { return run(count, values); }\n"
+    text += "\nint main(int count, char **values) { return inca_run_program(count, values, program); }\n"
+  }
+  return text
 }

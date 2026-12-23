@@ -29,7 +29,10 @@ may do without a `doof.json`.
 | Option | Meaning |
 | --- | --- |
 | `-o <dir>` | Where generated files go. |
-| `--target <kind>` | `wasm`, or `native` against a manifest that says `wasm`. |
+| `--target <kind>` | `wasm`, `ios-app`, or `native` against what the manifest says. |
+| `--ios-destination <kind>` | `simulator` (default) or `device`. |
+| `--ios-device <name>` | Simulator or device to run on, by name or identifier. |
+| `--ios-sign-identity <name>`, `--ios-provisioning-profile <file>` | Signing for a device; default: the best fit on this Mac. |
 | `--release` | Optimize (`-O2`), with layouts that ignore earlier builds. Release and dev objects never mix (`<dir>/release` vs `<dir>/dev`). |
 | `--compact` | Lay out every type again without gaps. |
 | `--full` | Check and emit everything, ignoring what earlier builds found. Result must be identical; use it if you suspect a stale build. |
@@ -105,12 +108,34 @@ A project is a directory with `doof.json`. Inca reads the same manifest as Doof:
   compiler warns about unavailable calls), `infoPlist`. Signing under
   `build.package.macos`: `signing`, `identity`, `sandbox`, `entitlements`,
   `notaryProfile`.
-- `target`: `"wasm"` makes WebAssembly; see below.
-- No `ios-app` target, no `embeddedLibraries`; `DOOF_MACOS_...`
+- `target`: `"ios-app"` and `"wasm"`; see below.
+- No `embeddedLibraries`; `DOOF_MACOS_...`
   variables are not read.
 - Std packages need no dependency entry.
 
 Unknown keys are silently ignored, so check spelling.
+
+## iOS
+
+`"target": "ios-app"` (or `--target ios-app`) needs Xcode.
+
+```bash
+inca run                                   # on a simulator, starting one if none runs
+inca run --ios-destination device          # on the connected iPhone or iPad
+inca package                               # dist/<Executable>-<version>-ios.ipa, Ad Hoc only
+```
+
+- App keys (`build.iosApp`): `bundleId`, `displayName`, `icon`, `version`,
+  `minimumDeploymentTarget` (default `16.0`), `infoPlist`. Signing under
+  `build.package.ios`: `identity`, `provisioningProfile`.
+- Frameworks for iOS go under `build.native.iosSimulator` and `iosDevice`, not
+  `macos`.
+- Devices need a provisioning profile for the bundle identifier; without one,
+  only the simulator works. App Store builds are not supported.
+- Use `std/game` for the screen; `main()` is written as for a Mac. Touches are
+  `screenPointer()` (one finger) and `gestures()` (two fingers, double tap).
+- `inca run` does not return the program's exit code. No processes can be
+  started. `inca test` runs on the Mac.
 
 ## WebAssembly
 

@@ -1,0 +1,16 @@
+ios [one, two words] true 16 true
+pressed 100 100
+moved 104 103
+released 104 103
+pressed 101 101
+released 101 101
+double tap 101 101
+pressed 100 200
+released 100 200
+magnify 175 0.100
+magnify 200 0.091
+magnify 225 0.083
+magnify 250 0.077
+key pressed
+key released
+panned true, went on true, turned true

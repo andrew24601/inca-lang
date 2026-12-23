@@ -439,5 +439,8 @@ inca_array *inca_arguments(int count, char **values);
 // Reports objects still alive when INCA_CHECK_LEAKS is set, and fails if there
 // are any. After a caught panic, which abandons some, it only says so.
 int inca_finish(int status);
+// On iOS, main() calls this to run the program. C code that defines it can
+// start UIKit first, and run the program from there.
+int inca_run_program(int count, char **values, int (*run)(int, char **));
 
 #endif

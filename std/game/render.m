@@ -1,7 +1,12 @@
 #include "render.h"
 #include "metal.h"
 #include "problem.h"
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import <ImageIO/ImageIO.h>
+#else
 #import <AppKit/AppKit.h>
+#endif
 #import <MetalKit/MetalKit.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -203,9 +208,16 @@ static id<MTLTexture> with_pixels(id<MTLDevice> device, size_t width, size_t hei
 }
 
 static id<MTLTexture> load_image(const char *path, NSString *name, id<MTLDevice> device) {
+#if TARGET_OS_IPHONE
+  CGImageSourceRef image = CGImageSourceCreateWithURL((CFURLRef)[NSURL fileURLWithPath:name], NULL);
+  if (!image) return inca_game_failed("Failed to load image: %s", path), nil;
+  CGImageRef decoded = (CGImageRef)[(id)CGImageSourceCreateImageAtIndex(image, 0, NULL) autorelease];
+  CFRelease(image);
+#else
   NSImage *image = [[[NSImage alloc] initWithContentsOfFile:name] autorelease];
   if (!image) return inca_game_failed("Failed to load image: %s", path), nil;
   CGImageRef decoded = [image CGImageForProposedRect:NULL context:nil hints:nil];
+#endif
   if (!decoded) return inca_game_failed("Failed to decode image: %s", path), nil;
   size_t width = CGImageGetWidth(decoded), height = CGImageGetHeight(decoded);
   if (!width || !height) return inca_game_failed("Image is empty: %s", path), nil;

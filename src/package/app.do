@@ -16,11 +16,11 @@ readonly OWN = [
 readonly SANDBOX = "com\\.apple\\.security\\.app-sandbox"
 
 // What is wrong with the settings, before anything is built.
-export function appProblem(app: App): string | none {
+export function appProblem(app: App, own: readonly string[] = OWN): string | none {
   if app.executable == "" || app.executable.contains("/") { return "\"executable\" in doof.json must be a file name" }
   if app.icon != "" && !app.icon.toLowerCase().endsWith(".png") { return "The icon \"${app.icon}\" must be a PNG file" }
   if app.embedsLibraries { return "\"embeddedLibraries\" are not supported" }
-  for key, _ of app.information { if OWN.contains(key) { return "\"infoPlist\" in doof.json cannot set ${key}" } }
+  for key, _ of app.information { if own.contains(key) { return "\"infoPlist\" in doof.json cannot set ${key}" } }
   return none
 }
 
@@ -177,9 +177,16 @@ function onlyIdentity(): Result<string, string> {
   return Failure("${problem}. Name one with --macos-sign-identity, or use --macos-signing ad-hoc")
 }
 
-function run(command: string, arguments: string[]): Result<none, string> {
+export function run(command: string, arguments: string[]): Result<none, string> {
   outcome := executeCaptured(command, arguments, "/")
   return if outcome.exitCode == 0 then Success() else Failure("${command} failed: ${outcome.output.trim()}")
+}
+
+// An Info.plist with these values.
+export function informationOf(values: Map<string, SerialValue>): string {
+  let body = ""
+  for key, value of values { body += "\t<key>${escaped(key)}</key>\n" + property(value, "\t") }
+  return plist(body)
 }
 
 export function information(app: App): string {

@@ -288,8 +288,37 @@ resources in `dist`, or for the target `macos-app` a signed and archived bundle.
   listed, are deleted from there. `.DS_Store` files are left out.
 - An application is compiled for its `minimumSystemVersion`, so the compiler
   warns about calls that such a system does not have.
-- There are no `ios-app` packages, `embeddedLibraries`, or patterns
+- There are no `embeddedLibraries`, or patterns
   such as `*.png` in `resources`. The `DOOF_MACOS_...` variables are not read.
+
+## iOS
+
+`"target": "ios-app"` in `doof.json`, or the option `--target ios-app`, makes an
+application for iPhone and iPad with Xcode's SDK. `build.iosApp`, the
+`--ios-...` options and the defaults are Doof's, and so are the parts
+`iosSimulator` and `iosDevice` of `build.native`.
+
+- `inca run` uses the simulator that runs, or else starts an iPhone with the
+  newest iOS. `--ios-device` can name a simulator too. The program's output
+  appears here, but Apple's tool does not pass on its exit code.
+- For a device, `--ios-destination device` needs a provisioning profile. Inca
+  takes the one on this Mac that fits best, and an identity that is part of it.
+- `inca package` always makes an `.ipa` file for devices, without
+  `--ios-destination`. It needs an Ad Hoc profile. There are no packages for the
+  App Store.
+- There is no `std/uikit`. `std/game` has the screen, and `main()` need not know
+  that UIKit runs already: `app.run()` returns after `app.stop()`, and the
+  application ends with `main()`. A program without `std/game` has no window,
+  unless its own C or Objective-C code defines `inca_run_program`; see
+  `runtime/inca.h`.
+- One finger is the mouse button `Other`, as in Doof. Two fingers give separate
+  `Pan` and `Magnify` events, where Doof puts both into `Magnify`; the pan goes on
+  by itself if it was fast. Nothing is drawn in the background.
+- The icon is one PNG file, which is scaled to 1024 by 1024. `infoPlist` can
+  replace `UILaunchScreen`, `UIDeviceFamily` and the orientations, which are all
+  allowed otherwise, but for upside down on an iPhone.
+- iOS cannot start other programs, so `run` and the like of `std/os` fail, and
+  `platform()` is `"ios"`. `inca test` runs tests on the Mac.
 
 ## WebAssembly
 

@@ -58,7 +58,6 @@ manifest '"../elsewhere"'; refuses "a resource outside" 'leads out of the projec
 manifest '{ "from": "data", "to": "../x" }'; refuses "a place outside" 'leads out of the project'
 manifest '"data", { "from": "data", "to": "data" }'; refuses "two for one place" 'Two resources would both be'
 manifest '"web/*.html"'; refuses "a pattern" 'is a pattern'
-echo '{ "name": "t", "target": "ios-app" }' >doof.json; refuses "another target" 'target "ios-app" are not supported' src/second.do
 echo '{' >doof.json; refuses "a damaged manifest" 'doof.json'
 mkdir "$work/bare"; echo 'function main(): none { println("bare") }' >"$work/bare/hi.do"
 refuses "no manifest" 'There is no doof.json' "$work/bare"

@@ -616,6 +616,7 @@ readonly MOUSE_DOWN = 4
 readonly MOUSE_UP = 5
 readonly MOUSE_MOVE = 6
 readonly SCROLL = 7
+readonly DOUBLE_TAP = 8
 readonly MAGNIFY = 9
 readonly PAN = 10
 readonly CONTROLLER_CONNECTED = 11
@@ -629,6 +630,7 @@ function nativeEvent(kindCode: int, code: int, x: double, y: double, deltaX: dou
     MOUSE_DOWN | MOUSE_UP -> NativeGameEvent { kindCode, mouseButtonCode: code, x, y },
     MOUSE_MOVE -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, x, y, deltaX, deltaY },
     SCROLL -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, x, y, scrollDeltaX: deltaX, scrollDeltaY: deltaY },
+    DOUBLE_TAP -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, x, y },
     MAGNIFY -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, x, y, magnificationDelta: deltaX },
     PAN -> NativeGameEvent { kindCode, mouseButtonCode: OTHER_BUTTON, x, y, panDeltaX: deltaX, panDeltaY: deltaY },
     CONTROLLER_CONNECTED | CONTROLLER_DISCONNECTED ->

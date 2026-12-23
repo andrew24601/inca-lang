@@ -14,6 +14,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#define INCA_IOS TARGET_OS_IPHONE
+#endif
 
 extern char **environ;
 
@@ -21,7 +25,9 @@ const char *inca_os_env(const char *name) { return getenv(name); }
 int32_t inca_os_pid(void) { return (int32_t)getpid(); }
 
 const char *inca_os_platform(void) {
-#if defined(__APPLE__)
+#if INCA_IOS
+  return "ios";
+#elif defined(__APPLE__)
   return "darwin";
 #elif defined(__linux__)
   return "linux";
@@ -113,8 +119,11 @@ static pthread_rwlock_t marking = PTHREAD_RWLOCK_INITIALIZER;
 
 static char *text_at(const inca_array *texts, int32_t index) { return (char *)((inca_string *const *)texts->data)[index]->bytes; }
 
-#ifdef __EMSCRIPTEN__
-#define posix_spawnp(...) ENOTSUP  // WebAssembly cannot start programs
+#if defined(__EMSCRIPTEN__) || INCA_IOS
+#define posix_spawnp(...) ENOTSUP  // WebAssembly and iOS cannot start programs
+#endif
+#if INCA_IOS
+#define posix_spawn_file_actions_addchdir_np(...) 0
 #endif
 
 static int start(

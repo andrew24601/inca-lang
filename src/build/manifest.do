@@ -12,17 +12,20 @@ export class Manifest {
   resources: Resource[]
   name: string
   version: string
-  // "macos-app", or "" for a program without a window.
+  // "macos-app", "ios-app", "wasm", or "" for a program without a window.
   target: string
   // Where packages go, relative to the manifest.
   distribution: string
   app: App
   signing: Signing
+  // The same for the target "ios-app".
+  iosApp: App
+  iosSigning: IosSigning
   // What is probably misspelled, for a person to see.
   notes: string[]
 }
 
-// The application bundle of the target "macos-app".
+// The application bundle of the target "macos-app" or "ios-app".
 export class App {
   executable: string
   identifier: string
@@ -31,7 +34,7 @@ export class App {
   // A PNG file, or "".
   icon: string
   category: string
-  // The oldest macOS it runs on.
+  // The oldest macOS or iOS it runs on.
   system: string
   // More for its Info.plist.
   information: SerialObject
@@ -48,6 +51,13 @@ export class Signing {
   // The name under which notarytool keeps an Apple account, or "" to do without
   // notarization.
   let notaryProfile: string = ""
+}
+
+// How an application for an iPhone or iPad is signed. What is "" is found.
+export class IosSigning {
+  let identity: string = ""
+  // A provisioning profile of Apple's, which names the devices it is for.
+  let profile: string = ""
 }
 
 // Without `to`, a resource keeps its path. With it, a file goes into that
@@ -80,7 +90,6 @@ export function parseManifest(text: string, platform: string): Result<Manifest, 
     }
   }
   name := text_(manifest.get("name") ?? none)
-  app := child(build.get("macosApp") ?? none)
   // The first of these that is given.
   first := (places: SerialObject[], keys: string[], otherwise: string): string => {
     for index of 0..<places.length {
@@ -93,15 +102,21 @@ export function parseManifest(text: string, platform: string): Result<Manifest, 
   version := first([manifest], ["version"], "1.0")
   packaging := child(build.get("package") ?? none)
   signing := child(packaging.get("macos") ?? none)
-  return Success(Manifest {
-    name, version, target: first([manifest, build], ["target", "target"], ""), distribution: first([packaging], ["distDir"], "dist"),
-    app: App {
+  iosSigning := child(packaging.get("ios") ?? none)
+  appFrom := (part: string, oldest: string, system: string): App => {
+    app := child(build.get(part) ?? none)
+    return App {
       executable, identifier: first([manifest, app, build], ["id", "bundleId", "id"], "dev.doof." + identifierPart(if name == "" then executable else name)),
       title: first([manifest, app, build], ["title", "displayName", "title"], if name == "" then executable else name),
       version: first([app], ["version"], version), icon: first([manifest, app, build], ["icon", "icon", "icon"], ""),
-      category: first([app], ["category"], "public.app-category.developer-tools"), system: first([app], ["minimumSystemVersion"], "11.0"),
+      category: first([app], ["category"], "public.app-category.developer-tools"), system: first([app], [oldest], system),
       information: child(app.get("infoPlist") ?? none), embedsLibraries: children(app.get("embeddedLibraries") ?? none).length > 0,
-    },
+    }
+  }
+  return Success(Manifest {
+    name, version, target: first([manifest, build], ["target", "target"], ""), distribution: first([packaging], ["distDir"], "dist"),
+    app: appFrom("macosApp", "minimumSystemVersion", "11.0"), iosApp: appFrom("iosApp", "minimumDeploymentTarget", "16.0"),
+    iosSigning: IosSigning { identity: first([iosSigning], ["identity"], ""), profile: first([iosSigning], ["provisioningProfile"], "") },
     signing: Signing {
       kind: first([signing], ["signing"], "developer-id"), identity: first([signing], ["identity"], ""), sandbox: flag(signing.get("sandbox") ?? none),
       entitlements: first([signing], ["entitlements"], ""), notaryProfile: first([signing], ["notaryProfile"], ""),

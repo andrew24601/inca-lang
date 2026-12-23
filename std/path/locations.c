@@ -15,6 +15,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <TargetConditionals.h>
+#define INCA_IOS TARGET_OS_IPHONE
 #elif defined(__EMSCRIPTEN__)
 #include <emscripten/em_js.h>
 EM_JS_DEPS(inca_path, "$stringToUTF8,$lengthBytesUTF8");
@@ -63,7 +65,14 @@ const char *inca_path_executable(void) {
 }
 
 const char *inca_path_bundle_resources(void) {
-#if defined(__APPLE__)
+#if INCA_IOS
+  // Everything is in the bundle itself, "<name>.app".
+  char *slash = inca_path_executable() ? strrchr(found, '/') : NULL;
+  if (!slash) return NULL;
+  *slash = 0;
+  size_t length = strlen(found);
+  return length > 4 && strcmp(found + length - 4, ".app") == 0 ? found : NULL;
+#elif defined(__APPLE__)
   static const char inside[] = "/Contents/MacOS";
   char *slash = inca_path_executable() ? strrchr(found, '/') : NULL;
   if (!slash) return NULL;

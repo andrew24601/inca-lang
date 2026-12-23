@@ -4,6 +4,14 @@
     "macos": {
       "linkLibraries": ["objc"],
       "frameworks": ["AVFoundation", "Cocoa", "CoreGraphics", "Foundation", "GameController", "Metal", "MetalKit", "QuartzCore"]
+    },
+    "iosSimulator": {
+      "linkLibraries": ["objc"],
+      "frameworks": ["AVFoundation", "CoreGraphics", "Foundation", "GameController", "ImageIO", "Metal", "MetalKit", "QuartzCore", "UIKit"]
+    },
+    "iosDevice": {
+      "linkLibraries": ["objc"],
+      "frameworks": ["AVFoundation", "CoreGraphics", "Foundation", "GameController", "ImageIO", "Metal", "MetalKit", "QuartzCore", "UIKit"]
     }
   } }
 }

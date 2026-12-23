@@ -4,6 +4,14 @@
     "macos": {
       "linkLibraries": ["objc"],
       "frameworks": ["CoreFoundation", "CoreGraphics", "ImageIO"]
+    },
+    "iosSimulator": {
+      "linkLibraries": ["objc"],
+      "frameworks": ["CoreFoundation", "CoreGraphics", "ImageIO"]
+    },
+    "iosDevice": {
+      "linkLibraries": ["objc"],
+      "frameworks": ["CoreFoundation", "CoreGraphics", "ImageIO"]
     }
   } }
 }

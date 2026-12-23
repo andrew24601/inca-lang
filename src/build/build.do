@@ -26,6 +26,7 @@ import { SourceSpan } from "../syntax/ast"
 import { ModuleResolver, STANDARD, locate, relativeBase } from "../syntax/resolver"
 import { Diagnostic, SemanticLocation, SemanticSpan, SourceFile } from "../syntax/semantic"
 import { Compiling, NOT_FOUND, noCompiler } from "./compile"
+import { findIosTools } from "./ios"
 import { Package, Packages } from "./packages"
 import { FACT, FinishedUnit, Reuse, SavedSource, SavedState, forgetState, readState, writeState } from "./state"
 
@@ -49,6 +50,10 @@ export class BuildOptions {
   // then a library.
   wasm: bool = false
   let library: Library | none = none
+  // Compile for iOS: "simulator" or "device", or "" for this computer.
+  ios: string = ""
+  // The oldest iOS it runs on.
+  iosSystem: string = "16.0"
   // The file name of the result, without an extension.
   name: string = "program"
 }
@@ -270,7 +275,7 @@ function emitWith(entry: string, saved: SavedState | none, options: BuildOptions
   for _, output of natives { if output.extension == "c" { save(output.name, output.source, output.header, output.extension) } }
 
   save(RUNTIME, resource("runtime/inca.c"), "", "c")
-  save(ENTRY, if library := options.library then emitLibrary(program, declarations, library.functions.map((function_): string => function_.name), callerName) else emitMain(program, declarations), "", "c")
+  save(ENTRY, if library := options.library then emitLibrary(program, declarations, library.functions.map((function_): string => function_.name), callerName) else emitMain(program, declarations, options.ios != ""), "", "c")
   let checked: string[] = []
   let units: FinishedUnit[] = []
   for module of session.modules {
@@ -423,7 +428,15 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   compiler := if given != "" then given else if options.wasm then "emcc" else "cc"
   // Standard C alone hides what Emscripten's C library has from POSIX.
   posix := if options.wasm then " -D_GNU_SOURCE${WASM_JUMPS}" else ""
-  let flags = "-std=c11${posix} -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2 -DNDEBUG" else "-O0"}"
+  let sdk = ""
+  if options.ios != "" {
+    tools := findIosTools(options.ios, options.iosSystem) else problem {
+      println("error: ${problem}")
+      return BuildReport { ok: false }
+    }
+    sdk = " " + tools.flags
+  }
+  let flags = "-std=c11${posix}${sdk} -I . -fwrapv -fno-strict-aliasing ${if options.release then "-O2 -DNDEBUG" else "-O0"}"
   extra := (options.flags + " " + environment("INCA_CFLAGS")).trim()
   if extra != "" { flags += " " + extra }
   makeDirectory(code)
@@ -461,7 +474,7 @@ export function build(entry: string, options: BuildOptions): BuildReport {
   if writeIfChanged(options.directory + "/libraries.txt", libraries) { deleteFile(executable) }
   if !placeResources(entry, options) { return BuildReport { ok: false, compiled, checked } }
   objectsChanged := writeIfChanged(options.directory + "/objects.txt", objects)
-  script := "${compiler} ${extra} ${options.linkFlags} -o ${output} @objects.txt ${wasmFlags(options)}${environment("INCA_LDFLAGS")}${libraries} -lm${if options.wasm then "" else " -pthread"}"
+  script := "${compiler}${sdk} ${extra} ${options.linkFlags} -o ${output} @objects.txt ${wasmFlags(options)}${environment("INCA_LDFLAGS")}${libraries} -lm${if options.wasm then "" else " -pthread"}"
   scriptChanged := writeIfChanged(options.directory + "/link.txt", script)
   loaderChanged := if library := options.library then writeIfChanged(options.directory + "/library.js", loaderText(library, options.name)) else false
   if objectsChanged || scriptChanged || loaderChanged || !fileExists(executable) {
@@ -487,7 +500,8 @@ export function build(entry: string, options: BuildOptions): BuildReport {
 // then.
 readonly WASM_JUMPS = " -sSUPPORT_LONGJMP=wasm"
 
-function platformOf(options: BuildOptions): string => if options.wasm then "wasm" else "macos"
+function platformOf(options: BuildOptions): string =>
+  if options.wasm then "wasm" else if options.ios == "device" then "iosDevice" else if options.ios != "" then "iosSimulator" else "macos"
 
 // For linking. A program is a script that Node runs, with the files, variables
 // and exit code of any other program. A library also works in browsers, so it

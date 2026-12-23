@@ -3,9 +3,14 @@
 #include "metal.h"
 #include "problem.h"
 #include "render.h"
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#else
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <CoreGraphics/CGDirectDisplayMetal.h>
+#endif
 #import <GameController/GameController.h>
 #import <QuartzCore/CADisplayLink.h>
 #include <math.h>
@@ -15,10 +20,11 @@
 // The numbers in event.inca.
 enum {
   CLOSE_REQUESTED = 0, RESIZED = 1, KEY_DOWN = 2, KEY_UP = 3, MOUSE_DOWN = 4, MOUSE_UP = 5, MOUSE_MOVE = 6, SCROLL = 7, MAGNIFY = 9,
-  PAN = 10, CONTROLLER_CONNECTED = 11, CONTROLLER_DISCONNECTED = 12,
+  DOUBLE_TAP = 8, PAN = 10, CONTROLLER_CONNECTED = 11, CONTROLLER_DISCONNECTED = 12,
 };
 
 // The numbers in keys.inca. 0 is for a key that has none.
+#if !TARGET_OS_IPHONE
 enum { ESCAPE = 41, SHIFT = 46, CONTROL = 47, OPTION = 48, COMMAND = 49 };
 static const uint8_t key_numbers[INCA_GAME_KEYS] = {
   [kVK_ANSI_A] = 1, [kVK_ANSI_B] = 2, [kVK_ANSI_C] = 3, [kVK_ANSI_D] = 4, [kVK_ANSI_E] = 5, [kVK_ANSI_F] = 6, [kVK_ANSI_G] = 7,
@@ -38,6 +44,7 @@ static const uint8_t key_numbers[INCA_GAME_KEYS] = {
 };
 
 static int32_t key_number(NSEvent *event) { return event.keyCode < INCA_GAME_KEYS ? key_numbers[event.keyCode] : 0; }
+#endif
 
 // ---- Pans ------------------------------------------------------------------
 
@@ -97,7 +104,9 @@ static void sample_speed(inca_game_pan *pan, double delta_x, double delta_y, dou
   bool windowed;
   int32_t width, height;
   int64_t input;
+#if !TARGET_OS_IPHONE
   NSScreen *screen;
+#endif
   IncaGameSurface *surface;
   // Why it cannot run.
   const char *problem;
@@ -108,7 +117,9 @@ static void sample_speed(inca_game_pan *pan, double delta_x, double delta_y, dou
 @implementation IncaGameApp
 - (void)dealloc {
   [surface release];
+#if !TARGET_OS_IPHONE
   [screen release];
+#endif
   [title release];
   [super dealloc];
 }
@@ -122,6 +133,8 @@ static void sample_speed(inca_game_pan *pan, double delta_x, double delta_y, dou
   inca_function *on_event, *on_render, *drain_events;
   bool continuous;
   CADisplayLink *link;
+  // In the background, iOS does not let it draw.
+  bool hidden;
   _Atomic bool running, render_requested, render_pending, link_running, drain_pending, pan_pending;
   double fps_since;
   int32_t frames;
@@ -140,7 +153,7 @@ static void emit(IncaGameRun *run, int32_t kind, int32_t code, double x, double 
   INCA_RELEASE(text);
 }
 
-static void set_mouse(IncaGameRun *run, NSPoint at) {
+static void set_mouse(IncaGameRun *run, CGPoint at) {
   inca_game_input_set(run->app->input, INCA_GAME_MOUSE_X, at.x);
   inca_game_input_set(run->app->input, INCA_GAME_MOUSE_Y, at.y);
 }
@@ -159,7 +172,7 @@ static void request_render(IncaGameRun *run) {
   atomic_store(&run->render_requested, true);
   if (atomic_load(&run->link_running)) return;
   dispatch_async(dispatch_get_main_queue(), ^{
-    if (!run->running || !run->link || !run->render_requested) return;
+    if (!run->running || run->hidden || !run->link || !run->render_requested) return;
     if (!atomic_exchange(&run->link_running, true)) run->link.paused = NO;
   });
 }
@@ -174,32 +187,43 @@ static void request_drain(IncaGameRun *run) {
   });
 }
 
+// Makes the function that runs the app go on, once it can.
+static void end_loop(void) {
+#if TARGET_OS_IPHONE
+  CFRunLoopStop(CFRunLoopGetMain());
+#else
+  [NSApp stop:nil];
+  // It only looks at that after an event, so give it one.
+  [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:0
+                                       context:nil
+                                       subtype:0
+                                         data1:0
+                                         data2:0]
+           atStart:YES];
+#endif
+}
+
 static void stop(IncaGameRun *run) {
   atomic_store(&run->running, false);
   void (^end)(void) = ^{
     cancel_pan(&run->pan);
     pause_link(run);
-    [NSApp stop:nil];
-    // It only looks at that after an event, so give it one.
-    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
-                                        location:NSZeroPoint
-                                   modifierFlags:0
-                                       timestamp:0
-                                    windowNumber:0
-                                         context:nil
-                                         subtype:0
-                                           data1:0
-                                           data2:0]
-             atStart:YES];
+    end_loop();
   };
   if (NSThread.isMainThread) end();
   else dispatch_async(dispatch_get_main_queue(), end);
 }
 
+#if !TARGET_OS_IPHONE
 static void close_requested(IncaGameRun *run) {
   emit(run, CLOSE_REQUESTED, 0, 0, 0, 0, 0, "");
   stop(run);
 }
+#endif
 
 static void set_key(IncaGameRun *run, int32_t key, bool down) {
   if (!key) return;
@@ -207,14 +231,16 @@ static void set_key(IncaGameRun *run, int32_t key, bool down) {
   emit(run, down ? KEY_DOWN : KEY_UP, key, 0, 0, 0, 0, "");
 }
 
+#if !TARGET_OS_IPHONE
 static void set_modifier(IncaGameRun *run, int32_t key, bool *was, bool is) {
   if (*was == is) return;
   *was = is;
   set_key(run, key, is);
 }
+#endif
 
 static void emit_pan(IncaGameRun *run, double x, double y, double delta_x, double delta_y) {
-  set_mouse(run, NSMakePoint(x, y));
+  set_mouse(run, CGPointMake(x, y));
   add_deltas(run, INCA_GAME_PAN_DELTA_X, delta_x, delta_y);
   emit(run, PAN, 0, x, y, delta_x, delta_y, "");
 }
@@ -342,7 +368,7 @@ static void count_frame(IncaGameRun *run) {
 }
 
 static void render(IncaGameRun *run) {
-  if (!run->running || !atomic_exchange(&run->render_requested, false)) {
+  if (!run->running || run->hidden || !atomic_exchange(&run->render_requested, false)) {
     pause_link(run);
     return;
   }
@@ -379,6 +405,381 @@ static void render(IncaGameRun *run) {
 }
 @end
 
+// ---- The app that runs -----------------------------------------------------
+
+static os_unfair_lock active_lock = OS_UNFAIR_LOCK_INIT;
+static IncaGameRun *active;
+
+static void set_active(IncaGameRun *run) {
+  os_unfair_lock_lock(&active_lock);
+  active = run;
+  os_unfair_lock_unlock(&active_lock);
+}
+
+// Does it to the app that runs, which may end meanwhile.
+static bool with_active(void (*action)(IncaGameRun *)) {
+  os_unfair_lock_lock(&active_lock);
+  IncaGameRun *run = [active retain];
+  os_unfair_lock_unlock(&active_lock);
+  if (run) {
+    @autoreleasepool {
+      action(run);
+      [run release];
+    }
+  }
+  return run != nil;
+}
+
+void inca_game_app_wake(void) { with_active(request_drain); }
+void inca_game_app_render(void) { with_active(request_render); }
+void inca_game_app_stop(void) { with_active(stop); }
+
+void inca_game_app_begin_pan(double x, double y) {
+  if (!active) return;
+  inca_game_pan *pan = &active->pan;
+  cancel_pan(pan);
+  pan->active = true;
+  pan->x = x;
+  pan->y = y;
+  pan->sampled_at = CACurrentMediaTime();
+  set_mouse(active, CGPointMake(x, y));
+}
+
+void inca_game_app_update_pan(double x, double y) {
+  if (!active || !active->pan.active) return;
+  inca_game_pan *pan = &active->pan;
+  double delta_x = x - pan->x, delta_y = y - pan->y;
+  pan->travel += sqrt(delta_x * delta_x + delta_y * delta_y);
+  sample_speed(pan, delta_x, delta_y, CACurrentMediaTime());
+  pan->x = x;
+  pan->y = y;
+  if (fabs(delta_x) <= 0.01 && fabs(delta_y) <= 0.01) set_mouse(active, CGPointMake(x, y));
+  else emit_pan(active, x, y, delta_x, delta_y);
+}
+
+void inca_game_app_end_pan(void) {
+  if (!active || !active->pan.active) return;
+  inca_game_pan *pan = &active->pan;
+  double now = CACurrentMediaTime();
+  pan->active = false;
+  // After a pause it no longer moves, whatever its last speed was.
+  bool moving = pan->travel >= SHORTEST_GESTURE && pan->sampled_at > 0 && now - pan->sampled_at <= LONGEST_SAMPLE;
+  if (moving && sqrt(pan->speed_x * pan->speed_x + pan->speed_y * pan->speed_y) >= SLOWEST_START) {
+    pan->inertial = true;
+    pan->inertial_x = pan->speed_x;
+    pan->inertial_y = pan->speed_y;
+    pan->inertial_at = now;
+    request_render(active);
+  } else {
+    cancel_inertia(pan);
+  }
+  forget_speed(pan);
+}
+
+void inca_game_app_cancel_pan(void) {
+  if (active) cancel_pan(&active->pan);
+}
+void inca_game_app_cancel_pan_inertia(void) {
+  if (active) cancel_inertia(&active->pan);
+}
+
+#if TARGET_OS_IPHONE
+// ---- The view --------------------------------------------------------------
+
+// The same numbers, by what a keyboard sends.
+static int32_t pressed_key(UIPress *press) {
+  UIKeyboardHIDUsage code = press.key ? press.key.keyCode : 0;
+  if (code >= UIKeyboardHIDUsageKeyboardA && code <= UIKeyboardHIDUsageKeyboardZ) return 1 + (int32_t)(code - UIKeyboardHIDUsageKeyboardA);
+  if (code >= UIKeyboardHIDUsageKeyboard1 && code <= UIKeyboardHIDUsageKeyboard9) return 28 + (int32_t)(code - UIKeyboardHIDUsageKeyboard1);
+  if (code >= UIKeyboardHIDUsageKeyboardF1 && code <= UIKeyboardHIDUsageKeyboardF12) return 50 + (int32_t)(code - UIKeyboardHIDUsageKeyboardF1);
+  if (code >= UIKeyboardHIDUsageKeypad1 && code <= UIKeyboardHIDUsageKeypad9) return 63 + (int32_t)(code - UIKeyboardHIDUsageKeypad1);
+  switch (code) {
+    case UIKeyboardHIDUsageKeyboard0: return 27;
+    case UIKeyboardHIDUsageKeyboardLeftArrow: return 37;
+    case UIKeyboardHIDUsageKeyboardRightArrow: return 38;
+    case UIKeyboardHIDUsageKeyboardUpArrow: return 39;
+    case UIKeyboardHIDUsageKeyboardDownArrow: return 40;
+    case UIKeyboardHIDUsageKeyboardEscape: return 41;
+    case UIKeyboardHIDUsageKeyboardReturnOrEnter: return 42;
+    case UIKeyboardHIDUsageKeyboardSpacebar: return 43;
+    case UIKeyboardHIDUsageKeyboardDeleteOrBackspace: return 44;
+    case UIKeyboardHIDUsageKeyboardTab: return 45;
+    case UIKeyboardHIDUsageKeyboardLeftShift: case UIKeyboardHIDUsageKeyboardRightShift: return 46;
+    case UIKeyboardHIDUsageKeyboardLeftControl: case UIKeyboardHIDUsageKeyboardRightControl: return 47;
+    case UIKeyboardHIDUsageKeyboardLeftAlt: case UIKeyboardHIDUsageKeyboardRightAlt: return 48;
+    case UIKeyboardHIDUsageKeyboardLeftGUI: case UIKeyboardHIDUsageKeyboardRightGUI: return 49;
+    case UIKeyboardHIDUsageKeypad0: return 62;
+    case UIKeyboardHIDUsageKeypadPeriod: return 72;
+    case UIKeyboardHIDUsageKeypadEnter: return 73;
+    case UIKeyboardHIDUsageKeypadPlus: return 74;
+    case UIKeyboardHIDUsageKeypadHyphen: return 75;
+    case UIKeyboardHIDUsageKeypadAsterisk: return 76;
+    case UIKeyboardHIDUsageKeypadSlash: return 77;
+    case UIKeyboardHIDUsageKeypadEqualSign: return 78;
+    case UIKeyboardHIDUsageKeypadNumLock: return 79;
+    default: return 0;
+  }
+}
+
+// One finger is the mouse button "other", as in Doof, and two pan and magnify.
+enum { TOUCH = 3 };
+static const double TAP_TRAVEL = 10, DOUBLE_TAP_TIME = 0.32, DOUBLE_TAP_DISTANCE = 28;
+
+@interface IncaGameView : UIView {
+ @public
+  IncaGameRun *run;
+  // Two are down while both are set.
+  UITouch *first, *second;
+  CGPoint began, last_tap;
+  double last_tap_at;
+  bool travelled;
+  // Between the two fingers.
+  double spread;
+}
+@end
+
+static double apart(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
+
+@implementation IncaGameView
+- (instancetype)initWithFrame:(CGRect)frame run:(IncaGameRun *)givenRun {
+  if ((self = [super initWithFrame:frame])) {
+    run = [givenRun retain];
+    self.backgroundColor = UIColor.blackColor;
+    self.multipleTouchEnabled = YES;
+    [self.layer addSublayer:run->app->surface->layer];
+  }
+  return self;
+}
+- (void)dealloc {
+  [first release];
+  [second release];
+  [run release];
+  [super dealloc];
+}
+
+- (BOOL)canBecomeFirstResponder {
+  return YES;
+}
+- (void)didMoveToWindow {
+  [super didMoveToWindow];
+  if (self.window) [self becomeFirstResponder];
+  [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+  [super layoutSubviews];
+  if (!self.window) return;
+  CAMetalLayer *layer = run->app->surface->layer;
+  double scale = self.traitCollection.displayScale;
+  CGSize points = self.bounds.size, size = CGSizeMake(fmax(points.width * scale, 1), fmax(points.height * scale, 1));
+  // Without its usual animation.
+  [CATransaction begin];
+  CATransaction.disableActions = YES;
+  layer.frame = self.bounds;
+  layer.contentsScale = scale;
+  layer.drawableSize = size;
+  [CATransaction commit];
+  emit(run, RESIZED, 0, (int32_t)size.width, (int32_t)size.height, 0, 0, "");
+  request_render(run);
+}
+
+- (void)press:(CGPoint)at down:(bool)down {
+  inca_game_input_set_mouse_button(run->app->input, TOUCH, down);
+  set_mouse(run, at);
+  emit(run, down ? MOUSE_DOWN : MOUSE_UP, TOUCH, at.x, at.y, 0, 0, "");
+}
+
+- (CGPoint)middle {
+  CGPoint a = [first locationInView:self], b = [second locationInView:self];
+  return CGPointMake((a.x + b.x) / 2, (a.y + b.y) / 2);
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  cancel_inertia(&run->pan);
+  for (UITouch *touch in touches) {
+    CGPoint at = [touch locationInView:self];
+    if (!first) {
+      first = [touch retain];
+      began = at;
+      travelled = false;
+      [self press:at down:true];
+    } else if (!second) {
+      second = [touch retain];
+      last_tap_at = 0;
+      [self press:[first locationInView:self] down:false];
+      spread = apart([first locationInView:self], at);
+      CGPoint middle = [self middle];
+      inca_game_app_begin_pan(middle.x, middle.y);
+    }
+  }
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  if (second) {
+    if (![touches containsObject:first] && ![touches containsObject:second]) return;
+    CGPoint middle = [self middle];
+    inca_game_app_update_pan(middle.x, middle.y);
+    double now = apart([first locationInView:self], [second locationInView:self]), delta = spread > 0 ? now / spread - 1 : 0;
+    spread = now;
+    if (fabs(delta) <= 0.000001) return;
+    inca_game_input_add(run->app->input, INCA_GAME_MAGNIFICATION, delta);
+    emit(run, MAGNIFY, 0, middle.x, middle.y, delta, 0, "");
+  } else if (first && [touches containsObject:first]) {
+    CGPoint at = [first locationInView:self], before = [first previousLocationInView:self];
+    double x = at.x - before.x, y = at.y - before.y;
+    if (apart(at, began) > TAP_TRAVEL) travelled = true;
+    set_mouse(run, at);
+    add_deltas(run, INCA_GAME_MOUSE_DELTA_X, x, y);
+    emit(run, MOUSE_MOVE, 0, at.x, at.y, x, y, "");
+  }
+}
+
+- (void)end:(NSSet<UITouch *> *)touches cancelled:(bool)cancelled {
+  if (!(first && [touches containsObject:first]) && !(second && [touches containsObject:second])) return;
+  if (second) {
+    if (cancelled) inca_game_app_cancel_pan();
+    else inca_game_app_end_pan();
+  } else {
+    CGPoint at = [first locationInView:self];
+    double now = first.timestamp;
+    [self press:at down:false];
+    if (cancelled || travelled) {
+      last_tap_at = 0;
+    } else if (last_tap_at > 0 && now - last_tap_at <= DOUBLE_TAP_TIME && apart(at, last_tap) <= DOUBLE_TAP_DISTANCE) {
+      last_tap_at = 0;
+      emit(run, DOUBLE_TAP, 0, at.x, at.y, 0, 0, "");
+    } else {
+      last_tap_at = now;
+      last_tap = at;
+    }
+  }
+  // Of two fingers, the one that stays down no longer counts.
+  [first release];
+  [second release];
+  first = second = nil;
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  [self end:touches cancelled:false];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  [self end:touches cancelled:true];
+}
+
+- (void)keys:(NSSet<UIPress *> *)presses down:(bool)down {
+  for (UIPress *press in presses) set_key(run, pressed_key(press), down);
+}
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+  [self keys:presses down:true];
+}
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+  [self keys:presses down:false];
+}
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+  [self keys:presses down:false];
+}
+@end
+
+// ---- The application -------------------------------------------------------
+
+// Its window, once iOS has one for it.
+static UIWindow *window;
+// What the window shows while an app runs.
+static IncaGameView *shown;
+
+@interface IncaGameController : UIViewController
+@end
+
+@implementation IncaGameController
+- (BOOL)prefersStatusBarHidden {
+  return YES;
+}
+- (BOOL)prefersHomeIndicatorAutoHidden {
+  return YES;
+}
+@end
+
+static void show(IncaGameView *view) {
+  if (view != shown) {
+    [shown removeFromSuperview];
+    [shown release];
+    shown = [view retain];
+  }
+  UIView *around = window.rootViewController.view;
+  if (!view || !around) return;
+  view.frame = around.bounds;
+  view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  [around addSubview:view];
+}
+
+static int (*program)(int, char **);
+static int argument_count;
+static char **argument_values;
+
+@interface IncaGameScene : UIResponder <UIWindowSceneDelegate>
+@end
+
+static void hide(IncaGameRun *run) {
+  run->hidden = true;
+  pause_link(run);
+}
+static void unhide(IncaGameRun *run) {
+  run->hidden = false;
+  request_render(run);
+}
+
+@implementation IncaGameScene
+// iOS may do this again, after it took away the window of an app that was in the
+// background for long.
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+  if (![scene isKindOfClass:UIWindowScene.class]) return;
+  [window release];
+  window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+  window.backgroundColor = UIColor.blackColor;
+  window.rootViewController = [[[IncaGameController alloc] init] autorelease];
+  [window makeKeyAndVisible];
+  show(shown);
+  static bool begun;
+  if (begun) return;
+  begun = true;
+  // The program runs a loop of its own within this one. It must not begin in a
+  // block of the main queue, which would then do nothing else.
+  [self performSelector:@selector(begin) withObject:nil afterDelay:0];
+}
+- (void)begin {
+  exit(program(argument_count, argument_values));
+}
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+  with_active(hide);
+}
+- (void)sceneWillEnterForeground:(UIScene *)scene {
+  with_active(unhide);
+}
+@end
+
+@interface IncaGameDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@implementation IncaGameDelegate
+- (UISceneConfiguration *)application:(UIApplication *)application
+    configurationForConnectingSceneSession:(UISceneSession *)session
+                                   options:(UISceneConnectionOptions *)options {
+  UISceneConfiguration *configuration = [[[UISceneConfiguration alloc] initWithName:nil sessionRole:session.role] autorelease];
+  configuration.delegateClass = IncaGameScene.class;
+  return configuration;
+}
+@end
+
+// Starts UIKit, which never returns. The program begins once there is a window.
+int inca_run_program(int count, char **values, int (*run)(int, char **)) {
+  program = run;
+  argument_count = count;
+  argument_values = values;
+  @autoreleasepool {
+    return UIApplicationMain(count, values, nil, NSStringFromClass(IncaGameDelegate.class));
+  }
+}
+
+#else
 // ---- The window ------------------------------------------------------------
 
 @interface IncaGameWindow : NSWindow
@@ -531,84 +932,6 @@ static void fit_layer(IncaGameView *view) {
 }
 @end
 
-// ---- The app that runs -----------------------------------------------------
-
-static os_unfair_lock active_lock = OS_UNFAIR_LOCK_INIT;
-static IncaGameRun *active;
-
-static void set_active(IncaGameRun *run) {
-  os_unfair_lock_lock(&active_lock);
-  active = run;
-  os_unfair_lock_unlock(&active_lock);
-}
-
-// Does it to the app that runs, which may end meanwhile.
-static bool with_active(void (*action)(IncaGameRun *)) {
-  os_unfair_lock_lock(&active_lock);
-  IncaGameRun *run = [active retain];
-  os_unfair_lock_unlock(&active_lock);
-  if (run) {
-    @autoreleasepool {
-      action(run);
-      [run release];
-    }
-  }
-  return run != nil;
-}
-
-void inca_game_app_wake(void) { with_active(request_drain); }
-void inca_game_app_render(void) { with_active(request_render); }
-void inca_game_app_stop(void) { with_active(stop); }
-
-void inca_game_app_begin_pan(double x, double y) {
-  if (!active) return;
-  inca_game_pan *pan = &active->pan;
-  cancel_pan(pan);
-  pan->active = true;
-  pan->x = x;
-  pan->y = y;
-  pan->sampled_at = CACurrentMediaTime();
-  set_mouse(active, NSMakePoint(x, y));
-}
-
-void inca_game_app_update_pan(double x, double y) {
-  if (!active || !active->pan.active) return;
-  inca_game_pan *pan = &active->pan;
-  double delta_x = x - pan->x, delta_y = y - pan->y;
-  pan->travel += sqrt(delta_x * delta_x + delta_y * delta_y);
-  sample_speed(pan, delta_x, delta_y, CACurrentMediaTime());
-  pan->x = x;
-  pan->y = y;
-  if (fabs(delta_x) <= 0.01 && fabs(delta_y) <= 0.01) set_mouse(active, NSMakePoint(x, y));
-  else emit_pan(active, x, y, delta_x, delta_y);
-}
-
-void inca_game_app_end_pan(void) {
-  if (!active || !active->pan.active) return;
-  inca_game_pan *pan = &active->pan;
-  double now = CACurrentMediaTime();
-  pan->active = false;
-  // After a pause it no longer moves, whatever its last speed was.
-  bool moving = pan->travel >= SHORTEST_GESTURE && pan->sampled_at > 0 && now - pan->sampled_at <= LONGEST_SAMPLE;
-  if (moving && sqrt(pan->speed_x * pan->speed_x + pan->speed_y * pan->speed_y) >= SLOWEST_START) {
-    pan->inertial = true;
-    pan->inertial_x = pan->speed_x;
-    pan->inertial_y = pan->speed_y;
-    pan->inertial_at = now;
-    request_render(active);
-  } else {
-    cancel_inertia(pan);
-  }
-  forget_speed(pan);
-}
-
-void inca_game_app_cancel_pan(void) {
-  if (active) cancel_pan(&active->pan);
-}
-void inca_game_app_cancel_pan_inertia(void) {
-  if (active) cancel_inertia(&active->pan);
-}
-
 // ---- The menu --------------------------------------------------------------
 
 // Quit ends the app as closing the window does, rather than the process.
@@ -668,7 +991,7 @@ static void add_menus(NSString *title) {
   NSApp.windowsMenu = menu;
 }
 
-// ---- Apps ------------------------------------------------------------------
+// ---- Screens ---------------------------------------------------------------
 
 // The screen that the mouse is on.
 static NSScreen *find_screen(void) {
@@ -686,16 +1009,19 @@ static id<MTLDevice> new_device(NSScreen *screen) {
   return device ? device : MTLCreateSystemDefaultDevice();
 }
 
-static CAMetalLayer *make_layer(NSScreen *screen, id<MTLDevice> device) {
+#endif
+
+// ---- Apps ------------------------------------------------------------------
+
+// `size` is in points.
+static CAMetalLayer *make_layer(CGSize size, double scale, id<MTLDevice> device) {
   CAMetalLayer *layer = [CAMetalLayer layer];
   layer.device = device;
   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
   layer.framebufferOnly = YES;
   layer.opaque = YES;
   layer.maximumDrawableCount = 3;
-  double scale = screen ? screen.backingScaleFactor : 1;
   if (scale <= 0) scale = 1;
-  NSSize size = screen ? screen.frame.size : NSMakeSize(1, 1);
   layer.contentsScale = scale;
   layer.drawableSize = CGSizeMake(fmax(size.width * scale, 1), fmax(size.height * scale, 1));
   return layer;
@@ -710,11 +1036,19 @@ int64_t inca_game_app_new(const char *title, bool windowed, int32_t width, int32
     app->width = width > 1 ? width : 1;
     app->height = height > 1 ? height : 1;
     app->input = input;
+#if TARGET_OS_IPHONE
+    id<MTLDevice> device = [MTLCreateSystemDefaultDevice() autorelease];
+    CGSize size = window ? window.bounds.size : CGSizeMake(1, 1);
+    double scale = window ? window.traitCollection.displayScale : 1;
+#else
     app->screen = [find_screen() retain];
     id<MTLDevice> device = [new_device(app->screen) autorelease];
+    CGSize size = app->screen ? app->screen.frame.size : CGSizeMake(1, 1);
+    double scale = app->screen ? app->screen.backingScaleFactor : 1;
+#endif
     id<MTLCommandQueue> queue = [[device newCommandQueue] autorelease];
     if (queue) {
-      app->surface = [[IncaGameSurface alloc] initWithDevice:device queue:queue layer:make_layer(app->screen, device)];
+      app->surface = [[IncaGameSurface alloc] initWithDevice:device queue:queue layer:make_layer(size, scale, device)];
     } else {
       app->problem = device ? "Metal command queue initialization failed" : "Metal device initialization failed";
       app->surface = [[IncaGameSurface alloc] init];
@@ -727,6 +1061,75 @@ static IncaGameApp *app_of(int64_t handle) { return inca_game_object(handle); }
 int64_t inca_game_app_surface(int64_t app) { return inca_game_handle([app_of(app)->surface retain]); }
 double inca_game_app_fps(int64_t app) { return atomic_load(&app_of(app)->fps); }
 
+// Whatever still keeps the run finds that it has ended.
+static void finish(IncaGameRun *run) {
+  atomic_store(&run->running, false);
+  pause_link(run);
+  [run->link invalidate];
+  [run->link release];
+  run->link = nil;
+  if (run->drain_events) drain(run);
+  set_active(nil);
+  [NSNotificationCenter.defaultCenter removeObserver:run->connected];
+  [NSNotificationCenter.defaultCenter removeObserver:run->disconnected];
+  [run->connected release];
+  [run->disconnected release];
+  run->connected = run->disconnected = nil;
+  run->on_event = run->on_render = run->drain_events = NULL;
+}
+
+// Has everything but its window.
+static IncaGameRun *new_run(IncaGameApp *app, bool continuous, inca_function *on_event, inca_function *on_render, inca_function *drain_events) {
+  IncaGameRun *run = [[[IncaGameRun alloc] init] autorelease];
+  run->app = [app retain];
+  run->on_event = on_event;
+  run->on_render = on_render;
+  run->drain_events = drain_events;
+  run->continuous = continuous;
+  run->running = true;
+  run->fps_since = CACurrentMediaTime();
+  atomic_store(&app->fps, 0);
+  set_active(run);
+  watch_controllers(run);
+  return run;
+}
+
+// Draws with the screen, and handles what was waiting for the app.
+static bool start(IncaGameRun *run, CADisplayLink *link) {
+  if (!link) {
+    run->drain_events = NULL;
+    return inca_game_failed("Display link initialization failed");
+  }
+  run->link = [link retain];
+  run->link.paused = YES;
+  [run->link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+  drain(run);
+  request_render(run);
+  return true;
+}
+
+#if TARGET_OS_IPHONE
+bool inca_game_app_run(int64_t handle, bool continuous, inca_function *on_event, inca_function *on_render, inca_function *drain_events) {
+  IncaGameApp *app = app_of(handle);
+  if (app->problem) return inca_game_failed("%s", app->problem);
+  @autoreleasepool {
+    IncaGameRun *run = new_run(app, continuous, on_event, on_render, drain_events);
+    run->hidden = window.windowScene.activationState == UISceneActivationStateBackground;
+    show([[[IncaGameView alloc] initWithFrame:window.bounds run:run] autorelease]);
+    [shown layoutIfNeeded];
+    bool started = start(run, [CADisplayLink displayLinkWithTarget:run selector:@selector(tick:)]);
+    // stop() ends this.
+    while (started && run->running) {
+      @autoreleasepool {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1e9, false);
+      }
+    }
+    finish(run);
+    show(nil);
+    return started;
+  }
+}
+#else
 // In the middle of the screen, or all of it.
 static NSWindow *make_window(IncaGameApp *app, NSScreen *screen) {
   NSRect all = screen.frame, visible = screen.visibleFrame, frame = NSMakeRect(0, 0, NSWidth(all), NSHeight(all));
@@ -754,26 +1157,6 @@ static NSWindow *make_window(IncaGameApp *app, NSScreen *screen) {
   return window;
 }
 
-// Whatever still keeps the run finds that it has ended.
-static void finish(IncaGameRun *run, NSWindow *window) {
-  atomic_store(&run->running, false);
-  pause_link(run);
-  [run->link invalidate];
-  [run->link release];
-  run->link = nil;
-  if (run->drain_events) drain(run);
-  [window orderOut:nil];
-  window.delegate = nil;
-  [window close];
-  set_active(nil);
-  [NSNotificationCenter.defaultCenter removeObserver:run->connected];
-  [NSNotificationCenter.defaultCenter removeObserver:run->disconnected];
-  [run->connected release];
-  [run->disconnected release];
-  run->connected = run->disconnected = nil;
-  run->on_event = run->on_render = run->drain_events = NULL;
-}
-
 bool inca_game_app_run(int64_t handle, bool continuous, inca_function *on_event, inca_function *on_render, inca_function *drain_events) {
   IncaGameApp *app = app_of(handle);
   if (app->problem) return inca_game_failed("%s", app->problem);
@@ -782,18 +1165,7 @@ bool inca_game_app_run(int64_t handle, bool continuous, inca_function *on_event,
     NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
     add_menus(app->title);
 
-    IncaGameRun *run = [[[IncaGameRun alloc] init] autorelease];
-    run->app = [app retain];
-    run->on_event = on_event;
-    run->on_render = on_render;
-    run->drain_events = drain_events;
-    run->continuous = continuous;
-    run->running = true;
-    run->fps_since = CACurrentMediaTime();
-    atomic_store(&app->fps, 0);
-    set_active(run);
-    watch_controllers(run);
-
+    IncaGameRun *run = new_run(app, continuous, on_event, on_render, drain_events);
     NSWindow *window = make_window(app, app->screen ? app->screen : find_screen());
     NSRect content = [window contentRectForFrameRect:window.frame];
     IncaGameView *view = [[[IncaGameView alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(content), NSHeight(content)) run:run] autorelease];
@@ -805,19 +1177,14 @@ bool inca_game_app_run(int64_t handle, bool continuous, inca_function *on_event,
     [window orderFrontRegardless];
     [NSApp activateIgnoringOtherApps:YES];
 
-    run->link = [[view displayLinkWithTarget:run selector:@selector(tick:)] retain];
-    if (!run->link) {
-      run->drain_events = NULL;
-      finish(run, window);
-      return inca_game_failed("Display link initialization failed");
-    }
-    run->link.paused = YES;
-    [run->link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    drain(run);
-    request_render(run);
+    bool started = start(run, [view displayLinkWithTarget:run selector:@selector(tick:)]);
     // It may have been stopped by now, by what was waiting for it.
-    if (run->running) [NSApp run];
-    finish(run, window);
-    return true;
+    if (started && run->running) [NSApp run];
+    finish(run);
+    [window orderOut:nil];
+    window.delegate = nil;
+    [window close];
+    return started;
   }
 }
+#endif
