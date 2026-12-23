@@ -49,6 +49,19 @@ gives "a build" 0 "" build "$work/app" -o "$work/out"
 gives "a check" 0 "" check "$work/app"
 gives "writing C" 0 "" emit "$work/app"
 
+# The first run also compiles, which must not use up the program's input.
+mkdir "$work/input"; cd "$work/input"
+cat >main.do <<'DO'
+import { readLineStream } from "std/fs"
+function main(): none { for line of readLineStream("/dev/stdin")! { println("<${line!}>") } }
+DO
+for time in first second; do
+  said=$(printf 'one\ntwo\n' | "$inca" run main.do 2>&1) || fail "input, the $time time: $said"
+  [ "$said" = "<one>
+<two>" ] || fail "input, the $time time: it said: $said"
+done
+[ -z "$("$inca" run main.do </dev/null 2>&1)" ] || fail "no input"
+
 cd "$work/plain"
 echo '{ "resources": ["note.txt"] }' >doof.json; echo note >note.txt
 echo 'import { readTextResource } from "std/fs"

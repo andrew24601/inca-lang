@@ -16,7 +16,7 @@ Running `inca` with no arguments prints the usage.
 | `check` | Parse and type-check; report errors. Writes nothing. |
 | `emit` | Write C files without compiling them. |
 | `build` | Write C files and compile what changed. A `macos-app` target also gets a `.app` bundle. |
-| `run` | `build`, then run the program (or the `.app`). Arguments after `--` go to the program. |
+| `run` | `build`, then run the program (or the `.app`). Arguments after `--` go to the program, which also reads `inca run`'s standard input. |
 | `test` | Build all tests of the project into one program and run each test in its own process. |
 | `package` | Optimized program plus resources in `dist/`, or a signed, archived macOS app. |
 

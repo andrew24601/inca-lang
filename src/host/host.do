@@ -92,9 +92,10 @@ export function environment(name: string): string {
   return value
 }
 
-// Runs a program with this one's own output, and returns its exit code.
-export isolated function execute(command: string, args: string[], directory: string): int {
-  result := run(command, args, ExecOptions { cwd: directory, inheritOutput: true, processGroupMode: .Inherited }) else error {
+// Runs a program with this one's own output, and returns its exit code. It reads
+// nothing, unless it is given this one's own `input` too.
+export isolated function execute(command: string, args: string[], directory: string, input: bool = false): int {
+  result := run(command, args, ExecOptions { cwd: directory, withStdin: !input, inheritOutput: true, processGroupMode: .Inherited }) else error {
     println("Cannot run ${command}: ${error}")
     return 127
   }

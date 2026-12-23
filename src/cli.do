@@ -140,7 +140,7 @@ function main(arguments: string[]): int {
     bundled := developmentApp(project, program, options.directory) else problem { println("error: ${problem}"); return 1 }
     program = bundled
   }
-  return if command == "run" then execute(program, rest, workingDirectory()) else 0
+  return if command == "run" then execute(program, rest, workingDirectory(), true) else 0
 }
 
 function test(arguments: string[]): int {
