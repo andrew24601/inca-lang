@@ -128,7 +128,8 @@ export function drainMainEventLoop(): int {
       }
     }
   }
-  if count > 0 { wakeHost() }
+  // Even if nothing ran: the host may have been woken a little too early.
+  wakeHost()
   return count
 }
 
