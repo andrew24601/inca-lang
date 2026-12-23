@@ -15,6 +15,7 @@ program imports is built, and it is rebuilt by the same rules.
 | `fs`, `os` | Inca, with C for system calls |
 | `event` | Inca, with C that wakes a host on macOS |
 | `gzip` | C, around zlib |
+| `http` | Inca, with Objective-C around Foundation's URL loading, for macOS and iOS |
 | `image` | Inca, with C around ImageIO and CoreGraphics, for macOS and iOS |
 | `game` | doof's package, with its native code in C and Objective-C, for macOS and iOS |
 
@@ -59,11 +60,30 @@ also holds the generic functions behind generated JSON, which are private.
     What was made from a source that broke off is left out.
 - `std/os` keeps the pipes of one child process from reaching another, so
   a child sees the end of its input as soon as it is closed.
+- `std/http` is for macOS and iOS only so far.
+  - Requests with one `HttpClient` can run side by side, with `async`. Each takes
+    up one of the pool's threads until its response is there.
+  - `timeoutMs` counts milliseconds. Doof rounds it to whole seconds.
+  - Headers are sorted by name, and each cookie has a `Set-Cookie` header of its
+    own. Doof has them joined into one. A name, value or method that would
+    change the rest of the request is an `HttpError` with the kind
+    `invalid-request`.
+  - `connectWebSocket` can only be called on the main thread, which gets the
+    events from its event loop. Any thread may send and close.
+  - `WebSocketOpen` comes once the server has agreed. Doof sends it at once. A
+    connection that fails before has only a `WebSocketError`. Messages can be
+    sent earlier, and wait.
+  - `timeoutMs` of `WebSocketOptions` is for connecting, and for writing the rest
+    when closing. In doof on Apple's systems it also ends an open connection.
+  - If the server closes, that is a `WebSocketClose` with its code. `close` first
+    writes what was sent, takes codes up to 4999, and refuses those that may not
+    be sent.
+  - `NativeHttpClient` is not exported.
 - `File.readBytes` and similar calls hold at most 2 GB, the limit of an array.
 
 ## In WebAssembly
 
-All packages work but `image` and `game`, except for the following.
+All packages work but `http`, `image` and `game`, except for the following.
 
 - `platform()` is `"wasm"` and `architecture()` is `"wasm32"`.
 - `std/os` cannot start programs: that is a `Failure`.

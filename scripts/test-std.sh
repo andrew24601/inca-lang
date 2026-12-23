@@ -46,7 +46,7 @@ if [ "${1:-}" = --one ]; then
   with=$2; name=$3
   case "$(uname) $name" in
     Darwin*) ;;
-    *" image"|*" game"*) echo "skipped: $name needs macOS or iOS"; exit ;;
+    *" image"|*" http"|*" game"*) echo "skipped: $name needs macOS or iOS"; exit ;;
   esac
   work="${INCA_WORK:-$root/build/std-tests}/$name"
   # The tests write into build/tests of the directory they run in.

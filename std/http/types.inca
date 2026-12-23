@@ -1,0 +1,44 @@
+export class HttpHeader {
+  readonly name: string
+  readonly value: string
+}
+
+// Why no response came. `kind` is "invalid-url", "invalid-request", "timeout",
+// "dns", "connect", "tls" or "transport", and for a WebSocket also "closed",
+// "closing", "backpressure", "invalid-text" or "invalid-close". `code` is
+// Foundation's number for it, or "0".
+export class HttpError {
+  readonly kind: string
+  readonly code: string
+  readonly message: string
+}
+
+// Characters that would end a header early, and let its value add others.
+isolated function breaksLine(text: string): bool {
+  for index of 0..<text.length {
+    c := int(text.charAt(index))
+    if c == 0 || c == 10 || c == 13 { return true }
+  }
+  return false
+}
+
+// Whether HTTP allows the text as a method or as the name of a header.
+export isolated function isToken(text: string): bool {
+  for index of 0..<text.length {
+    c := text.charAt(index)
+    if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || "!#$%&'*+-.^_`|~".contains(string(c))) { return false }
+  }
+  return text.length > 0
+}
+
+// Names and values in turn, as the native code takes them.
+export isolated function flattenHeaders(headers: readonly HttpHeader[]): Result<string[], HttpError> {
+  flat: string[] := []
+  for header of headers {
+    if !isToken(header.name) { return Failure(HttpError { kind: "invalid-request", code: "0", message: "\"${header.name}\" cannot be the name of a header" }) }
+    if breaksLine(header.value) { return Failure(HttpError { kind: "invalid-request", code: "0", message: "The value of the header ${header.name} contains a line break or NUL" }) }
+    flat.push(header.name)
+    flat.push(header.value)
+  }
+  return Success(flat)
+}

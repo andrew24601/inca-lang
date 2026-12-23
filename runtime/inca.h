@@ -261,12 +261,15 @@ void inca_work_quit(int status);
 int64_t inca_main_keep(inca_function *function);
 void inca_main_post(int64_t handler, void *object);
 void inca_main_drop(int64_t handler);
+// Says that something other than work, such as a connection, will post calls
+// (1), or no longer will (-1). The event loop waits for it.
+void inca_main_outside(int32_t change);
 // Makes the calls that wait now, and returns how many there were.
 int32_t inca_main_run(void);
-// Whether calls wait, or will once some work has run.
+// Whether calls wait, or will once some work has run or from outside.
 bool inca_main_expects(void);
 // Returns when a call waits, or after a time at the latest. Without a time
-// (-1) it returns false if no work is left that could post one.
+// (-1) it returns false if nothing is left that could post one.
 bool inca_main_wait(int64_t nanos);
 // Runs all work that has not begun and makes all calls that wait, also those
 // they lead to. For a library in WebAssembly, which has no event loop.

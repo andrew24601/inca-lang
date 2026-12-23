@@ -1,0 +1,158 @@
+import { HttpError, HttpHeader, flattenHeaders } from "./types"
+import { prepareTransportUrl } from "./hostname"
+
+import isolated function _new(url: string, headers: string[], timeout: double, outboundCapacity: int, eventCapacity: int): long from "websocket.h" as inca_socket_new
+import isolated function _problem(): string from "websocket.h" as inca_socket_problem
+import isolated function _problemIsUrl(): bool from "websocket.h" as inca_socket_problem_is_url
+import function _start(socket: long, arrived: (): none): none from "websocket.h" as inca_socket_start
+import isolated function _free(socket: long): none from "websocket.h" as inca_socket_free
+import isolated function _sendText(socket: long, text: string): int from "websocket.h" as inca_socket_send_text
+import isolated function _sendBytes(socket: long, bytes: readonly byte[]): int from "websocket.h" as inca_socket_send_bytes
+import isolated function _ping(socket: long): int from "websocket.h" as inca_socket_ping
+import isolated function _close(socket: long, code: int, reason: string): int from "websocket.h" as inca_socket_close
+import isolated function _state(socket: long): int from "websocket.h" as inca_socket_state
+import function _take(socket: long): int from "websocket.h" as inca_socket_take
+import function _text(socket: long): string from "websocket.h" as inca_socket_event_text
+import function _bytes(socket: long): byte[] from "websocket.h" as inca_socket_event_bytes
+import function _code(socket: long): long from "websocket.h" as inca_socket_event_code
+import function _clean(socket: long): bool from "websocket.h" as inca_socket_event_clean
+import function _eventProblem(socket: long): string from "websocket.h" as inca_socket_event_problem
+import function _handled(socket: long): none from "websocket.h" as inca_socket_handled
+
+export enum WebSocketState {
+  Connecting,
+  Open,
+  Closing,
+  Closed,
+  Error,
+}
+
+export readonly WEBSOCKET_CLOSE_NORMAL = 1000
+export readonly WEBSOCKET_CLOSE_GOING_AWAY = 1001
+export readonly WEBSOCKET_CLOSE_PROTOCOL_ERROR = 1002
+export readonly WEBSOCKET_CLOSE_UNSUPPORTED_DATA = 1003
+export readonly WEBSOCKET_CLOSE_INVALID_PAYLOAD = 1007
+export readonly WEBSOCKET_CLOSE_POLICY_VIOLATION = 1008
+export readonly WEBSOCKET_CLOSE_MESSAGE_TOO_BIG = 1009
+export readonly WEBSOCKET_CLOSE_INTERNAL_ERROR = 1011
+
+export class WebSocketOptions {
+  // Events that `onEvent` has not dealt with before the connection stops
+  // reading. It goes on when half of them are done.
+  readonly eventCapacity: int = 1024
+  // Messages not yet written before `sendText` and `sendBinary` fail with
+  // "backpressure". `WebSocketWritable` says that all are written.
+  readonly outboundCapacity: int = 1024
+  readonly headers: readonly HttpHeader[] = []
+  // For connecting, and for writing what is left when the connection closes.
+  readonly timeoutMs: int = 30000
+}
+
+export type WebSocketEvent = WebSocketOpen | WebSocketText | WebSocketBinary | WebSocketWritable | WebSocketClose | WebSocketError
+
+export class WebSocketOpen {
+  readonly connection: WebSocketConnection
+}
+
+export class WebSocketText {
+  readonly connection: WebSocketConnection
+  readonly text: string
+}
+
+export class WebSocketBinary {
+  readonly connection: WebSocketConnection
+  readonly bytes: readonly byte[]
+}
+
+export class WebSocketWritable {
+  readonly connection: WebSocketConnection
+}
+
+// The last event, unless that is a `WebSocketError`.
+export class WebSocketClose {
+  readonly connection: WebSocketConnection
+  readonly code: int
+  readonly reason: string
+  readonly wasClean: bool
+}
+
+export class WebSocketError {
+  readonly connection: WebSocketConnection
+  readonly error: HttpError
+}
+
+class Socket {
+  readonly handle: long
+  destructor { _free(handle) }
+}
+
+// Any thread may use one.
+export class WebSocketConnection {
+  readonly url: string
+  readonly options: WebSocketOptions = WebSocketOptions {}
+  private readonly socket: Socket
+
+  state(): WebSocketState => case _state(socket.handle) {
+    0 -> .Connecting,
+    1 -> .Open,
+    2 -> .Closing,
+    3 -> .Closed,
+    _ -> .Error
+  }
+
+  // These may be called before the connection is open. The messages wait.
+  sendText(text: string): Result<none, HttpError> => outcome(_sendText(socket.handle, text))
+  sendBinary(bytes: readonly byte[]): Result<none, HttpError> => outcome(_sendBytes(socket.handle, bytes))
+  ping(): Result<none, HttpError> => outcome(_ping(socket.handle))
+
+  // Messages that were sent before are still written.
+  close(code: int = WEBSOCKET_CLOSE_NORMAL, reason: string = ""): Result<none, HttpError> {
+    // The others only describe a close that sent no code.
+    if code < 1000 || code > 4999 || code >= 1004 && code <= 1006 || code == 1015 { return refusal("invalid-close", "${code} cannot be sent as a close code") }
+    if reason.length > 123 { return refusal("invalid-close", "The reason for closing is longer than 123 bytes") }
+    return outcome(_close(socket.handle, code, reason))
+  }
+}
+
+isolated function refusal(kind: string, message: string): Result<none, HttpError> => Failure(HttpError { kind, code: "0", message })
+
+isolated function outcome(result: int): Result<none, HttpError> => case result {
+  0 -> Success(),
+  1 -> refusal("closed", "The WebSocket is closed"),
+  2 -> refusal("closing", "The WebSocket is closing"),
+  3 -> refusal("backpressure", "Too many messages wait to be written to the WebSocket"),
+  _ -> refusal("invalid-text", "The text is not UTF-8")
+}
+
+// Begins to connect, and returns at once. The main thread calls `onEvent` from
+// its event loop, which runs until the connection is closed.
+export function connectWebSocket(url: string, onEvent: (event: WebSocketEvent): none, options: WebSocketOptions = WebSocketOptions {}): Result<WebSocketConnection, HttpError> {
+  if options.outboundCapacity <= 0 || options.eventCapacity <= 0 { panic("WebSocket capacities must be positive") }
+  try transportUrl := prepareTransportUrl(url)
+  try headers := flattenHeaders(options.headers)
+  timeout := if options.timeoutMs > 0 then double(options.timeoutMs) / 1000.0 else 30.0
+  handle := _new(transportUrl, headers, timeout, options.outboundCapacity, options.eventCapacity)
+  if handle == 0L {
+    return Failure(HttpError { kind: if _problemIsUrl() then "invalid-url" else "invalid-request", code: "0", message: _problem() })
+  }
+  connection := WebSocketConnection { url, options, socket: Socket { handle } }
+  // This keeps the connection until its last event, when the native code lets
+  // go of it.
+  _start(handle, (): none => {
+    onEvent(takeEvent(connection))
+    _handled(handle)
+  })
+  return Success(connection)
+}
+
+function takeEvent(connection: WebSocketConnection): WebSocketEvent {
+  handle := connection.socket.handle
+  return case _take(handle) {
+    0 -> WebSocketOpen { connection },
+    1 -> WebSocketText { connection, text: _text(handle) },
+    2 -> WebSocketBinary { connection, bytes: _bytes(handle).drainToReadonly() },
+    3 -> WebSocketWritable { connection },
+    4 -> WebSocketClose { connection, code: int(_code(handle)), reason: _text(handle), wasClean: _clean(handle) },
+    _ -> WebSocketError { connection, error: HttpError { kind: _eventProblem(handle), code: string(_code(handle)), message: _text(handle) } }
+  }
+}

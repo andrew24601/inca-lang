@@ -1,0 +1,8 @@
+{
+  "name": "std/http",
+  "build": { "native": {
+    "macos": { "linkLibraries": ["objc"], "frameworks": ["Foundation"] },
+    "iosSimulator": { "linkLibraries": ["objc"], "frameworks": ["Foundation"] },
+    "iosDevice": { "linkLibraries": ["objc"], "frameworks": ["Foundation"] }
+  } }
+}

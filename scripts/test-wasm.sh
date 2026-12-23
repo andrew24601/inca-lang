@@ -109,5 +109,5 @@ mkdir -p "$work"
   echo library; echo waiting
   for name in $(ls tests/samples); do echo "sample $name"; done
   # These need macOS, or other processes.
-  for name in $(cd tests/std && ls *.do | grep -v -e '^game' -e '^image' -e '^os\.do' | sed 's/\.do$//'); do echo "std $name"; done
+  for name in $(cd tests/std && ls *.do | grep -v -e '^game' -e '^http' -e '^image' -e '^os\.do' | sed 's/\.do$//'); do echo "std $name"; done
 } | xargs -P "${INCA_TEST_JOBS:-6}" -L 1 "$0"

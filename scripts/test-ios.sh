@@ -32,6 +32,23 @@ application() {
   echo "passed: application"
 }
 
+# The tests of std/http, as Foundation is not the same there.
+http() {
+  mkdir -p "$work/http"; cp -R tests/std/files/http_server.* "$work/http"; cp tests/std/http.do "$work/http/tests.do"
+  tests=$(sed -n 's/^export function \(test[A-Za-z0-9_]*\).*/\1/p' tests/std/http.do)
+  {
+    echo "import { $(echo $tests | sed 's/ /, /g') } from \"./tests\""
+    echo "function main(): none {"
+    for test in $tests; do echo "  $test()"; done
+    echo "  println(\"done\")"; echo "}"
+  } >"$work/http/main.do"
+  cd "$work/http"
+  "$inca" build main.do -o built --target ios-app >log 2>&1 || { echo "FAILED: http"; head -20 log; return 1; }
+  SIMCTL_CHILD_INCA_CHECK_LEAKS=1 xcrun simctl spawn "$INCA_SIMULATOR" "$PWD/built/ios-simulator/dev/program" >out 2>errors && grep -q '^done' out || {
+    echo "FAILED: http"; tail -3 out; head -20 errors; return 1; }
+  echo "passed: http"
+}
+
 signing() {
   rm -rf "$work/sign"; cp -R tests/ios "$work/sign"; mkdir -p "$work/sign/tools" "$work/sign/home"
   cd "$work/sign"
@@ -105,6 +122,6 @@ if [ -z "${INCA_SIMULATOR:-}" ]; then
 fi
 export INCA_SIMULATOR
 {
-  echo signing; echo application
+  echo signing; echo application; echo http
   for name in $(ls tests/samples); do echo "sample $name"; done
 } | xargs -P "${INCA_TEST_JOBS:-6}" -L 1 "$0"

@@ -7,7 +7,7 @@ what a program imports is built. The packages have Doof's API; the source in
 (`grep -n '^export' std/<name>/*.inca`).
 
 **Only these packages exist.** Importing any other `std/...` reports that it
-does not exist yet: there is no http, regex, csv, xml, url, sqlite, crypto,
+does not exist yet: there is no regex, csv, xml, url, sqlite, crypto,
 cli, console, log, archive or zstd.
 
 | Package | Purpose |
@@ -18,6 +18,7 @@ cli, console, log, archive or zstd.
 | `std/fs` | files, directories, streams, resources |
 | `std/game` | Doof's game package (Metal; macOS and iOS, native code in C and Objective-C) |
 | `std/gzip` | `gzip`, `gunzip`, `deflateRaw`, `inflateRaw`, `crc32`, `GzipStream` |
+| `std/http` | HTTP requests, cookie headers, WebSockets (macOS and iOS only) |
 | `std/image` | `Image`, `ImageView`, `PixelBytes` (ImageIO/CoreGraphics, macOS only; reads but cannot write WebP) |
 | `std/json` | `parseJsonValue`, `parseJsonObject`, `formatJsonValue` |
 | `std/math` | constants and numeric functions |
@@ -148,6 +149,35 @@ Timers run on the thread that runs/drains the loop. A timer a handler starts
 always waits for the next drain. `runMainEventLoop` panics if a hold remains
 but nothing could ever end the wait. See [concurrency.md](./concurrency.md) for
 `onMain`.
+
+## std/http
+
+macOS and iOS only.
+
+```
+createClient(): HttpClient                       // keeps connections open; reuse one, from any thread
+get(client, url): Result<HttpResponse, HttpError>
+postJsonValue(client, url, body: SerialValue): Result<HttpResponse, HttpError>
+send(client, HttpRequest { method, url, headers: HttpHeader[] = [], body: readonly byte[] | none = none, timeoutMs = 30000, followRedirects = true })
+HttpResponse { status, statusText, headers, body }  // ok() header(name) getText() getBlob() getLineStream() getJsonValue()
+HttpError { kind, code, message }  // kind: invalid-url invalid-request timeout dns connect tls transport ...
+parseCookieHeader renderCookieHeader parseSetCookieHeader renderSetCookieHeader cookieValue
+connectWebSocket(url, onEvent: (event: WebSocketEvent): none, options = WebSocketOptions {}): Result<WebSocketConnection, HttpError>
+WebSocketConnection: sendText(s) sendBinary(b) ping() close(code = 1000, reason = "") state()
+WebSocketEvent = WebSocketOpen | WebSocketText (text) | WebSocketBinary (bytes) | WebSocketWritable | WebSocketClose (code, reason, wasClean) | WebSocketError (error)
+```
+
+Requests wait for their response; a 404 is a `Success`. To go on meanwhile:
+
+```inca
+work := async get(client, url)
+work.onComplete((result) => { response := result!!; println(response.getText()) })
+```
+
+`onEvent` runs on the main thread, from `runMainEventLoop()`, which goes on until
+the connection has closed or failed. Each event has its `connection`. An iOS or
+macOS application may only use `https` and `wss`, by Apple's rules, unless its
+`Info.plist` says otherwise.
 
 ## std/json
 

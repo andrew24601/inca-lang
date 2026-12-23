@@ -1,5 +1,6 @@
 // Exercises the runtime library directly, mainly for the sanitizers.
 #include "inca.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -178,8 +179,16 @@ static inca_function *plain(void (*call)(void)) {
   f->call = call;
   return f;
 }
+static void *end_outside(void *unused) { inca_main_outside(-1); return unused; }
 static void test_main_calls(void) {
   CHECK(!inca_main_wait(-1) && !inca_main_expects() && inca_main_run() == 0);
+  inca_main_outside(1);
+  CHECK(inca_main_expects());
+  pthread_t outsider;
+  CHECK(pthread_create(&outsider, NULL, end_outside, NULL) == 0);
+  // It waits for the other thread, and then there is nothing left to wait for.
+  CHECK(!inca_main_wait(-1) && !inca_main_expects());
+  pthread_join(outsider, NULL);
   inca_function *then = plain((void (*)(void))complete);
   for (int i = 0; i < 40; i++) {
     inca_function *function = plain((void (*)(void))receive);

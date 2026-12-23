@@ -1205,6 +1205,8 @@ static pthread_cond_t arrived = PTHREAD_COND_INITIALIZER;
 static call *first_call, **last_call = &first_call;
 // How often `then` is still to be called.
 static int expected;
+// How much besides work can still post calls.
+static int outside;
 // Handlers let go of elsewhere, whose functions the main thread must release.
 static handler *unused_handlers;
 static void (*notify_host)(void);
@@ -1393,6 +1395,14 @@ void inca_main_drop(int64_t handle) {
   }
 }
 
+void inca_main_outside(int32_t change) {
+  pthread_mutex_lock(&queue_guard);
+  outside += change;
+  // The main thread may be waiting for a call that will never come.
+  if (!outside) pthread_cond_signal(&arrived);
+  pthread_mutex_unlock(&queue_guard);
+}
+
 static void drop_unused_handlers(void) {
   pthread_mutex_lock(&queue_guard);
   handler *item = unused_handlers;
@@ -1452,7 +1462,7 @@ int32_t inca_main_run(void) {
 
 bool inca_main_expects(void) {
   pthread_mutex_lock(&queue_guard);
-  bool result = first_call || expected;
+  bool result = first_call || expected || outside;
   pthread_mutex_unlock(&queue_guard);
   return result;
 }
@@ -1463,7 +1473,7 @@ bool inca_main_wait(int64_t nanos) {
   // No thread could be made, so nobody else will do it.
   while (!first_call && first && !threads) run(take_first());
   if (nanos < 0) {
-    while (!first_call && (running || queued)) pthread_cond_wait(&arrived, &queue_guard);
+    while (!first_call && (running || queued || outside)) pthread_cond_wait(&arrived, &queue_guard);
     possible = first_call;
   } else if (nanos > 0 && !first_call) {
     // Callers look at the time again, so a wait may end early.

@@ -77,7 +77,7 @@ Actors (`Actor<T>`, `retire`); `post`/`tryPost`/`dispatch` on functions (use
 generic classes; default interface methods; spread in map literals; top-level
 statements; `Result.unwrapOr` (use `??`); `mock import` (inject an
 interface or function instead). Std packages other than those listed in
-[references/stdlib.md](./references/stdlib.md) do not exist (no http, regex,
+[references/stdlib.md](./references/stdlib.md) do not exist (no regex,
 sqlite, csv, crypto, cli, log, ...).
 
 ## Quick example

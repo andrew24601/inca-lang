@@ -1,0 +1,160 @@
+// `Cookie` and `Set-Cookie` headers. Nothing here checks or encodes a value.
+
+export class Cookie {
+  readonly name: string
+  readonly value: string
+}
+
+export class SetCookie {
+  readonly name: string
+  readonly value: string
+  readonly domain: string | none = none
+  readonly path: string | none = none
+  readonly expires: string | none = none
+  readonly maxAge: string | none = none
+  readonly secure: bool = false
+  readonly httpOnly: bool = false
+  readonly sameSite: string | none = none
+}
+
+export isolated function parseCookieHeader(header: string): readonly Cookie[] {
+  cookies: Cookie[] := []
+  parts := header.split(";")
+  for part of parts {
+    separator := part.indexOf("=")
+    if separator <= 0 {
+      continue
+    }
+
+    name := part.substring(0, separator).trim()
+    if name == "" {
+      continue
+    }
+
+    cookies.push(Cookie {
+      name,
+      value: part.slice(separator + 1).trim(),
+    })
+  }
+  return cookies.drainToReadonly()
+}
+
+export isolated function renderCookieHeader(cookies: readonly Cookie[]): string {
+  let text = ""
+  let first = true
+  for cookie of cookies {
+    if cookie.name == "" {
+      continue
+    }
+
+    if first {
+      first = false
+    } else {
+      text += "; "
+    }
+    text += "${cookie.name}=${cookie.value}"
+  }
+  return text
+}
+
+export isolated function parseSetCookieHeader(header: string): SetCookie | none {
+  parts := header.split(";")
+  if parts.length == 0 {
+    return none
+  }
+
+  firstPart := parts[0].trim()
+  firstSeparator := firstPart.indexOf("=")
+  if firstSeparator <= 0 {
+    return none
+  }
+
+  name := firstPart.substring(0, firstSeparator).trim()
+  if name == "" {
+    return none
+  }
+
+  let domain: string | none = none
+  let path: string | none = none
+  let expires: string | none = none
+  let maxAge: string | none = none
+  let secure = false
+  let httpOnly = false
+  let sameSite: string | none = none
+
+  let index = 1
+  while index < parts.length {
+    attribute := parts[index].trim()
+    index += 1
+    if attribute == "" {
+      continue
+    }
+
+    separator := attribute.indexOf("=")
+    let attributeName = attribute
+    let attributeValue = ""
+    if separator >= 0 {
+      attributeName = attribute.substring(0, separator).trim()
+      attributeValue = attribute.slice(separator + 1).trim()
+    }
+
+    lowerName := attributeName.toLowerCase()
+    if lowerName == "domain" {
+      domain = attributeValue
+    } else if lowerName == "path" {
+      path = attributeValue
+    } else if lowerName == "expires" {
+      expires = attributeValue
+    } else if lowerName == "max-age" {
+      maxAge = attributeValue
+    } else if lowerName == "secure" {
+      secure = true
+    } else if lowerName == "httponly" {
+      httpOnly = true
+    } else if lowerName == "samesite" {
+      sameSite = attributeValue
+    }
+  }
+
+  return SetCookie {
+    name,
+    value: firstPart.slice(firstSeparator + 1).trim(),
+    domain,
+    path,
+    expires,
+    maxAge,
+    secure,
+    httpOnly,
+    sameSite,
+  }
+}
+
+export isolated function renderSetCookieHeader(cookie: SetCookie): string {
+  let text = "${cookie.name}=${cookie.value}"
+  if expires := cookie.expires {
+    text += "; Expires=${expires}"
+  }
+  if maxAge := cookie.maxAge {
+    text += "; Max-Age=${maxAge}"
+  }
+  if domain := cookie.domain {
+    text += "; Domain=${domain}"
+  }
+  if path := cookie.path {
+    text += "; Path=${path}"
+  }
+  if sameSite := cookie.sameSite {
+    text += "; SameSite=${sameSite}"
+  }
+  if cookie.secure {
+    text += "; Secure"
+  }
+  if cookie.httpOnly {
+    text += "; HttpOnly"
+  }
+  return text
+}
+
+export isolated function cookieValue(cookies: readonly Cookie[], name: string): string | none {
+  return cookies.find(=> it.name == name)?.value
+}

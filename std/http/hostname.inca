@@ -1,0 +1,128 @@
+// Host names with other than ASCII letters, in the form that DNS knows them by:
+// "bücher.example" is "xn--bcher-kva.example". This is the Punycode of RFC 3492,
+// without the mapping of letters that full IDNA adds.
+
+import { HttpError } from "./types"
+
+readonly BASE = 36L
+readonly TMIN = 1L
+readonly TMAX = 26L
+readonly MAX_INT = 2147483647L
+
+// The URL with its host in ASCII, and nothing else changed. What is not a URL
+// that this package can use is left for the native code to refuse.
+export isolated function prepareTransportUrl(url: string): Result<string, HttpError> {
+  schemeEnd := url.indexOf("://")
+  if schemeEnd < 0 { return Success(url) }
+  scheme := url.substring(0, schemeEnd).toLowerCase()
+  if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" { return Success(url) }
+
+  let start = schemeEnd + 3
+  let end = start
+  let colon = -1
+  let colons = 0
+  while end < url.length {
+    c := url.charAt(end)
+    if c == '/' || c == '?' || c == '#' { break }
+    // What came before was a user name and password.
+    if c == '@' { start = end + 1; colons = 0 }
+    if c == ':' { colon = end; colons += 1 }
+    end += 1
+  }
+  if colons == 1 { end = colon }
+  if start >= end || colons > 1 || url.charAt(start) == '[' { return Success(url) }
+
+  let host = ""
+  let offset = start
+  for label of url.substring(start, end).split(".") {
+    if offset > start { host += "." }
+    encoded := encodeLabel(label, offset) else error { return Failure(error) }
+    host += encoded
+    offset += label.length + 1
+  }
+  return Success(url.substring(0, start) + host + url.slice(end))
+}
+
+isolated function failure(index: int, message: string): HttpError =>
+  HttpError { kind: "invalid-url", code: "0", message: "Invalid internationalized hostname at byte ${index}: ${message}" }
+
+// `offset` is where the label is in the URL.
+isolated function encodeLabel(label: string, offset: int): Result<string, HttpError> {
+  try input := codePoints(label, offset)
+  let output = ""
+  for index of 0..<label.length { if int(label.charAt(index)) < 128 { output += string(label.charAt(index)) } }
+  if output.length == label.length { return Success(label) }
+
+  basic := output.length
+  if basic > 0 { output += "-" }
+  let handled = basic
+  let n = 128L
+  let delta = 0L
+  let bias = 72L
+  while handled < input.length {
+    let next = MAX_INT
+    for point of input { if point >= n && point < next { next = point } }
+    delta += (next - n) * (long(handled) + 1L)
+    // Every label that DNS could take stays far below this.
+    if delta > MAX_INT { return Failure(failure(offset, "The label is too long")) }
+    n = next
+    for point of input {
+      if point < n { delta += 1L }
+      if point == n {
+        let q = delta
+        let k = BASE
+        while true {
+          t := if k <= bias + TMIN then TMIN else if k >= bias + TMAX then TMAX else k - bias
+          if q < t { break }
+          output += digit(t + (q - t) % (BASE - t))
+          q = (q - t) \ (BASE - t)
+          k += BASE
+        }
+        output += digit(q)
+        bias = adapt(delta, long(handled) + 1L, handled == basic)
+        delta = 0L
+        handled += 1
+      }
+    }
+    delta += 1L
+    n += 1L
+  }
+  return Success("xn--" + output)
+}
+
+isolated function digit(value: long): string => "abcdefghijklmnopqrstuvwxyz0123456789".substring(int(value), int(value) + 1)
+
+isolated function adapt(delta: long, points: long, first: bool): long {
+  let rest = if first then delta \ 700L else delta \ 2L
+  rest += rest \ points
+  let k = 0L
+  while rest > ((BASE - TMIN) * TMAX) \ 2L {
+    rest = rest \ (BASE - TMIN)
+    k += BASE
+  }
+  return k + ((BASE - TMIN + 1L) * rest) \ (rest + 38L)
+}
+
+isolated function codePoints(text: string, offset: int): Result<long[], HttpError> {
+  points: long[] := []
+  let index = 0
+  while index < text.length {
+    first := int(text.charAt(index))
+    // How many bytes follow, and the least that needs so many.
+    more := if first < 128 then 0 else if first >= 194 && first < 224 then 1 else if first >= 224 && first < 240 then 2 else if first >= 240 && first < 245 then 3 else -1
+    least := if more == 2 then 2048 else if more == 3 then 65536 else 0
+    let point = if more <= 0 then first else if more == 1 then first - 192 else if more == 2 then first - 224 else first - 240
+    let valid = more >= 0 && index + more < text.length
+    if valid {
+      for i of 1..more {
+        next := int(text.charAt(index + i))
+        if next < 128 || next > 191 { valid = false }
+        point = point * 64 + next - 128
+      }
+    }
+    if !valid || point < least || point > 1114111 || point >= 55296 && point < 57344 { return Failure(failure(offset + index, "Invalid UTF-8")) }
+    points.push(long(point))
+    index += more + 1
+  }
+  return Success(points)
+}

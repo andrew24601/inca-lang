@@ -1,0 +1,199 @@
+// Requests to HTTP servers, and WebSockets. Foundation does the transport, so
+// this is for macOS and iOS only.
+
+import { BlobBuilder, BlobReader } from "std/blob"
+import { formatJsonValue, parseJsonValue } from "std/json"
+import { blobStreamToLineStream } from "std/stream"
+import { prepareTransportUrl } from "./hostname"
+import { HttpError, HttpHeader, flattenHeaders, isToken } from "./types"
+
+export { HttpError, HttpHeader } from "./types"
+export { Cookie, SetCookie, cookieValue, parseCookieHeader, parseSetCookieHeader, renderCookieHeader, renderSetCookieHeader } from "./cookies"
+export {
+  WEBSOCKET_CLOSE_GOING_AWAY,
+  WEBSOCKET_CLOSE_INTERNAL_ERROR,
+  WEBSOCKET_CLOSE_INVALID_PAYLOAD,
+  WEBSOCKET_CLOSE_MESSAGE_TOO_BIG,
+  WEBSOCKET_CLOSE_NORMAL,
+  WEBSOCKET_CLOSE_POLICY_VIOLATION,
+  WEBSOCKET_CLOSE_PROTOCOL_ERROR,
+  WEBSOCKET_CLOSE_UNSUPPORTED_DATA,
+  WebSocketBinary,
+  WebSocketClose,
+  WebSocketConnection,
+  WebSocketError,
+  WebSocketEvent,
+  WebSocketOpen,
+  WebSocketOptions,
+  WebSocketState,
+  WebSocketText,
+  WebSocketWritable,
+  connectWebSocket,
+} from "./websocket"
+
+import isolated function _newClient(): long from "http.h" as inca_http_client_new
+import isolated function _freeClient(client: long): none from "http.h" as inca_http_client_free
+import isolated function _perform(
+  client: long, method: string, url: string, headers: string[], body: readonly byte[] | none, timeout: double, followRedirects: bool
+): long from "http.h" as inca_http_perform
+import isolated function _free(response: long): none from "http.h" as inca_http_free
+import isolated function _errorKind(response: long): string | none from "http.h" as inca_http_error_kind
+import isolated function _errorCode(response: long): long from "http.h" as inca_http_error_code
+import isolated function _errorMessage(response: long): string from "http.h" as inca_http_error_message
+import isolated function _status(response: long): int from "http.h" as inca_http_status
+import isolated function _headers(response: long): string[] from "http.h" as inca_http_headers
+import isolated function _body(response: long): byte[] from "http.h" as inca_http_body
+
+class BodyStream implements Stream<readonly byte[]> {
+  body: readonly byte[]
+  let taken: bool = false
+
+  next(): bool {
+    first := !taken
+    taken = true
+    return first
+  }
+  value(): readonly byte[] => body
+}
+
+isolated function findHeader(headers: readonly HttpHeader[], name: string): string | none {
+  lowerName := name.toLowerCase()
+  return headers.find((header): bool => header.name.toLowerCase() == lowerName)?.value
+}
+
+export class HttpRequest {
+  readonly method: string
+  readonly url: string
+  readonly headers: HttpHeader[] = []
+  readonly body: readonly byte[] | none = none
+  // For the whole exchange. 30 seconds if it is not positive.
+  readonly timeoutMs: int = 30000
+  readonly followRedirects: bool = true
+
+  // The first header of this name, in any case.
+  header(name: string): string | none => findHeader(headers, name)
+}
+
+export class HttpResponse {
+  readonly status: int
+  readonly statusText: string
+  // Sorted by name. Foundation joins headers with the same name by ", ", but
+  // each cookie has its own Set-Cookie here.
+  readonly headers: HttpHeader[]
+  readonly body: readonly byte[]
+
+  ok(): bool => status >= 200 && status < 300
+  // The first header of this name, in any case.
+  header(name: string): string | none => findHeader(headers, name)
+  getBlob(): readonly byte[] => body
+  getText(): string {
+    reader := BlobReader(body)
+    return reader.readString(reader.remaining())
+  }
+  getLineStream(): Stream<string> => blobStreamToLineStream(BodyStream { body })
+  getJsonValue(): Result<SerialValue, string> => parseJsonValue(getText())
+}
+
+// Keeps connections open for its next requests, but no cookies and no
+// responses. Several threads may use one at the same time.
+export class HttpClient {
+  private readonly handle: long
+  static constructor(): HttpClient => HttpClient { handle: _newClient() }
+  destructor { _freeClient(handle) }
+}
+
+export isolated function createClient(): HttpClient => HttpClient()
+
+// These wait for the response. Use `async` to do something else meanwhile. A
+// status such as 404 is a Success; see `HttpResponse.ok`.
+export isolated function get(client: HttpClient, url: string): Result<HttpResponse, HttpError> => send(client, HttpRequest { method: "GET", url })
+
+export isolated function postJsonValue(client: HttpClient, url: string, body: SerialValue): Result<HttpResponse, HttpError> {
+  builder := BlobBuilder()
+  builder.writeString(formatJsonValue(body))
+  return send(client, HttpRequest { method: "POST", url, headers: [HttpHeader { name: "Content-Type", value: "application/json" }], body: builder.build() })
+}
+
+export isolated function send(client: HttpClient, request: HttpRequest): Result<HttpResponse, HttpError> {
+  if !isToken(request.method) { return Failure(HttpError { kind: "invalid-request", code: "0", message: "\"${request.method}\" cannot be a method" }) }
+  try url := prepareTransportUrl(request.url)
+  try headers := flattenHeaders(request.headers)
+  timeout := if request.timeoutMs > 0 then double(request.timeoutMs) / 1000.0 else 30.0
+  response := _perform(client.handle, request.method, url, headers, request.body, timeout, request.followRedirects)
+  result := read(response)
+  _free(response)
+  return result
+}
+
+isolated function read(response: long): Result<HttpResponse, HttpError> {
+  if kind := _errorKind(response) {
+    return Failure(HttpError { kind, code: string(_errorCode(response)), message: _errorMessage(response) })
+  }
+  status := _status(response)
+  parts := _headers(response)
+  headers: HttpHeader[] := []
+  for index of 0..<parts.length \ 2 {
+    name := parts[index * 2]
+    value := parts[index * 2 + 1]
+    if name.toLowerCase() == "set-cookie" {
+      for cookie of splitCookies(value) { headers.push(HttpHeader { name, value: cookie }) }
+    } else { headers.push(HttpHeader { name, value }) }
+  }
+  return Success(HttpResponse { status, statusText: statusText(status), headers: headers.drainToReadonly(), body: _body(response).drainToReadonly() })
+}
+
+// Undoes how Foundation joins cookies. A comma can also be part of a cookie, as
+// in "Expires=Wed, 21 Oct 2026", so only one before a name and "=" counts.
+isolated function splitCookies(joined: string): string[] {
+  cookies: string[] := []
+  for part of joined.split(",") {
+    text := part.trimStart()
+    equals := text.indexOf("=")
+    if cookies.length == 0 || equals > 0 && isToken(text.substring(0, equals)) { cookies.push(text) }
+    else { cookies[cookies.length - 1] += "," + part }
+  }
+  return cookies
+}
+
+// Foundation does not tell what the server called it.
+isolated function statusText(status: int): string => case status {
+  100 -> "Continue",
+  101 -> "Switching Protocols",
+  200 -> "OK",
+  201 -> "Created",
+  202 -> "Accepted",
+  203 -> "Non-Authoritative Information",
+  204 -> "No Content",
+  205 -> "Reset Content",
+  206 -> "Partial Content",
+  300 -> "Multiple Choices",
+  301 -> "Moved Permanently",
+  302 -> "Found",
+  303 -> "See Other",
+  304 -> "Not Modified",
+  307 -> "Temporary Redirect",
+  308 -> "Permanent Redirect",
+  400 -> "Bad Request",
+  401 -> "Unauthorized",
+  403 -> "Forbidden",
+  404 -> "Not Found",
+  405 -> "Method Not Allowed",
+  406 -> "Not Acceptable",
+  408 -> "Request Timeout",
+  409 -> "Conflict",
+  410 -> "Gone",
+  411 -> "Length Required",
+  412 -> "Precondition Failed",
+  413 -> "Content Too Large",
+  415 -> "Unsupported Media Type",
+  416 -> "Range Not Satisfiable",
+  418 -> "I'm a teapot",
+  422 -> "Unprocessable Content",
+  429 -> "Too Many Requests",
+  500 -> "Internal Server Error",
+  501 -> "Not Implemented",
+  502 -> "Bad Gateway",
+  503 -> "Service Unavailable",
+  504 -> "Gateway Timeout",
+  _ -> "HTTP ${status}"
+}
