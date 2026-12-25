@@ -77,7 +77,7 @@ with_doof() {
   wrong=0
   for name in $(ls tests/samples); do
     # These have what doof does not, or does otherwise; see spec/differences.md.
-    case $name in isolated|limits|native|order|posting) continue ;; esac
+    case $name in arrays|isolated|limits|native|order|posting) continue ;; esac
     status=0
     doof run "tests/samples/$name/main.do" -o "$work/doof-$name" >"$work/$name.said" 2>"$work/$name.errors" || status=$?
     { grep -v '^Waiting for project build lock' "$work/$name.said" || true; echo "exit $status"; } >"$work/$name.doof"

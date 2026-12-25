@@ -219,6 +219,14 @@ bool inca_array_pop(inca_array *array, void *value);
 void inca_array_reserve(inca_array *array, int32_t capacity);
 inca_array *inca_array_slice(const inca_array *array, int32_t start, int32_t end);
 inca_array *inca_array_drain(inca_array *array);
+// Keeps the capacity.
+void inca_array_clear(inca_array *array);
+// Adds copies of what `values` holds, which may be the array itself.
+void inca_array_push_all(inca_array *array, const inca_array *values);
+// Takes over the value. An index equal to the length adds it at the end.
+void inca_array_insert(inca_array *array, int32_t index, const void *value, const char *file, int32_t line);
+// Hands the element over to `value`.
+void inca_array_remove(inca_array *array, int32_t index, void *value, const char *file, int32_t line);
 int32_t inca_array_index_of(const inca_array *array, const void *value);
 inca_string *inca_array_text(const inca_array *array);
 inca_array *inca_split(const inca_string *s, const inca_string *separator);
@@ -336,6 +344,8 @@ inca_array *inca_map_keys(const inca_map *map);
 inca_array *inca_map_values(const inca_map *map);
 inca_map *inca_map_clone(const inca_map *map);
 inca_map *inca_map_drain(inca_map *map);
+// Keeps the capacity.
+void inca_map_clear(inca_map *map);
 inca_string *inca_map_text(const inca_map *map);
 // For loops: the key and value in a slot, or NULL for a deleted entry.
 void *inca_map_key(const inca_map *map, int32_t slot);

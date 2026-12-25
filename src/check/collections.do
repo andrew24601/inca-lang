@@ -7,14 +7,14 @@ import { ArrayLiteral, CallExpression, Expression, ObjectLiteral, SourceSpan, St
 import { builtinArguments, check, checkAs, comparable, convert, joined, matchArguments, propertyValue } from "./expressions"
 import { Body } from "./scope"
 import {
-  ArrayFind, ArrayPop, ArrayPush, ArraySort, ArrayValue, AsOptional, Assign, BinaryNode, BlockValue, Clause, Declare, Evaluate, ForArray, ForRange,
+  ArrayFind, ArrayInsert, ArrayPop, ArrayPush, ArrayRemove, ArraySort, ArrayValue, AsOptional, Assign, BinaryNode, BlockValue, Choice, Clause, Declare, Evaluate, ForArray, ForRange,
   If, IndexValue, Leave, Local, LocalValue, MapAction, MapCall, MapValue, Node, NoneValue, RangeValue, RuntimeCall, ScalarLiteral, Step, Update, ValueCall,
 } from "./tree"
 import { Type, arrayOf, functionOf, mapOf, optional, resultOf, setOf, simple, typeName } from "./types"
 
-readonly LOOPS: readonly string[] = ["some", "every", "find", "filter", "map", "forEach", "reduce", "reduceRight"]
-readonly CHANGES_ARRAY: readonly string[] = ["push", "pop", "reserve", "sort", "drainToReadonly", "cloneReadonly"]
-readonly CHANGES_MAP: readonly string[] = ["set", "add", "delete", "drainToReadonly", "cloneReadonly"]
+readonly LOOPS: readonly string[] = ["some", "every", "find", "findIndex", "filter", "map", "forEach", "reduce", "reduceRight"]
+readonly CHANGES_ARRAY: readonly string[] = ["push", "pushAll", "insert", "pop", "removeAt", "clear", "reserve", "sort", "drainToReadonly", "cloneReadonly"]
+readonly CHANGES_MAP: readonly string[] = ["set", "add", "delete", "clear", "drainToReadonly", "cloneReadonly"]
 
 function number(text: string): Node => ScalarLiteral { type_: simple(.Int), text }
 function read(local: Local): Node => LocalValue { type_: local.type_, local }
@@ -34,6 +34,31 @@ export function arrayCall(body: Body, object: Node, name: string, call: CallExpr
     "pop" -> {
       _ := builtinArguments(body, [], [], 0, call, name)
       return ArrayPop { type_: resultOf(element, simple(.String)), array: object }
+    }
+    "pushAll" -> {
+      // It only reads them, so they may be readonly or not.
+      wanted := arrayOf(element, true)
+      value := matchArguments(body, ["values"], call.args, call.span, name)[0] else { return body.bad(call.span, "\"pushAll\" needs an argument for \"values\"") }
+      given := check(body, value, wanted)
+      if given.type_.isUnknown() { return given }
+      if given.type_.kind != .Array || !given.type_.args[0].is_(element) { return body.mismatch(value.span, given.type_, wanted) }
+      return RuntimeCall { type_: nothing, name: "inca_array_push_all", args: [object, given] }
+    }
+    "insert" -> {
+      args := builtinArguments(body, ["index", "value"], [int_, element], 2, call, name)
+      return ArrayInsert { type_: nothing, array: object, index: args[0], value: args[1], line: call.span.start.line }
+    }
+    "removeAt" -> {
+      args := builtinArguments(body, ["index"], [int_], 1, call, name)
+      return ArrayRemove { type_: element, array: object, index: args[0], line: call.span.start.line }
+    }
+    "clear" -> {
+      _ := builtinArguments(body, [], [], 0, call, name)
+      return RuntimeCall { type_: nothing, name: "inca_array_clear", args: [object] }
+    }
+    "last" -> {
+      _ := builtinArguments(body, [], [], 0, call, name)
+      return lastOf(body, object, call)
     }
     "contains" | "indexOf" -> {
       args := builtinArguments(body, ["value"], [element], 1, call, name)
@@ -63,6 +88,22 @@ export function arrayCall(body: Body, object: Node, name: string, call: CallExpr
     }
     _ -> { return body.bad(call.span, "Arrays have no method \"${name}\"") }
   }
+}
+
+function lastOf(body: Body, object: Node, call: CallExpression): Node {
+  array := object.type_
+  int_ := simple(.Int)
+  line := call.span.start.line
+  type_ := optional(array.args[0])
+  source := body.hidden(array)
+  length := RuntimeCall { type_: int_, name: "INCA_LENGTH", args: [read(source)] }
+  at := BinaryNode { type_: int_, operator: "-", left: length, right: number("1"), line }
+  item := IndexValue { type_: array.args[0], object: read(source), index: at, line }
+  value := Choice {
+    type_, clauses: [Clause { value: BinaryNode { type_: simple(.Bool), operator: ">", left: length, right: number("0"), line } }],
+    then_: convert(body, item, type_, call.span), else_: NoneValue { type_ },
+  }
+  return BlockValue { type_, steps: [Declare { local: source, value: object }], value }
 }
 
 function arrayLoop(body: Body, object: Node, name: string, call: CallExpression, expected: Type | none): Node {
@@ -112,10 +153,11 @@ function arrayLoop(body: Body, object: Node, name: string, call: CallExpression,
   steps.push(Declare { local: function_, value: given })
 
   let position: Local | none = none
-  if count == wanted.args.length - 1 && name != "reduceRight" { position = keep(int_, number("0")) }
+  if name == "findIndex" || count == wanted.args.length - 1 && name != "reduceRight" { position = keep(int_, number("0")) }
   case name {
     "some" | "every" -> { result = keep(bool_, ScalarLiteral { type_: bool_, text: if name == "every" then "true" else "false" }) }
     "find" -> { result = keep(optional(element), NoneValue { type_: optional(element) }) }
+    "findIndex" -> { result = keep(int_, number("-1")) }
     "filter" -> { result = keep(array, ArrayValue { type_: array, elements: [] }) }
     "map" -> { result = keep(arrayOf(mapped, array.readonly_), ArrayValue { type_: arrayOf(mapped, array.readonly_), elements: [] }) }
     _ -> { }
@@ -153,6 +195,7 @@ function arrayLoop(body: Body, object: Node, name: string, call: CallExpression,
       found := convert(body, read(item), optional(element), call.span)
       inner.push(If { clauses: [Clause { value: outcome }], then_: [Assign { target: read(result!), value: found }, stop], else_: [] })
     }
+    "findIndex" -> { inner.push(If { clauses: [Clause { value: outcome }], then_: [Assign { target: read(result!), value: read(position!) }, stop], else_: [] }) }
     "some" -> { inner.push(If { clauses: [Clause { value: outcome }], then_: [Assign { target: read(result!), value: ScalarLiteral { type_: bool_, text: "true" } }, stop], else_: [] }) }
     _ -> { inner.push(If { clauses: [Clause { value: outcome }], then_: [], else_: [Assign { target: read(result!), value: ScalarLiteral { type_: bool_, text: "false" } }, stop] }) }
   }
@@ -181,12 +224,13 @@ export function mapCall(body: Body, object: Node, name: string, call: CallExpres
     args := builtinArguments(body, ["key", "value"], [key, type_.args[1]], 2, call, name)
     return MapCall { type_: nothing, action: .Set, map: object, args }
   }
-  if !["keys", "values", "drainToReadonly", "cloneReadonly", "cloneMutable"].contains(name) || name == "keys" && isSet {
+  if !["keys", "values", "clear", "drainToReadonly", "cloneReadonly", "cloneMutable"].contains(name) || name == "keys" && isSet {
     return body.bad(call.span, "${typeName(type_)} has no method \"${name}\"")
   }
   _ := builtinArguments(body, [], [], 0, call, name)
   if name == "keys" && !isSet || name == "values" && isSet { return RuntimeCall { type_: arrayOf(key, false), name: "inca_map_keys", args: [object] } }
   if name == "values" { return RuntimeCall { type_: arrayOf(type_.args[1], false), name: "inca_map_values", args: [object] } }
+  if name == "clear" { return RuntimeCall { type_: nothing, name: "inca_map_clear", args: [object] } }
   if name == "drainToReadonly" { return RuntimeCall { type_: same(true), name: "inca_map_drain", args: [object] } }
   return RuntimeCall { type_: same(name == "cloneReadonly"), name: "inca_map_clone", args: [object] }
 }

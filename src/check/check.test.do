@@ -584,3 +584,22 @@ export function testHints(): none {
   Assert.equal(inMain("a := [1]; b: readonly string[] := a"), "1: Expected readonly string[], got int[]")
   Assert.equal(inMain("x: int | null := 1"), "1: Unknown type \"null\"; write \"none\"")
 }
+
+export function testArrayMethods(): none {
+  for call of ["pushAll([1])", "insert(0, 1)", "removeAt(0)", "clear()"] {
+    name := call.substring(0, call.indexOf("("))
+    Assert.equal(inMain("xs: readonly int[] := [1]; xs.${call}"), "1: \"${name}\" needs a mutable array")
+  }
+  Assert.equal(inMain("m: ReadonlyMap<string, int> := { \"a\": 1 }; m.clear()"), "1: \"clear\" needs a mutable map")
+  Assert.equal(inMain("s: ReadonlySet<int> := [1]; s.clear()"), "1: \"clear\" needs a mutable set")
+  Assert.equal(inMain("xs: readonly int[] := [1]; println(xs.last() ?? xs.findIndex(=> it > 1))"), "")
+  Assert.equal(inMain("xs := [1]; ys: readonly int[] := [2]; xs.pushAll(xs); xs.pushAll(ys)"), "")
+  Assert.equal(inMain("xs := [1]; xs.pushAll([\"a\"])"), "1: Expected int, got string")
+  Assert.equal(inMain("xs := [1]; ys := [\"a\"]; xs.pushAll(ys)"), "1: Expected readonly int[], got string[]")
+  Assert.equal(inMain("xs := [1]; xs.pushAll(2)"), "1: Expected readonly int[], got int")
+  Assert.equal(inMain("xs := [1]; xs.pushAll()"), "1: \"pushAll\" needs an argument for \"values\"")
+  Assert.equal(inMain("xs := [1]; xs.insert(0)"), "1: \"insert\" needs an argument for \"value\"")
+  Assert.equal(inMain("xs := [1]; xs.insert(0, \"a\")"), "1: Expected int, got string")
+  Assert.equal(inMain("xs := [1]; x: int := xs.last()"), "1: Expected int, got int | none")
+  Assert.equal(inMain("xs := [1]; x: string := xs.removeAt(0)"), "1: Expected string, got int")
+}

@@ -74,6 +74,16 @@ static void test_maps(void) {
   int32_t slots = 0;
   for (int32_t i = 0; i < moved->used; i++) slots += inca_map_key(moved, i) != NULL;
   CHECK(slots == count && map->used == 0);
+  // Cleared, it has room for as many again, and finds only what is new.
+  int32_t capacity = moved->capacity;
+  const void *entries = moved->entries;
+  inca_map_clear(moved);
+  CHECK(moved->length == 0 && moved->used == 0 && moved->capacity == capacity && moved->entries == entries);
+  for (int32_t key = 0; key < 512; key++) CHECK(!inca_map_find(moved, &key));
+  for (int32_t key = 0; key < capacity; key++) { int64_t value = key; int32_t k = key; inca_map_put(moved, &k, &value); }
+  CHECK(moved->length == capacity && moved->entries == entries && *(int64_t *)inca_map_find(moved, &(int32_t){7}) == 7);
+  inca_map_clear(map);
+  CHECK(map->length == 0);
   inca_release(map);
   inca_release(copy);
   inca_release(moved);
@@ -251,6 +261,12 @@ static void test_limits(void) {
   array->length = array->capacity = INT32_MAX;
   bool value = true;
   PANICS(inca_array_push(array, &value), "An array cannot have more than 2147483647 elements");
+  inca_array *one = inca_array_of(&inca_element_bool, &value, 1);
+  PANICS(inca_array_push_all(array, one), "An array cannot have more than 2147483647 elements");
+  PANICS(inca_array_insert(array, 0, &value, "f", 1), "An array cannot have more than 2147483647 elements");
+  PANICS(inca_array_insert(one, -1, &value, "f", 1), "Index out of bounds: -1");
+  PANICS(inca_array_remove(one, 1, &value, "f", 1), "Index out of bounds: 1");
+  inca_release(one);
   array->length = array->capacity = 0;
   inca_release(array);
   PANICS(inca_map_new(&inca_element_int, NULL, INT32_MAX), "A map or set cannot have more than 536870912 entries");
@@ -297,6 +313,12 @@ int main(void) {
   CHECK(inca_array_pop(parts, &last) && is(last, ""));
   inca_array *moved = inca_array_drain(parts);
   CHECK(parts->length == 0 && moved->length == 3 && !inca_array_pop(parts, &last));
+  int32_t capacity = moved->capacity;
+  const void *data = moved->data;
+  inca_array_clear(moved);
+  CHECK(moved->length == 0 && moved->capacity == capacity && moved->data == data);
+  inca_array_clear(parts);
+  CHECK(parts->length == 0);
   inca_release(parts);
   inca_release(moved);
   inca_release(copy);

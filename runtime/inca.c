@@ -580,11 +580,18 @@ inca_array *inca_array_of(const inca_element *element, const void *values, int32
   return array;
 }
 
+// At least doubles the capacity when it is used up, so that adding one by one,
+// or a few at a time, does not copy the array each time.
+static void make_room(inca_array *array, int32_t count) {
+  if (count <= array->capacity - array->length) return;
+  if (count > INT32_MAX - array->length) inca_panic("<runtime>", 0, "An array cannot have more than 2147483647 elements");
+  int32_t needed = array->length + count;
+  int32_t grown = array->capacity < 4 ? 4 : array->capacity > INT32_MAX / 2 ? INT32_MAX : array->capacity * 2;
+  inca_array_reserve(array, needed > grown ? needed : grown);
+}
+
 void inca_array_push(inca_array *array, const void *value) {
-  if (array->length == array->capacity) {
-    if (array->length == INT32_MAX) inca_panic("<runtime>", 0, "An array cannot have more than 2147483647 elements");
-    inca_array_reserve(array, array->capacity < 4 ? 4 : array->capacity > INT32_MAX / 2 ? INT32_MAX : array->capacity * 2);
-  }
+  make_room(array, 1);
   memcpy((char *)array->data + (size_t)array->length * array->element->size, value, array->element->size);
   array->length++;
 }
@@ -617,6 +624,55 @@ inca_array *inca_array_drain(inca_array *array) {
   array->data = NULL;
   array->length = array->capacity = 0;
   return result;
+}
+
+void inca_array_clear(inca_array *array) {
+  if (!array->element->release) { array->length = 0; return; }
+  // A destructor may use the array, or drop the last reference to it. So it is
+  // empty before the first one runs, and what they add to it stays.
+  inca_retain(array);
+  inca_array *old = inca_array_drain(array);
+  for (int32_t i = 0; i < old->length; i++) old->element->release((char *)old->data + (size_t)i * old->element->size);
+  old->length = 0;
+  if (!array->data) {
+    array->data = old->data;
+    array->capacity = old->capacity;
+    old->data = NULL;
+  }
+  inca_release(old);
+  inca_release(array);
+}
+
+void inca_array_push_all(inca_array *array, const inca_array *values) {
+  int32_t count = values->length;
+  if (count == 0) return;
+  make_room(array, count);
+  size_t size = array->element->size;
+  char *added = (char *)array->data + (size_t)array->length * size;
+  // Read only now, as making room may have moved it.
+  memcpy(added, values->data, (size_t)count * size);
+  if (array->element->retain) {
+    for (int32_t i = 0; i < count; i++) array->element->retain(added + (size_t)i * size);
+  }
+  array->length += count;
+}
+
+void inca_array_insert(inca_array *array, int32_t index, const void *value, const char *file, int32_t line) {
+  if (index < 0 || index > array->length) inca_panic_index(index, file, line);
+  make_room(array, 1);
+  size_t size = array->element->size;
+  char *place = (char *)array->data + (size_t)index * size;
+  memmove(place + size, place, (size_t)(array->length - index) * size);
+  memcpy(place, value, size);
+  array->length++;
+}
+
+void inca_array_remove(inca_array *array, int32_t index, void *value, const char *file, int32_t line) {
+  size_t size = array->element->size;
+  char *place = inca_at(array, size, index, file, line);
+  memcpy(value, place, size);
+  array->length--;
+  memmove(place, place + size, (size_t)(array->length - index) * size);
 }
 
 int32_t inca_array_index_of(const inca_array *array, const void *value) {
@@ -975,14 +1031,19 @@ static uint64_t *entry_hash(char *entry) { return (uint64_t *)(void *)entry; }
 static char *entry_key(char *entry) { return entry + 8; }
 static char *entry_value(const inca_map *map, char *entry) { return entry + 8 + padded(map->key->size); }
 
-static void drop_map(void *object) {
-  inca_map *map = object;
+static void release_entries(inca_map *map) {
+  if (!map->key->release && !(map->value && map->value->release)) return;
   for (int32_t i = 0; i < map->used; i++) {
     char *entry = entry_at(map, i);
     if (!*entry_hash(entry)) continue;
     if (map->key->release) map->key->release(entry_key(entry));
     if (map->value && map->value->release) map->value->release(entry_value(map, entry));
   }
+}
+
+static void drop_map(void *object) {
+  inca_map *map = object;
+  release_entries(map);
   free(map->entries);
   free(map->index);
 }
@@ -1146,6 +1207,25 @@ inca_map *inca_map_drain(inca_map *map) {
   map->index = NULL;
   map->length = map->used = map->capacity = 0;
   return result;
+}
+
+void inca_map_clear(inca_map *map) {
+  if (!map->used) return;
+  // As for an array, destructors find it empty, and what they add stays.
+  inca_retain(map);
+  inca_map *old = inca_map_drain(map);
+  release_entries(old);
+  old->length = old->used = 0;
+  if (!map->entries) {
+    map->entries = old->entries;
+    map->index = old->index;
+    map->capacity = old->capacity;
+    memset(map->index, 0, (size_t)map->capacity * 2 * sizeof(int32_t));
+    old->entries = NULL;
+    old->index = NULL;
+  }
+  inca_release(old);
+  inca_release(map);
 }
 
 static inca_string *append_bytes(inca_string *target, const char *bytes) {

@@ -41,6 +41,8 @@ export class ProgramCall { type_: Type; key: string; receiver: Node | none; args
 export class RuntimeCall { type_: Type; name: string; args: Node[]; located: bool = false; line: int = 0 }
 export class ArrayPush { type_: Type; array: Node; value: Node }
 export class ArrayPop { type_: Type; array: Node }
+export class ArrayInsert { type_: Type; array: Node; index: Node; value: Node; line: int }
+export class ArrayRemove { type_: Type; array: Node; index: Node; line: int }
 // `Kind.fromName(...)` and `Kind.fromValue(...)`.
 export class EnumLookup { type_: Type; what: string; value: Node }
 // `Kind.values()`, in the order they are declared.
@@ -106,7 +108,7 @@ export class ArraySort { type_: Type; array: Node; compare: Node }
 
 export type Node =
   ScalarLiteral | TextLiteral | NoneValue | EnumValue | LocalValue | ThisValue | GlobalValue | FieldValue | IndexValue |
-  PayloadValue | RangeValue | RangeBound | ProgramCall | RuntimeCall | ArrayPush | ArrayPop | EnumLookup | EnumValues | ArrayFind | PanicCall | CatchPanic |
+  PayloadValue | RangeValue | RangeBound | ProgramCall | RuntimeCall | ArrayPush | ArrayPop | ArrayInsert | ArrayRemove | EnumLookup | EnumValues | ArrayFind | PanicCall | CatchPanic |
   Construct | MakeResult | ArrayValue | Convert | ToText | JoinText | UnaryNode | BinaryNode | Equality | IsAbsent |
   ShortCircuit | Choice | CaseValue | Unwrap | Coalesce | Chain | AsOptional | Recast |
   Widen | NumberFits | MakeWeak | ReadWeak | BlockValue | YieldBlock | LambdaNode | ValueCall | MapValue | MapCall | ArraySort

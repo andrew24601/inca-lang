@@ -15,6 +15,12 @@
 - An arm of a `case` that can never run is an error, such as a second `1 ->`, or
   one after `_`. So is an empty range, such as `5..1`.
 
+### New
+
+- Arrays have `pushAll`, `insert`, `removeAt`, `clear`, `findIndex` and `last`; see
+  [spec/differences.md](spec/differences.md). Maps and sets have `clear` too.
+  Doof does not have them.
+
 ### Fixed
 
 - A `case` with several patterns that hold strings or structs, or values of a

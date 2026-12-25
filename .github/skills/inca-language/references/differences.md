@@ -48,6 +48,10 @@ not listed behaves as in Doof.
   that instantiates it.
 - Mixed elements do not infer a union: `xs: (int | string)[] := [1, "a"]`.
 - Looping over a mutable collection visits the elements it had when the loop began.
+- Arrays also have `pushAll(values)`, `insert(index, value)`, `removeAt(index): T`,
+  `clear()` (keeps the capacity), `findIndex(predicate): int` (-1 if none) and
+  `last(): T | none`. A bad index panics; `insert` allows one equal to the
+  length. Mutable maps and sets have `clear()` too. Doof has none of these.
 - `value := result else error { }` binds `error` as `E | none` when the success
   type can itself be `none`.
 - `implements` is required: a class with the right members is not an interface

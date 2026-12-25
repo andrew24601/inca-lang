@@ -227,6 +227,21 @@ type is generated only if the program uses it, in C files of its own.
   `xs: (int | string)[] := [1, "a"]` needs its annotation.
 - Looping over a mutable array, map or set visits the elements it had when the
   loop began.
+- Arrays have methods that doof does not. The first four need a mutable
+  array.
+  - `pushAll(values)` adds every element of another array, `readonly` or not, at
+    the end. `items.pushAll(items)` doubles the array.
+  - `insert(index, value)` moves the elements from `index` on up by one. An index
+    equal to the length adds at the end; any other outside the array is a panic.
+  - `removeAt(index)` returns the element it takes out, and moves later ones
+    down. An index outside the array is a panic, as for `items[index]`.
+  - `clear()` takes out all elements, and keeps the capacity for new ones. Every
+    holder of the array sees it empty, unlike after `items = []`.
+  - `findIndex(predicate)` is the index of the first element that matches, or -1.
+    The predicate is as for `find`.
+  - `last()` is the last element, or `none` if there is none. In an array of
+    `T | none`, a last element that is `none` looks the same.
+- Mutable maps and sets also have `clear()`, which does as for arrays.
 
 - `catchPanic` works as in doof, but objects held by the calls that a panic
   abandons are never freed, and their destructors do not run. So a panic is for

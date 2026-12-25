@@ -9,7 +9,7 @@ import { SourceSpan } from "../syntax/ast"
 import { SEPARATOR } from "./program"
 import {
   CheckedDefault, CheckedModule, Clause, Construct, Declare, LambdaNode, Node, PatternTest, ProgramCall, Step,
-  ArrayFind, ArrayPop, ArrayPush, ArraySort, ArrayValue, AsOptional, Assign, BinaryNode, BlockValue, YieldBlock, Yield, CaseStep, CaseValue, CatchPanic, Chain,
+  ArrayFind, ArrayInsert, ArrayPop, ArrayPush, ArrayRemove, ArraySort, ArrayValue, AsOptional, Assign, BinaryNode, BlockValue, YieldBlock, Yield, CaseStep, CaseValue, CatchPanic, Chain,
   Choice, Coalesce, Convert, EnumLookup, EnumValue, EnumValues, Equality, Evaluate, FieldValue, ForArray, ForMap, ForRange, GlobalValue, Group, Guard,
   If, IndexValue, IsAbsent, JoinText, Leave, LocalValue, MakeResult, MakeWeak, MapCall, MapValue, NoneValue, NumberFits, PanicCall,
   PayloadValue, RangeBound, RangeValue, ReadWeak, Recast, Return, RuntimeCall, ScalarLiteral, ShortCircuit, TextLiteral, ThisValue, ToText,
@@ -157,6 +157,8 @@ class Collector {
       n: RuntimeCall -> { nodes(n.args) }
       n: ArrayPush -> { node(n.array); node(n.value) }
       n: ArrayPop -> { node(n.array) }
+      n: ArrayInsert -> { node(n.array); node(n.index); node(n.value) }
+      n: ArrayRemove -> { node(n.array); node(n.index) }
       n: EnumLookup -> { node(n.value) }
       n: ArrayFind -> { node(n.array); node(n.value) }
       n: CatchPanic -> { node(n.callback) }

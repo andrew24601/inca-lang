@@ -9,7 +9,7 @@
 // - A scope releases what it still owns at its end and on every way out.
 
 import {
- ArrayFind, CatchPanic, ArrayPop, ArrayPush, ArrayValue, AsOptional, Assign, BinaryNode, CaseStep, CaseValue, Chain, CheckedDefault,
+ ArrayFind, CatchPanic, ArrayInsert, ArrayPop, ArrayPush, ArrayRemove, ArrayValue, AsOptional, Assign, BinaryNode, CaseStep, CaseValue, Chain, CheckedDefault,
   CheckedFunction, CheckedGlobal, Choice, Clause, Coalesce, Construct, Convert, Declare, EnumLookup, EnumValue, EnumValues, Equality, Evaluate,
   FieldValue, ForArray, ForRange, GlobalValue, Group, Guard, If, IndexValue, IsAbsent, JoinText, Leave, Local, LocalValue,
   MakeResult, Node, NoneValue, PanicCall, PatternTest, PayloadValue, ProgramCall, RangeBound, RangeValue, Return, RuntimeCall,
@@ -312,6 +312,22 @@ export class BodyEmitter {
         write("${declare(type_, name)};")
         write("${name}.ok = inca_array_pop(${array.code}, &${name}.value);")
         write("if (!${name}.ok) ${name}.error = ${support.literal("Attempted to pop from empty array")};")
+        own(type_, name)
+        return Value { type_, code: name, temp: name }
+      }
+      n: ArrayInsert -> {
+        values := operands([(): Value => emit(n.array), (): Value => emit(n.index), (): Value => emit(n.value)])
+        item := take(values[2])
+        name := fresh("t")
+        write("${declare(n.value.type_, name)} = ${item};")
+        write("inca_array_insert(${values[0].code}, ${values[1].code}, &${name}, INCA_FILE, ${n.line});")
+        return nothing(type_)
+      }
+      n: ArrayRemove -> {
+        values := pair(n.array, n.index)
+        name := fresh("t")
+        write("${declare(type_, name)};")
+        write("inca_array_remove(${values[0].code}, ${values[1].code}, &${name}, INCA_FILE, ${n.line});")
         own(type_, name)
         return Value { type_, code: name, temp: name }
       }
