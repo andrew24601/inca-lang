@@ -181,12 +181,14 @@ export function mapCall(body: Body, object: Node, name: string, call: CallExpres
     args := builtinArguments(body, ["key", "value"], [key, type_.args[1]], 2, call, name)
     return MapCall { type_: nothing, action: .Set, map: object, args }
   }
+  if !["keys", "values", "drainToReadonly", "cloneReadonly", "cloneMutable"].contains(name) || name == "keys" && isSet {
+    return body.bad(call.span, "${typeName(type_)} has no method \"${name}\"")
+  }
   _ := builtinArguments(body, [], [], 0, call, name)
   if name == "keys" && !isSet || name == "values" && isSet { return RuntimeCall { type_: arrayOf(key, false), name: "inca_map_keys", args: [object] } }
   if name == "values" { return RuntimeCall { type_: arrayOf(type_.args[1], false), name: "inca_map_values", args: [object] } }
   if name == "drainToReadonly" { return RuntimeCall { type_: same(true), name: "inca_map_drain", args: [object] } }
-  if name == "cloneReadonly" || name == "cloneMutable" { return RuntimeCall { type_: same(name == "cloneReadonly"), name: "inca_map_clone", args: [object] } }
-  return body.bad(call.span, "${typeName(type_)} has no method \"${name}\"")
+  return RuntimeCall { type_: same(name == "cloneReadonly"), name: "inca_map_clone", args: [object] }
 }
 
 class Items { type_: Type; nodes: Node[] }

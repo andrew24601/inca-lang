@@ -1,0 +1,29 @@
+make a
+1
+make a
+make b
+make c
+2
+make a
+make b
+make c
+3
+none
+zero
+one or two
+one or two
+three
+other
+2
+one
+more
+more
+four
+e
+a
+b
+b
+c
+d
+2 second first
+exit 0

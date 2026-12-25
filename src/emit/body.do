@@ -17,7 +17,7 @@ import {
   ForMap, LambdaNode, MakeWeak, MapCall, MapValue, NumberFits, ReadWeak, Recast, ValueCall, Widen,
 } from "../check/tree"
 import { isCompileTime } from "../check/initializers"
-import { Type, isValueIn, isTuple } from "../check/types"
+import { Type, isValueIn, isTuple, simple } from "../check/types"
 import { ValueType, runtimePointer } from "../facts/declarations"
 import { declarator, prototype, valueSpelling } from "./header"
 import { fieldName, globalName, helperName } from "./names"
@@ -431,6 +431,10 @@ export class BodyEmitter {
       }
       n: Convert -> {
         value := emit(n.value)
+        // C leaves a number that does not fit undefined.
+        if type_.isInteger() && !n.value.type_.isInteger() && n.value.type_.isNumeric() {
+          return Value { type_, code: "inca_double_to_${type_.kind.name.toLowerCase()}(${value.code})", risk: value.risk }
+        }
         return Value { type_, code: "((${spell(type_)})${value.code})", risk: value.risk }
       }
       n: ToText -> {
@@ -448,7 +452,7 @@ export class BodyEmitter {
       }
       n: UnaryNode -> {
         value := emit(n.operand)
-        return Value { type_, code: "(${n.operator}${value.code})", risk: value.risk }
+        return Value { type_, code: "(${n.operator}${if value.code.startsWith("-") then " " else ""}${value.code})", risk: value.risk }
       }
       n: BinaryNode -> {
         values := pair(n.left, n.right)
@@ -694,18 +698,20 @@ export class BodyEmitter {
   }
 
   // A scalar whose temporaries are already released.
-  private settled(node: Node): string {
+  private settled(node: Node): string => settledAs(node.type_, (): string => emit(node).code)
+
+  private settledAs(type_: Type, make: (): string): string {
     let code = ""
     let name = ""
     block := capture((): none => {
-      code = emit(node).code
+      code = make()
       if scopes[scopes.length - 1].length > 0 && !dead {
         name = fresh("t")
         write("${name} = ${code};")
       }
     })
     if name != "" {
-      write("${declare(node.type_, name)};")
+      write("${declare(type_, name)};")
       write("{")
       writeAll(block)
       write("}")
@@ -730,7 +736,14 @@ export class BodyEmitter {
         // The checker proved that some arm matches, so the last one needs no test.
         last := index == tests.length - 1 || tests[index].some((test): bool => test.kind == .Any)
         let condition = ""
-        if !last { for test of tests[index] { condition += (if condition == "" then "" else " || ") + matches(test, type_, subject.code) } }
+        // An earlier arm jumps past this, so it must leave nothing to release.
+        if !last {
+          condition = settledAs(simple(.Bool), (): string => {
+            let any = ""
+            for test of tests[index] { any += (if any == "" then "" else " || ") + matches(test, type_, subject.code) }
+            return any
+          })
+        }
         block := capture((): none => {
           if binding := bindings[index] && binding.name != "_" { bind(binding, payloadPlace(tests[index][0], type_, subject.code)) }
           body(index)

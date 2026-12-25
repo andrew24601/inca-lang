@@ -3,7 +3,7 @@
 import { SourceSpan, TypeAnnotation } from "../syntax/ast"
 import { Bindings, ClassInfo, Module, Program } from "./program"
 import { Local, Node, ScalarLiteral, Yield } from "./tree"
-import { Type, simple, typeName } from "./types"
+import { presentType, Type, simple, typeName } from "./types"
 
 export class LoopScope {
   id: int
@@ -109,5 +109,12 @@ export class Body {
   }
 
   mismatch(span: SourceSpan, actual: Type, expected: Type): Node =>
-    bad(span, "Expected ${typeName(expected)}, got ${typeName(actual)}${program.undeclared(actual, expected)}")
+    bad(span, "Expected ${typeName(expected)}, got ${typeName(actual)}${program.undeclared(actual, expected)}${copied(actual, presentType(expected))}")
+}
+
+// What to add to an error if a copy of the collection would do.
+function copied(actual: Type, expected: Type): string {
+  if !expected.isCollection() || actual.kind != expected.kind || actual.readonly_ == expected.readonly_ { return "" }
+  for index of 0..<actual.args.length { if !actual.args[index].is_(expected.args[index]) { return "" } }
+  return "; use \".${if expected.readonly_ then "cloneReadonly" else "cloneMutable"}()\""
 }

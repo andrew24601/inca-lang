@@ -5,10 +5,10 @@ import {
   ObjectLiteral, SourceSpan, TupleLiteral, TypeAnnotation, UnionType, WeakType,
 } from "../syntax/ast"
 import { assignable, check, checkAs, convert, matchArguments, memberOf, programCall, sameConstant } from "./expressions"
-import { AliasInfo, Bindings, ClassInfo, FunctionInfo, Module, callerFields, isCaller } from "./program"
+import { AliasInfo, Bindings, ClassInfo, FunctionInfo, InterfaceInfo, Module, callerFields, isCaller } from "./program"
 import { Body } from "./scope"
 import { BlockValue, Construct, Declare, LocalValue, Node, ProgramCall, ScalarLiteral, SetField, Step, TextLiteral } from "./tree"
-import { Type, hasUnknown, isTuple, presentType, simple, typeName, unionOf } from "./types"
+import { counted, Type, hasUnknown, isTuple, presentType, simple, typeName, unionOf } from "./types"
 
 export class Inference {
   body: Body
@@ -85,6 +85,15 @@ export class Inference {
           instance := instanceOf(body, actual, template) else { return }
           args = instance.args
         }
+        template: InterfaceInfo -> {
+          // Not what a class implements: that would need to be a question too.
+          instance := body.program.interfaces.get(presentType(actual).key) else { return }
+          if instance.declaration != template.declaration { return }
+          for name of template.declaration.typeParams {
+            bound := instance.bindings.get(name) else { return }
+            args.push(bound)
+          }
+        }
         alias: AliasInfo -> {
           inner := Inference { body, module: alias.module, names: alias.declaration.typeParams, found: {} }
           inner.match(alias.declaration.type_, actual)
@@ -143,7 +152,7 @@ function inferValues(inference: Inference, annotations: (TypeAnnotation | none)[
 }
 
 function explicitArguments(body: Body, name: string, wanted: int, given: TypeAnnotation[], span: SourceSpan): Type[] | none {
-  if given.length != wanted { body.error(span, "\"${name}\" takes ${wanted} type arguments, got ${given.length}"); return none }
+  if given.length != wanted { body.error(span, "\"${name}\" takes ${counted(wanted, "type argument")}, got ${given.length}"); return none }
   args := given.map<Type>((argument): Type => body.resolve(argument))
   return if args.some(=> it.isUnknown()) then none else args
 }

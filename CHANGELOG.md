@@ -1,5 +1,50 @@
 # Changes
 
+## Not released
+
+### Changes that can break programs
+
+- Escapes that do not exist, such as `"\q"`, are errors; the backslash used to be
+  dropped. So are `float` and `double` literals that are out of range, types with
+  the name of a built-in one, and an enum variant that would need a value beyond
+  the greatest `int`.
+- `++` and `--` are errors. `++x` did nothing, and `x++` added the next line.
+  `- -1` needs its space.
+- A function that ends in `=> value` must state its return type, unless the value
+  is a call. The value used to be dropped.
+- An arm of a `case` that can never run is an error, such as a second `1 ->`, or
+  one after `_`. So is an empty range, such as `5..1`.
+
+### Fixed
+
+- A `case` with several patterns that hold strings or structs, or values of a
+  union, could release memory it had not made, and crash.
+- `- -1` no longer fails in the C compiler, and `-9223372036854775808L` is a
+  literal.
+- `int(x)`, `long(x)` and `byte(x)` of a NaN or a number that does not fit were
+  undefined in C. They now give 0 or the nearest number that fits; see
+  [spec/differences.md](spec/differences.md).
+- An array that grew beyond 1,073,741,824 elements wrote outside its memory.
+  Strings, arrays, maps and sets that become too long are now a panic.
+- `repeat`, `padStart` and `padEnd` make their result in one step.
+- Clang no longer warns about generated C, as for a constant that overflows.
+- A value whose type is a generic interface tells a generic function its type
+  arguments.
+- One mistake in the syntax of a statement with braces gives one error, not one
+  for each line in them. So does a type that a generic function does not accept.
+- Errors about a mutable collection where a `readonly` one is needed, or the
+  reverse, name the method that copies it.
+- An import that does not fit its C function is always reported at the import.
+- `Instant.parse` fails for a time that an `Instant` cannot hold, before 1677 or
+  after 2262. It used to give a wrong one.
+- `inca package` refuses the names `.` and `..`, and an entry in `doof.json` that
+  is a directory is said to be one.
+- JSON that is not a single character where a `char` is expected is said to be so.
+- An unknown method of a map or set is reported once, and as that.
+- The message of a panic is no longer cut off at a zero character.
+- `inca help`, `--help` and `-h` exit with 0, an unknown command is named, and an
+  empty value for an option is refused.
+
 ## 0.0.2
 
 ### Changes that can break programs

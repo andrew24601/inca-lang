@@ -1,7 +1,7 @@
 // Statement checking, and the entry point that checks a whole program.
 
 import {
-  AssignmentExpression, Block, BoolLiteral, BreakStatement, CaseStatement, ConstDeclaration, ContinueStatement, Expression,
+  AssignmentExpression, Block, BoolLiteral, BreakStatement, CallExpression, CaseStatement, ConstDeclaration, ContinueStatement, Expression,
   ExpressionStatement, ForOfStatement, ForStatement, IfStatement, ImmutableBinding, IndexExpression,
   LetDeclaration, MemberExpression, ReadonlyDeclaration, ReturnStatement, SourceSpan, Statement, TryStatement,
   TypeAnnotation, WhileStatement, Identifier, ArrayLiteral, DestructuringStatement, FunctionDeclaration, LambdaExpression, NamedType,
@@ -22,7 +22,7 @@ import {
   Declare, Evaluate, FieldValue, ForArray, ForRange, GlobalValue, Group, Guard, If, IndexValue, Leave, Local, LocalValue,
   IsAbsent, MakeResult, Node, NoneValue, PayloadValue, Return, Step, ToText, Update, While, Yield,
 } from "./tree"
-import { Type, arrayOf, frozen, hasUnknown, isMixed, mapOf, optional, presentType, setOf, simple, typeName } from "./types"
+import { Kind, Type, aType, arrayOf, frozen, hasUnknown, isMixed, mapOf, optional, presentType, setOf, simple, typeName } from "./types"
 
 export function checkProgram(program: Program): CheckedModule[] {
   session := Session { program, isCurrent: (unit) => false }
@@ -111,7 +111,10 @@ export class Session {
         if dependsOnClasses(program, function_) { closed.push(function_); known.set(function_.key, classList(function_)) }
         add(Unit { key: function_.key, file }, (reused) => {
           checked := CheckedModule { path: function_.key, file, instance: true, native_: function_.declaration.native_, reused, unit: Unit { key: function_.key, file } }
-          within(program, checked, (): none => { if !reused { checkFunction(program, function_, checked) } })
+          within(program, checked, (): none => {
+            declared := function_.declaration
+            if !reused && program.fits(declared.typeParams, declared.typeParamConstraints, function_.bindings, function_.module) { checkFunction(program, function_, checked) }
+          })
           return checked
         })
       }
@@ -215,6 +218,7 @@ function checkClass(program: Program, class_: ClassInfo, checked: CheckedModule)
   checked.fieldDefaults.set(class_.type_.key, defaults)
   for global of class_.statics { checkGlobal(program, global, checked) }
   if checked.reused { return }
+  if class_.args.length > 0 && !program.fits(class_.declaration.typeParams, class_.declaration.typeParamConstraints, class_.bindings, module) { return }
   for method of class_.methods { if !method.generic { checkFunction(program, method, checked) } }
   if block := program.destructor_(class_) {
     if class_.type_.kind == .Struct { program.error(module, block.span, "A struct cannot have a destructor") }
@@ -260,6 +264,11 @@ function checkFunction(program: Program, function_: FunctionInfo, checked: Check
     expression: Expression -> {
       if function_.result.kind == .None {
         value := check(body, expression)
+        // A call may be made for its effect, but anything else is meant as the result.
+        isCall := case expression { _: CallExpression -> true, _ -> false }
+        if declaration.returnType == none && !isCall && ![Kind.None, Kind.Never, Kind.Unknown].contains(value.type_.kind) {
+          body.error(expression.span, "\"${declaration.name}\" gives ${aType(value.type_)}, but does not state its return type")
+        }
         rejectUnusedResult(body, value, expression.span)
         steps.push(Evaluate { value })
       } else { steps.push(Return { value: checkAs(body, expression, function_.result) }) }
@@ -383,7 +392,7 @@ function checkReturn(body: Body, given: Expression | none, span: SourceSpan, ste
     steps.push(Return { value })
     return
   }
-  if expected.kind != .None { body.error(span, "Expected a ${typeName(expected)} to return") }
+  if expected.kind != .None { body.error(span, "Expected ${aType(expected)} to return") }
   steps.push(Return { value: none })
 }
 
@@ -645,7 +654,7 @@ function checkCase(body: Body, case_: CaseStatement, steps: Step[]): bool {
   let completes = false
   for arm of case_.arms {
     body.open()
-    matched := patterns.arm(arm.patterns)
+    matched := patterns.arm(arm.patterns, arm.span)
     let inner: Step[] = []
     case arm.body {
       block: Block -> { if checkBlock(body, block, inner) { completes = true } }

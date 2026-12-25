@@ -144,6 +144,10 @@ export struct LexerDiagnostic {
   readonly column: int
 }
 
+// What may follow a backslash. The characters of a string are bytes, so one
+// beyond ASCII is written as itself.
+readonly ESCAPES = "ntr0\\\"'`$"
+
 function decodeEscapeCharacter(escaped: char): string {
   if escaped == 'n' { return "\n" }
   if escaped == 't' { return "\t" }
@@ -687,8 +691,7 @@ export class Lexer {
       }
       if peek() == '\\' {
         needsDecode = true
-        advance()
-        if pos < source.length { advance() }
+        skipEscape()
       } else {
         advance()
       }
@@ -702,6 +705,21 @@ export class Lexer {
     let valueEnd = pos
     if closed { valueEnd = pos - 1 }
     addToken(TokenType.StringLiteral, start, pos - start, contentStart, valueEnd - contentStart, needsDecode, tokenLine, tokenColumn)
+  }
+
+  // Moves past a backslash and what it escapes.
+  private skipEscape(): none {
+    escapeLine := line
+    escapeColumn := column
+    advance()
+    if pos >= source.length { return }
+    start := pos
+    escaped := peek()
+    width := utf8SequenceLength(escaped)
+    while pos < source.length && pos < start + width { advance() }
+    // A line that ends with a backslash goes on with a line break.
+    if ESCAPES.contains(string(escaped)) || int(escaped) < 32 { return }
+    diagnostic("\"\\${source.substring(start, pos)}\" is not an escape; write \"\\\\\" for a backslash", escapeLine, escapeColumn)
   }
 
   private readTemplateContinuation(): none {
@@ -725,8 +743,7 @@ export class Lexer {
       }
       if peek() == '\\' {
         needsDecode = true
-        advance()
-        if pos < source.length { advance() }
+        skipEscape()
       } else {
         advance()
       }
@@ -752,8 +769,7 @@ export class Lexer {
     let needsDecode = false
     if peek() == '\\' {
       needsDecode = true
-      advance()
-      if pos < source.length { advance() }
+      skipEscape()
     } else if peek() == '\'' && peek(1) != '\'' {
       diagnostic("A character literal needs a character", tokenLine, tokenColumn)
     } else if pos < source.length {

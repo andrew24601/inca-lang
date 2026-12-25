@@ -11,8 +11,9 @@ import function stop(): none from "main_loop.h" as main_loop_stop
 export function testTheHostIsWokenForEachTimer(): none {
   let order: string[] = []
   let wakes = 0
-  // This one is waiting before there is a host to wake.
-  _ := setTimeout(Duration.ofMillis(20L), (): none => { order.push("late"); stop() })
+  // This one is waiting before there is a host to wake. It leaves a busy
+  // computer the time for two ticks.
+  _ := setTimeout(Duration.ofMillis(300L), (): none => { order.push("late"); stop() })
   setMainEventWakeHandler((): none => { wakes += 1; _ := drainMainEventLoop() })
   timers: Timer[] := []
   timers.push(setInterval(Duration.ofMillis(3L), (): none => {

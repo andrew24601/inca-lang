@@ -112,6 +112,18 @@ export function testStringEscapeDecodingPreservesUnicodeBytes(): none {
   Assert.equal(tokenValue(tokens[0], source), accent + "\r\n" + face)
 }
 
+export function testUnknownEscapes(): none {
+  for source of ["\"\\q\"", "\"\\u{41}\"", "'\\x'", "\"\\é\"", "\"${"\$"}{1} \\e\"", "`\\/`"] {
+    lexer := Lexer { source }
+    _ := lexer.tokenize()
+    Assert.equal(lexer.diagnostics.length, 1)
+    Assert.stringContains(lexer.diagnostics[0].message, "is not an escape; write \"\\\\\" for a backslash")
+  }
+  lexer := Lexer { source: "\"\\n\\t\\r\\0\\\\\\\"\\'\\`\\$ \\\n\"" }
+  _ := lexer.tokenize()
+  Assert.equal(lexer.diagnostics.length, 0)
+}
+
 export function testStringEscapeDecodingPreservesEmbeddedNul(): none {
   source := "\"a\\07\""
   tokens := Lexer { source }.tokenize()

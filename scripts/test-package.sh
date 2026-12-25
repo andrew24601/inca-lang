@@ -44,6 +44,9 @@ mv "$work/tool/dist" "$work/elsewhere"
 
 # What the last package left behind goes, and nothing else does.
 package || fail "a second time"
+cp doof.json kept.json; echo '{ "name": "..", "build": { "entry": "src/main.do" } }' >doof.json
+refuses "a name that is a directory" '".." in doof.json cannot name a program'
+mv kept.json doof.json
 echo mine >dist/data/mine.txt; rm data/old.txt
 package src || fail "from within the project"
 [ ! -e dist/data/old.txt ] && [ -e dist/data/mine.txt ] && [ -e dist/data/deep/word.txt ] || fail "what is left in dist"

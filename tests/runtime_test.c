@@ -10,6 +10,8 @@ INCA_LITERAL(ell, 4, "ell");
 INCA_LITERAL(comma, 2, ",");
 INCA_LITERAL(list, 6, "a,b,,");
 INCA_LITERAL(empty, 1, "");
+// Only their lengths are looked at.
+static inca_string longest = {.length = INT32_MAX, .capacity = INT32_MAX};
 
 typedef struct node { inca_object object; struct node *next; } node;
 static void drop_node(void *p) { inca_release(((node *)p)->next); }
@@ -232,6 +234,28 @@ static void test_fits(void) {
   CHECK(!inca_double_fits(0.0 / 0.0, 'i') && !inca_double_fits(0.1, 'f'));
 }
 
+// Whether running `statement` panics with this message.
+#define PANICS(statement, expected) do { \
+    inca_catcher catcher; \
+    if (INCA_CATCH(&catcher)) { statement; printf("line %d: no panic\n", __LINE__); exit(1); } \
+    CHECK(is(catcher.message, expected)); \
+  } while (0)
+
+// Comes after the check for leaks, which a caught panic makes useless.
+static void test_limits(void) {
+  const char *text = "A string cannot be longer than 2147483647 bytes";
+  PANICS(inca_append(INCA_TEXT(comma), &longest), text);
+  PANICS(inca_concat(2, (const inca_string *const[]){&longest, INCA_TEXT(comma)}), text);
+  PANICS(inca_repeat(INCA_TEXT(ell), INT32_MAX, "", 0), text);
+  inca_array *array = inca_array_new(&inca_element_bool, 0);
+  array->length = array->capacity = INT32_MAX;
+  bool value = true;
+  PANICS(inca_array_push(array, &value), "An array cannot have more than 2147483647 elements");
+  array->length = array->capacity = 0;
+  inca_release(array);
+  PANICS(inca_map_new(&inca_element_int, NULL, INT32_MAX), "A map or set cannot have more than 536870912 entries");
+}
+
 int main(void) {
   test_sort();
   test_maps();
@@ -293,6 +317,7 @@ int main(void) {
   CHECK(completed == 40 && received == 4000);
   setenv("INCA_CHECK_LEAKS", "1", 1);
   CHECK(inca_finish(0) == 0);
+  test_limits();
   puts("runtime ok");
   return 0;
 }

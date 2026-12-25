@@ -135,7 +135,7 @@ export function testLambdas(): none {
 export function testGenerics(): none {
   Assert.equal(errors("function f<T>(): int => 1\nfunction main(): none { println(f()) }"), "2: Cannot tell the type arguments of \"f\"; write them as f<...>(...)")
   Assert.equal(errors("function f<T: int | long>(x: T): T => x\nfunction main(): none { println(f(1.5)) }"), "2: double cannot be T, which must be int | long")
-  Assert.equal(errors("class A<T> { x: T }\nfunction main(): none { a: A := A<int>(1) }"), "2: \"A\" takes 1 type arguments, got 0")
+  Assert.equal(errors("class A<T> { x: T }\nfunction main(): none { a: A := A<int>(1) }"), "2: \"A\" takes 1 type argument, got 0")
 }
 
 export function testCollectionKeysAndWeak(): none {
@@ -481,4 +481,106 @@ export function testAFileThatChangesDuringTheBuildIsAnError(): none {
   Assert.equal(check((source) => none), "This file disappeared during the build")
   Assert.equal(check((source) => "function other(): none { }"), "This file changed during the build")
   Assert.equal(check((source) => "function main(): none { ) }"), "This file changed during the build")
+}
+
+export function testCountsAndArticles(): none {
+  m := "\nfunction main(): none { }"
+  Assert.equal(errors("function f(a: int): int => a\nfunction main(): none { println(f(1, 2)) }"), "2: \"f\" takes 1 argument, got 2")
+  Assert.equal(errors("function f(): int { return }" + m), "1: Expected an int to return")
+  Assert.equal(errors("function f(): Result<string, int> => Success()" + m), "1: Success needs a string")
+}
+
+export function testNamesOfBuiltInTypes(): none {
+  m := "\nfunction main(): none { }"
+  for source of ["class string { }", "struct string { }", "interface string { }", "enum string { A }", "type string = int", "function f<string>(x: string): none { }"] {
+    Assert.equal(errors(source + m), "1: \"string\" is a built-in type")
+  }
+}
+
+export function testLimits(): none {
+  Assert.equal(inMain("x: float := 1e39"), "1: 1e39 does not fit in a float")
+  Assert.equal(inMain("x: float := 3.4028235e38"), "")
+  Assert.equal(errors("enum E { A = 2147483647, B }\nfunction main(): none { }"), "1: \"B\" needs a value, as the one before it has the greatest int")
+}
+
+export function testUnknownMapMethods(): none {
+  Assert.equal(inMain("s: Set<int> := [1]; s.contains(1)"), "1: Set<int> has no method \"contains\"")
+  Assert.equal(inMain("m := { 1: 2 }; m.find(1)"), "1: Map<int, int> has no method \"find\"")
+}
+
+export function testArmsThatCanNeverRun(): none {
+  never := "This arm can never run, as the arms before it match all that it does"
+  dead := (subject: string, arms: string): none => {
+    Assert.equal(inMain("x: ${subject}; case x { ${arms} }"), "1: ${never}")
+  }
+  dead("int := 1", "1 -> { } 0x1 -> { } _ -> { }")
+  dead("int := 1", "0..5 -> { } 6..<10 -> { } 3..9 -> { } _ -> { }")
+  dead("int := 1", "_ -> { } 1 -> { }")
+  dead("int := 1", "_ -> { } _ -> { }")
+  dead("int := 1", "n: int -> { } _ -> { }")
+  dead("long := 1", "-9223372036854775808L.. -> { } 5L -> { } _ -> { }")
+  dead("string := \"a\"", "\"a\" | \"b\" -> { } \"b\" -> { } _ -> { }")
+  dead("bool := true", "true -> { } true -> { } false -> { }")
+  dead("int | none := 1", "none -> { } none -> { } _ -> { }")
+  dead("int | none := 1", "n: int -> { } 5 -> { } none -> { }")
+  dead("int | string := 1", "n: int -> { } 5 -> { } s: string -> { }")
+  dead("int | string := 1", "n: int -> { } s: string -> { } m: int -> { }")
+  dead("Result<int, string> := Success(1)", "s: Success -> { } f: Failure -> { } g: Failure -> { }")
+  shapes := "interface I { }\nclass A implements I { }\nclass B implements I { }\nfunction main(): none { }\n"
+  Assert.equal(errors(shapes + "function f(x: I): int => case x { i: I -> 1, a: A -> 2 }"), "5: ${never}")
+  Assert.equal(errors(shapes + "function f(x: I | string): int => case x { i: I -> 1, a: A -> 2, _ -> 3 }"), "5: ${never}")
+}
+
+export function testEmptyRanges(): none {
+  empty := "1: This range is empty, so nothing can match it"
+  for range of ["5..1", "3..<3", "0..<-2147483648"] { Assert.equal(inMain("x := 1; case x { ${range} -> { } _ -> { } }"), empty) }
+  Assert.equal(inMain("x := 1; case x { 3..3 -> { } _ -> { } }"), "")
+}
+
+export function testArmsThatCanRun(): none {
+  // A "_" may guard against what is added later.
+  Assert.equal(inMain("x := true; case x { true -> { } false -> { } _ -> { } }"), "")
+  Assert.equal(inMain("x := 1; case x { 0..5 -> { } 4..8 -> { } 8 | 9 -> { } _ -> { } }"), "")
+  Assert.equal(inMain("x: int | long := 1; case x { 5 -> { } 5L -> { } _ -> { } }"), "")
+}
+
+export function testRepeatedSigns(): none {
+  there := (sign: string): string => "There is no \"${sign}${sign}\"; write \"x ${sign}= 1\", or a space between the two"
+  Assert.equal(inMain("let x = 1; x++"), "1: ${there("+")}")
+  Assert.equal(inMain("let x = 1\nx++\nprintln(x)"), "2: ${there("+")}")
+  Assert.equal(inMain("let x = 1; ++x"), "1: ${there("+")}")
+  Assert.equal(inMain("let x = 1; --x"), "1: ${there("-")}")
+  Assert.equal(inMain("x := 1; println(x - -1 + +1)"), "")
+}
+
+// One mistake gives one error, and what follows it is still checked.
+export function testAfterAMistakeWithBraces(): none {
+  rest := "\n  println(missing)\n}"
+  begin := "function main(): none {\n  "
+  missing := "Unknown name \"missing\""
+  Assert.equal(errors(begin + "for x in [1] {\n    println(x)\n  }" + rest), "2: Expected ';' before 'in'; 5: ${missing}")
+  Assert.equal(errors(begin + "if 1 is int {\n    println(1)\n  } else {\n    println(2)\n  }" + rest), "2: Expected '{' before 'is'; 7: ${missing}")
+  Assert.equal(errors(begin + "case 1 {\n    1: println(1)\n    _: println(2)\n  }" + rest), "3: Expected '->' before ':'; 6: ${missing}")
+  Assert.equal(errors("function f() -> int {\n  return 1\n}\n" + begin + "println(missing)\n}"), "1: Expected '{' before '->'; 5: ${missing}")
+  // Here the brace that is missing must not hide what comes later.
+  Assert.equal(errors("function f(): none {\n  for x in [1] {\n    println(1)\n}\n" + begin + "println(missing)\n}"), "2: Expected ';' before 'in'; 6: ${missing}")
+}
+
+export function testUnmetConstraints(): none {
+  shape := "interface I { f(): int }\n"
+  Assert.equal(errors(shape + "function g<T: I>(x: T): int => x.f()\nfunction main(): none { println(g(3)) }"), "3: int cannot be T, which must be I")
+  Assert.equal(errors(shape + "class B<T: I> { v: T; g(): int => v.f() }\nfunction main(): none { println(B<int>(3).g()) }"), "3: int cannot be T, which must be I")
+}
+
+export function testAResultWithoutAType(): none {
+  m := "\nfunction main(): none { }"
+  Assert.equal(errors("export function f(a: int) => a" + m), "1: \"f\" gives an int, but does not state its return type")
+  Assert.equal(errors("function f() => println(1)\nfunction g(xs: int[]) => xs.push(1)" + m), "")
+}
+
+export function testHints(): none {
+  Assert.equal(inMain("a := [1]; b: readonly int[] := a"), "1: Expected readonly int[], got int[]; use \".cloneReadonly()\"")
+  Assert.equal(inMain("a: readonly int[] := [1]; b: int[] | none := a"), "1: Expected int[] | none, got readonly int[]; use \".cloneMutable()\"")
+  Assert.equal(inMain("a := [1]; b: readonly string[] := a"), "1: Expected readonly string[], got int[]")
+  Assert.equal(inMain("x: int | null := 1"), "1: Unknown type \"null\"; write \"none\"")
 }

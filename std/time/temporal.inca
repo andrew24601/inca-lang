@@ -630,7 +630,7 @@ function _parseDateTime(s: string): Result<DateTime, string> {
 function _parseInstant(s: string): Result<Instant, string> {
     if s.endsWith("Z") {
         try utc := _parseDateTime(s.substring(0, s.length - 1))
-        return Success(_dateTimeToInstant(utc.date, utc.time))
+        return instantOf(secondsOf(utc.date, utc.time), utc.time.nanosecond)
     }
     if s.length < 6 { return Failure("Instant must include a UTC designator or numeric offset") }
     problem := "Invalid RFC 3339 offset"
@@ -640,10 +640,18 @@ function _parseInstant(s: string): Result<Instant, string> {
     hours := digits(s, start + 1, 2) else { return Failure(problem) }
     minutes := digits(s, start + 4, 2) else { return Failure(problem) }
     if hours > 23 || minutes > 59 { return Failure(problem) }
-    offset := Duration.ofMinutes(long(hours * 60 + minutes))
+    offset := long(hours * 60 + minutes) * 60L
     try local := _parseDateTime(s.substring(0, start))
-    instant := _dateTimeToInstant(local.date, local.time)
-    return Success(if sign == '-' then instant.plus(offset) else instant.minus(offset))
+    seconds := secondsOf(local.date, local.time)
+    return instantOf(if sign == '-' then seconds + offset else seconds - offset, local.time.nanosecond)
+}
+
+// An Instant counts nanoseconds, which reach from 1677 to 2262.
+function instantOf(seconds: long, nanosecond: int): Result<Instant, string> {
+    nanos := seconds * NANOS_PER_SECOND + long(nanosecond)
+    // What does not fit wraps, once at most this close to the limit.
+    if seconds > 9223372037L || seconds < -9223372037L || (nanos < 0L) != (seconds < 0L) { return Failure("Instant out of range") }
+    return Success(Instant.ofEpochNanos(nanos))
 }
 
 // ---- Zones ----

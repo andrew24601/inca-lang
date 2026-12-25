@@ -26,7 +26,7 @@ import {
   RuntimeCall, ScalarLiteral, ShortCircuit, TextLiteral, ThisValue, ToText, UnaryNode, ValueCall, Unwrap, MakeWeak, MapAction, MapCall, ReadWeak,
   Recast, Step, Widen, YieldBlock,
 } from "./tree"
-import { Kind, Type, armOf, arrayOf, frozen, hasText, isMixed, isSerialUnion, serialObject, isTuple, optional, presentType, primitive, resultOf, simple, typeName } from "./types"
+import { aType, counted, Kind, Type, armOf, arrayOf, frozen, hasText, isMixed, isSerialUnion, serialObject, isTuple, optional, presentType, primitive, resultOf, simple, typeName } from "./types"
 
 export function checkAs(body: Body, syntax: Expression, type_: Type): Node =>
   convert(body, check(body, syntax, type_), type_, syntax.span)
@@ -115,10 +115,12 @@ export function check(body: Body, syntax: Expression, expected: Type | none = no
   hint: Type | none := if type_ := expected && !type_.isUnknown() then presentHint(type_) else none
   case syntax {
     literal: IntLiteral -> { return checkInt(body, "${literal.value}", hint, literal.span) }
-    literal: LongLiteral -> { return ScalarLiteral { type_: simple(.Long), text: "INT64_C(${literal.value})" } }
+    literal: LongLiteral -> { return ScalarLiteral { type_: simple(.Long), text: longText("${literal.value}") } }
     literal: FloatLiteral -> { return ScalarLiteral { type_: simple(.Float), text: floatText(literal.raw, "${literal.value}") + "f" } }
     literal: DoubleLiteral -> {
       text := floatText(literal.raw, "${literal.value}")
+      // From here on, the nearest float would be infinity.
+      if hint != none && hint!.kind == .Float && literal.value >= 3.4028235677973366e38 { return body.bad(literal.span, "${literal.raw} does not fit in a float") }
       return if hint != none && hint!.kind == .Float then ScalarLiteral { type_: simple(.Float), text: text + "f" } else ScalarLiteral { type_: simple(.Double), text }
     }
     literal: BoolLiteral -> { return ScalarLiteral { type_: simple(.Bool), text: if literal.value then "true" else "false" } }
@@ -226,12 +228,15 @@ function floatText(raw: string, fallback: string): string {
   return if text.contains(".") || text.contains("e") || text.contains("E") then text else text + ".0"
 }
 
+// INT64_MIN has no literal spelling in C either.
+function longText(digits: string): string => if digits == "-9223372036854775808" then "INT64_MIN" else "INT64_C(${digits})"
+
 function checkInt(body: Body, digits: string, hint: Type | none, span: SourceSpan): Node {
   // INT32_MIN has no literal spelling in C.
   text := if digits == "-2147483648" then "INT32_MIN" else digits
   if type_ := hint {
     case type_.kind {
-      .Long -> { return ScalarLiteral { type_, text: "INT64_C(${digits})" } }
+      .Long -> { return ScalarLiteral { type_, text: longText(digits) } }
       .Double -> { return ScalarLiteral { type_, text: digits + ".0" } }
       .Float -> { return ScalarLiteral { type_, text: digits + ".0f" } }
       .Byte -> {
@@ -602,7 +607,7 @@ export function matchArguments(body: Body, names: readonly string[], args: CallA
       at = names.indexOf(name)
       if at < 0 { body.error(args[index].span, "\"${callee}\" has no parameter \"${name}\""); continue }
     }
-    if at >= names.length { body.error(span, "\"${callee}\" takes ${names.length} arguments, got ${args.length}"); return values }
+    if at >= names.length { body.error(span, "\"${callee}\" takes ${counted(names.length, "argument")}, got ${args.length}"); return values }
     if values[at] != none { body.error(args[index].span, "\"${names[at]}\" is given twice") }
     values[at] = args[index].value
   }
@@ -662,7 +667,7 @@ function makeResult(body: Body, ok: bool, value: Expression | none, expected: Ty
     if given := value { return MakeResult { type_: result, ok, value: checkAs(body, given, payload) } }
     return MakeResult { type_: result, ok, value: none }
   }
-  given := value else { return body.bad(span, "${name} needs a ${typeName(payload)}") }
+  given := value else { return body.bad(span, "${name} needs ${aType(payload)}") }
   return MakeResult { type_: result, ok, value: checkAs(body, given, payload) }
 }
 
@@ -747,7 +752,7 @@ function stringCall(body: Body, object: Node, name: string, call: CallExpression
   if name.startsWith("pad") && given.length == 1 { given.push(ScalarLiteral { type_: char_, text: "32u" }) }
   let args = [object]
   for value of given { args.push(value) }
-  return RuntimeCall { type_: result, name: function_, args, located: name == "charAt", line: call.span.start.line }
+  return RuntimeCall { type_: result, name: function_, args, located: name == "charAt" || name == "repeat", line: call.span.start.line }
 }
 
 // ---- Operators -------------------------------------------------------------
@@ -951,7 +956,7 @@ function checkCaseValue(body: Body, case_: CaseExpression, expected: Type | none
   let hint = expected
   for arm of case_.arms {
     body.open()
-    matched := patterns.arm(arm.patterns)
+    matched := patterns.arm(arm.patterns, arm.span)
     let value: Node = NoneValue { type_: simple(.None) }
     case arm.body {
       block: Block -> { value = yieldBlock(body, block, expected, hint) }
@@ -993,6 +998,150 @@ export class MatchedArm {
   binding: Local | none
 }
 
+// What the arms of one `case` so far match for certain, to find an arm that can
+// never run. It keeps to what is plain to see. A "_" after arms that name every
+// value is not reported, as it guards against values that come later.
+class Earlier {
+  body: Body
+  subject: Type
+  // Constants, by what `constantKey` gives.
+  constants: Set<string> = []
+  // Integers from the first to the second. They do not touch.
+  let ranges: Tuple<long, long>[] = []
+  types: Type[] = []
+  let everything: bool = false
+  let absent: bool = false
+  let success: bool = false
+  let failure: bool = false
+
+  // Whether the tests of an arm match nothing that is left.
+  cover(tests: PatternTest[]): bool => tests.every(=> covers(it))
+
+  private covers(test: PatternTest): bool {
+    if everything { return true }
+    case test.kind {
+      .Any | .Present -> { return false }
+      .Absent -> { return absent }
+      .Success -> { return success }
+      .Failure -> { return failure }
+      .Is -> { return holds(test.type_!) }
+      .Between -> {
+        bounds := boundsOf(test) else { return false }
+        return ranges.some((range): bool => range._1 <= bounds._1 && bounds._2 <= range._2)
+      }
+      .Equal -> {
+        bare := bareConstant(test.low!)
+        if holds(bare.type_) { return true }
+        if number := numberIn(bare) { return ranges.some((range): bool => range._1 <= number && number <= range._2) }
+        key := constantKey(bare)
+        return key != "" && constants.has(key)
+      }
+    }
+  }
+
+  // Values of this type were matched before, whatever they are.
+  private holds(type_: Type): bool {
+    if type_.kind == .Union && !isSerialUnion(type_) { return type_.arms().every(=> holds(it)) }
+    return types.some((earlier): bool => body.program.sameForm(type_, earlier) || holdsSerialNumbers(earlier, type_))
+  }
+
+  private holdsSerialNumbers(earlier: Type, type_: Type): bool => isSerialUnion(presentType(subject)) && holdsNumbers(earlier, type_)
+
+  add(tests: PatternTest[]): none {
+    for test of tests {
+      case test.kind {
+        .Any -> { everything = true }
+        .Absent -> { absent = true }
+        .Success -> { success = true }
+        .Failure -> { failure = true }
+        .Present -> { for arm of arms(presentType(subject)) { types.push(arm) } }
+        .Is -> { types.push(test.type_!) }
+        .Between -> { if bounds := boundsOf(test) { join(bounds._1, bounds._2) } }
+        .Equal -> {
+          bare := bareConstant(test.low!)
+          if number := numberIn(bare) { join(number, number) }
+          key := constantKey(bare)
+          if key != "" { constants.add(key) }
+        }
+      }
+    }
+  }
+
+  private arms(type_: Type): Type[] => if type_.kind == .Union && !isSerialUnion(type_) then type_.arms() else [type_]
+
+  // Adds the integers from `low` to `high`, and joins what they touch.
+  private join(low: long, high: long): none {
+    if low > high { return }
+    let first = low
+    let last = high
+    let apart: Tuple<long, long>[] = []
+    for range of ranges {
+      // Written so that the ends of long cannot overflow.
+      before := range._2 < first && range._2 + 1L < first
+      after := range._1 > last && range._1 - 1L > last
+      if before || after { apart.push(range); continue }
+      if range._1 < first { first = range._1 }
+      if range._2 > last { last = range._2 }
+    }
+    apart.push((first, last))
+    ranges = apart
+  }
+
+  // The first and last integer of a range, if they are constants. The first is
+  // the greater one if there are none.
+  boundsOf(test: PatternTest): Tuple<long, long> | none {
+    let first = -9223372036854775807L - 1L
+    let last = 9223372036854775807L
+    if low := test.low {
+      number := numberIn(bareConstant(low)) else { return none }
+      first = number
+    }
+    if high := test.high {
+      number := numberIn(bareConstant(high)) else { return none }
+      last = number
+      if !test.inclusive {
+        if last == -9223372036854775807L - 1L { return (0L, -1L) }
+        last -= 1L
+      }
+    }
+    return (first, last)
+  }
+
+  // Only where every value is an integer, so that equal numbers are equal.
+  private numberIn(value: Node): long | none => if presentType(subject).isInteger() then integerIn(value) else none
+}
+
+// A constant without what makes it fit the type of the subject.
+function bareConstant(node: Node): Node => case node {
+  n: AsOptional -> bareConstant(n.value)
+  n: Widen -> bareConstant(n.value)
+  _ -> node
+}
+
+function constantKey(node: Node): string => case node {
+  n: ScalarLiteral -> if n.type_.isUnknown() then "" else "${typeName(n.type_)} ${n.text}"
+  n: TextLiteral -> "text ${n.value}"
+  n: EnumValue -> "enum ${n.type_.key} ${n.name}"
+  _ -> ""
+}
+
+// The value of a constant that `checkInt` or `longText` spelled for C.
+function integerIn(node: Node): long | none {
+  literal := node as ScalarLiteral else { return none }
+  if !literal.type_.isInteger() { return none }
+  if literal.text == "INT32_MIN" { return -2147483648L }
+  if literal.text == "INT64_MIN" { return -9223372036854775807L - 1L }
+  digits := literal.text.replace("INT64_C(", "").replace(")", "")
+  negative := digits.startsWith("-")
+  let value = 0L
+  for index of (if negative then 1 else 0)..<digits.length {
+    digit := int(digits[index]) - int('0')
+    if digit < 0 || digit > 9 { return none }
+    value = value * 10L + long(digit)
+  }
+  return if negative then -value else value
+}
+
 // Checks the patterns of one `case`, and tracks what they cover.
 export class Patterns {
   body: Body
@@ -1000,8 +1149,28 @@ export class Patterns {
   covered: Set<string> = []
   held: Type[] = []
   let any: bool = false
+  let earlier: Earlier | none = none
 
-  arm(patterns: CasePattern[]): MatchedArm {
+  arm(patterns: CasePattern[], span: SourceSpan): MatchedArm {
+    matched := matchArm(patterns)
+    known := earlier ?? Earlier { body, subject: local.type_ }
+    earlier = known
+    // One of these had an error, or the subject did.
+    if local.type_.isUnknown() || matched.tests.length != patterns.length { return matched }
+    for index of 0..<patterns.length {
+      if matched.tests[index].kind != .Between { continue }
+      bounds := known.boundsOf(matched.tests[index]) else { continue }
+      if bounds._1 > bounds._2 { body.error(patterns[index].span, "This range is empty, so nothing can match it"); return matched }
+    }
+    // Whether types overlap in a generic body can depend on its type arguments.
+    generic := body.bindings.size > 0 && patterns.some((pattern): bool => case pattern { _: TypePattern -> true, _ -> false })
+    if known.cover(matched.tests) && !generic { body.error(span, "This arm can never run, as the arms before it match all that it does") }
+    // For the same reason, such an arm says nothing about later ones.
+    if !generic { known.add(matched.tests) }
+    return matched
+  }
+
+  private matchArm(patterns: CasePattern[]): MatchedArm {
     let tests: PatternTest[] = []
     let binding: Local | none = none
     for pattern of patterns {

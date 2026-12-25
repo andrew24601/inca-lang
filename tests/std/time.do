@@ -265,6 +265,20 @@ export function testInstantParse(): none {
     Assert.equal(instant.toEpochSeconds(), 0L)
 }
 
+export function testInstantParseAtTheLimits(): none {
+    for text of ["1677-09-21T00:12:43.145224192Z", "2262-04-11T23:47:16.854775807Z"] { Assert.equal(Instant.parse(text)!.toISOString(), text) }
+    Assert.equal(Instant.parse("2262-04-12T00:47:16.854775807+01:00")!.toEpochNanos(), 9223372036854775807L)
+    for text of [
+        "1677-09-21T00:12:43.145224191Z", "2262-04-11T23:47:16.854775808Z", "9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z",
+        "2262-04-11T23:47:16.854775807-00:01",
+    ] {
+        case Instant.parse(text) {
+            _: Success -> Assert.fail(text),
+            f: Failure -> Assert.equal(f.error, "Instant out of range")
+        }
+    }
+}
+
 export function testInstantParsePositiveOffset(): none {
     let instant = Instant.parse("2024-06-01T12:30:45+10:00")!
     Assert.equal(instant.toISOString(), "2024-06-01T02:30:45Z")

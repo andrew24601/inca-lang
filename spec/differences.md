@@ -26,6 +26,17 @@ These parse, and are reported as "not supported":
   chain such as `a + b + c` can have 1,000 operands. More is an error.
 - `12abc`, `0x` and `1.5e` are errors, as are `''` and `'ab'`. Doof reads the
   first three as a number and a name.
+- An escape in a string or character that does not exist, such as `\q` or
+  `\u{41}`, is an error. In doof the backslash is dropped.
+- A literal beyond the greatest `float` or `double` is an error, not infinity.
+- `++` and `--` are errors, also in `--1`; write `- -1`.
+- An arm of a `case` that can never run is an error, as earlier ones match all
+  that it does. So is an empty range, such as `5..1`. A `_` after arms that name
+  every value is allowed. In a generic body, arms with types are not compared.
+- An enum variant without a value cannot follow one with the greatest `int`.
+- A type cannot have the name of a built-in one, such as `string`.
+- A string has at most 2,147,483,647 bytes, an array as many elements, and a map
+  or set 536,870,912 entries. More is a panic.
 - A stack overflow in a program is reported as a panic, but `catchPanic` cannot
   catch it.
 
@@ -170,7 +181,8 @@ type is generated only if the program uses it, in C files of its own.
 
 ## Rules that keep edits local
 
-- Exported functions and methods state their return type. (Doof already
+- Exported functions and methods state their return type. So does any function
+  that ends in `=> value`, unless that is a call. (Doof already
   treats an omitted one as `none`.)
 - A field may omit its type when its default is a literal, a construction, a
   call of a function or static method that states its return type, or a module
@@ -194,6 +206,9 @@ type is generated only if the program uses it, in C files of its own.
   change when it assigns `name`. Inca keeps the original value alive instead.
 - Dividing by zero with `\` or `%` panics. In doof it is undefined in C++, and
   gives 0 for `\` on Apple silicon, so a program may do it without notice.
+- `int(x)` and `long(x)` of a number that does not fit give the nearest one that
+  does, and 0 for NaN. `byte(x)` keeps the low 8 bits of `int(x)`. `x as int` is
+  a `Failure` instead.
 - Shifts use the low 5 bits of the count (6 for `long`), and integer overflow
   wraps.
 

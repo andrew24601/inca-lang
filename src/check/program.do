@@ -12,7 +12,7 @@ import { declarationsOnly } from "../syntax/stub"
 import { ModuleResolver, STANDARD, locate } from "../syntax/resolver"
 import { Diagnostic, SemanticLocation, SemanticSpan, SourceFile } from "../syntax/semantic"
 import { Parser } from "../syntax/parser"
-import { ISOLATED, Type, arrayOf, describeType, functionOf, keyList, mapOf, nominal, optional, primitive, resultOf, setOf, simple, typeName, unionOf, weakOf, frozen, isSerial, isSerialUnion, isTuple } from "./types"
+import { aType, counted, ISOLATED, Type, arrayOf, describeType, functionOf, keyList, mapOf, nominal, optional, primitive, resultOf, setOf, simple, typeName, unionOf, weakOf, frozen, isSerial, isSerialUnion, isTuple } from "./types"
 
 // Used in descriptions and in the record kept between builds, so it must not
 // occur in a module's path.
@@ -341,7 +341,7 @@ export class Program {
     if args.some(=> it.isUnknown()) { return simple(.Unknown) }
     if type_ := builtinType(named, args, module) { return type_ }
     entity := module.visible.get(named.name) else {
-      error(module, named.span, "Unknown type \"${named.name}\"")
+      error(module, named.span, "Unknown type \"${named.name}\"${if named.name == "null" then "; write \"none\"" else ""}")
       return simple(.Unknown)
     }
     case entity {
@@ -376,7 +376,7 @@ export class Program {
 
   private takes(named: NamedType, wanted: int, given: int, module: Module): bool {
     if wanted == given { return true }
-    error(module, named.span, "\"${named.name}\" takes ${wanted} type arguments, got ${given}")
+    error(module, named.span, "\"${named.name}\" takes ${counted(wanted, "type argument")}, got ${given}")
     return false
   }
 
@@ -524,6 +524,21 @@ export class Program {
         if !meets(given, wanted) { error(module, span, "${typeName(given)} cannot be ${names[index]}, which must be ${typeName(wanted)}${undeclared(given, wanted)}") }
       }
     })
+  }
+
+  // Whether the body of an instance is worth checking. Its use is reported if
+  // not. Every declaration must be known.
+  fits(names: readonly string[], constraints: TypeParameterConstraint[], bindings: Bindings, owner: Module): bool {
+    paused := log.pause()
+    let result = true
+    for index of 0..<constraints.length {
+      annotation := constraints[index].type_ else { continue }
+      if named := annotation as NamedType && (named.name == "Reflectable" || named.name == "Serializable") { continue }
+      given := bindings.get(names[index]) else { continue }
+      if !meets(given, resolveType(annotation, owner, bindings)) { result = false }
+    }
+    log.resume(paused)
+    return result
   }
 
   private meets(given: Type, wanted: Type): bool {
@@ -799,12 +814,16 @@ function declareNames(program: Program, module: Module): none {
 function checkTypeParams(program: Program, module: Module, names: readonly string[], span: SourceSpan): none {
   seen: Set<string> := []
   for name of names {
+    if primitive(name) != none { program.error(module, span, "\"${name}\" is a built-in type") }
     if seen.has(name) { program.error(module, span, "Type parameter \"${name}\" is already declared") }
     seen.add(name)
   }
 }
 
 function declare(program: Program, module: Module, name: string, entity: Entity, exported: bool, span: SourceSpan): none {
+  // Its name would still mean the built-in type.
+  isType := case entity { _: ClassInfo | InterfaceInfo | EnumInfo | AliasInfo -> true, _ -> false }
+  if isType && primitive(name) != none { program.error(module, span, "\"${name}\" is a built-in type") }
   if module.own.has(name) { program.error(module, span, "\"${name}\" is already declared") }
   module.own.set(name, entity)
   module.visible.set(name, entity)
@@ -821,7 +840,8 @@ function declareGlobal(
 }
 
 function declareEnumValues(program: Program, module: Module, info: EnumInfo): none {
-  let next = 0
+  // One past the greatest int if there is no next value.
+  let next = 0L
   names: Set<string> := []
   // The variant that has each value.
   owners: Map<string, string> := {}
@@ -836,14 +856,15 @@ function declareEnumValues(program: Program, module: Module, info: EnumInfo): no
   for variant of info.declaration.variants {
     value := variant.value else {
       if info.texts { program.error(module, variant.span, "Every variant of a string enum needs a value") }
+      if next > 2147483647L { program.error(module, variant.span, "\"${variant.name}\" needs a value, as the one before it has the greatest int"); next = 0L }
       info.values.push("${next}")
-      next += 1
+      next += 1L
       distinct(variant)
       continue
     }
     number := constantInt(value)
     if number != none {
-      next = number! + 1
+      next = long(number!) + 1L
       info.values.push("${number!}")
       distinct(variant)
       continue
@@ -1147,7 +1168,7 @@ function checkNative(program: Program, info: FunctionInfo): none {
     program.error(info.module, declaration.span, "C++ cannot be imported; import a C function from a \".h\" file, which C++ can define as extern \"C\"")
     return
   }
-  if info.result.kind != .None && !crosses(info.result) { program.error(info.module, declaration.span, "C cannot return a ${typeName(info.result)}") }
+  if info.result.kind != .None && !crosses(info.result) { program.error(info.module, declaration.span, "C cannot return ${aType(info.result)}") }
   for param of info.params {
     // C can hold an object behind an interface, but not look inside.
     if param.type_.kind != .Interface && !crosses(param.type_) { program.error(info.module, declaration.span, "\"${param.name}\" cannot be passed to C as a ${typeName(param.type_)}") }

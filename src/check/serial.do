@@ -114,7 +114,8 @@ function jsonName(program: Program, type_: Type): string {
     .Bool -> { return "boolean" }
     .Byte | .Int | .Long -> { return type_.kind.name.toLowerCase() }
     .Float | .Double -> { return "number" }
-    .Char | .String -> { return "string" }
+    .Char -> { return "a single character" }
+    .String -> { return "string" }
     .Enum -> { return if program.enums.get(type_.key)!.hasTexts() then "string" else "integer" }
     .Array -> { return "array" }
     .Struct -> { return if isTuple(type_) then "array" else "object" }

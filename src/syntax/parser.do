@@ -55,6 +55,7 @@ export class Parser {
   let recovering: bool = false
   let issues: ParserIssue[] = []
   let tokens: Token[] = []
+  private let closers: int[] = []
   let pos: int = 0
   // Where each function body is in the source, without a leading "=>".
   bodies: BodyRange[] = []
@@ -96,6 +97,7 @@ export class Parser {
     unterminated = false
     lexer := Lexer { source }
     tokens = lexer.tokenize()
+    closers = []
     if recovering {
       for diagnostic of lexer.diagnostics {
         location := diagnosticLocation(diagnostic)
@@ -146,6 +148,7 @@ export class Parser {
     failure = none
     if !unterminated || !atEnd() { issues.push(mistake) }
     // Make progress, then synchronize at a delimiter or a later source line.
+    if skipBraces(start) { return }
     if pos == start && !atEnd() { advance() }
     while !atEnd() {
       if inBlock && check(TokenType.RightBrace) { break }
@@ -153,6 +156,46 @@ export class Parser {
       if pos > start && current().line > tokens[start].line { break }
       advance()
     }
+  }
+
+  // Skips the rest of a statement that has braces, so that their contents are
+  // not taken for what follows it. Whether a brace ends the statement shows in
+  // the layout: it is on the same line, or right below where that began.
+  private skipBraces(start: int): bool {
+    if closers.length == 0 { closers = pairBraces() }
+    first := tokens[start]
+    let found = false
+    let index = start
+    while index < tokens.length {
+      token := tokens[index]
+      if token.kind == TokenType.RightBrace || token.kind == TokenType.EndOfFile { return false }
+      if index > pos && !found && token.line > tokens[pos].line { return false }
+      if token.kind != TokenType.LeftBrace { index += 1; continue }
+      closer := closers[index]
+      if closer < 0 { return false }
+      index = closer + 1
+      // The mistake comes after these braces.
+      if index <= pos { continue }
+      found = true
+      if tokens[closer].line != first.line && tokens[closer].column != first.column { return false }
+      if tokens[index].kind == TokenType.Else { continue }
+      while pos < index { advance() }
+      return true
+    }
+    return false
+  }
+
+  // Where the brace that each token opens is closed, or -1. Done once, as a
+  // file can have many mistakes.
+  private pairBraces(): int[] {
+    let pairs: int[] = []
+    let open: int[] = []
+    for index of 0..<tokens.length {
+      pairs.push(-1)
+      if tokens[index].kind == TokenType.LeftBrace { open.push(index) }
+      if tokens[index].kind == TokenType.RightBrace && open.length > 0 { pairs[open.pop()!] = index }
+    }
+    return pairs
   }
 
   reportIssue(message: string): none {
@@ -327,6 +370,12 @@ export class Parser {
       column: previous.column + previous.length,
       offset: previous.offset + previous.length,
     }
+  }
+
+  // Whether the token before this one is the same, with nothing between them.
+  repeatsPrevious(): bool {
+    if previousToken == none { return false }
+    return previousToken!.kind == current().kind && previousToken!.offset + previousToken!.length == current().offset
   }
 
   sameLineAsPrevious(): bool {

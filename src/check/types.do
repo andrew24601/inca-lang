@@ -59,6 +59,13 @@ export class Type {
 export function simple(kind: Kind): Type => Type { kind, key: kind.name }
 export readonly PRIMITIVES = ["bool", "byte", "int", "long", "float", "double", "char", "string", "none", "never"]
 
+// For messages, such as "an int" and "1 argument".
+export function aType(type_: Type): string {
+  name := typeName(type_)
+  return (if "aeiouAEIOU".contains(name.substring(0, 1)) then "an " else "a ") + name
+}
+export function counted(count: int, noun: string): string => if count == 1 then "1 ${noun}" else "${count} ${noun}s"
+
 export function primitive(name: string): Type | none => case name {
   "bool" -> simple(.Bool)
   "byte" -> simple(.Byte)

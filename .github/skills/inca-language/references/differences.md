@@ -21,7 +21,9 @@ not listed behaves as in Doof.
 
 ## Rules that keep edits local
 
-- Exported functions and methods state their return type.
+- `++` and `--` are errors, also in `--1`; write `x += 1` and `- -1`.
+- Exported functions and methods state their return type. So does any function
+  that ends in `=> value`, unless that is a call.
 - A field may omit its type only when its default is a literal, a construction,
   a call of a function/static method with a stated return type, or a module
   value/field of known type. `count = 1 + 2` needs `count: int = 1 + 2`.
@@ -33,6 +35,9 @@ not listed behaves as in Doof.
 - An argument cannot change during a call (Inca keeps the original alive).
 - `\` or `%` by zero panics (Doof: undefined / 0 on Apple silicon).
 - Shifts use the low 5 bits of the count (6 for `long`); integer overflow wraps.
+- `int(x)` and `long(x)` of a number that does not fit give the nearest one that
+  does, and 0 for NaN; `x as int` is a `Failure` instead.
+- Escapes that do not exist (`"\q"`, `"\u{41}"`) are errors.
 
 ## Types
 
@@ -48,6 +53,8 @@ not listed behaves as in Doof.
 - `implements` is required: a class with the right members is not an interface
   it does not name (Doof: matched by shape). Also on structs that meet a bound
   `T: I`. A value of one interface becomes another only with `as` or `case`.
+- An arm of a `case` that earlier arms make useless is an error, and so is an
+  empty range. A `_` after arms that name every value is allowed.
 - Interfaces stay closed-world: a `case` naming every implementor is exhaustive.
 
 ## Generated JSON

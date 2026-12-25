@@ -36,7 +36,7 @@ export function emitModule(program: Program, declarations: Declarations, store: 
   if !checked.instance { text += lifetime(support, checked) }
 
   name := fileName(checked.path)
-  let source = "#include \"${name}.h\"\n\n#define INCA_FILE ${quoted(checked.file.substring(1))}\n"
+  let source = "#include \"${name}.h\"\n\nINCA_GENERATED\n#define INCA_FILE ${quoted(checked.file.substring(1))}\n"
   if support.data != "" { source += "\n" + support.data }
   return ModuleOutput { name, header: emitHeader(facts), source: source + text, facts }
 }

@@ -225,6 +225,11 @@ function binary(operator: string, left: Expression, right: Expression): Expressi
 }
 
 export isolated function parseUnary(parser: Parser): Expression {
+  // `x++` would add what is on the next line, and `++x` would do nothing.
+  if (parser.check(TokenType.Plus) || parser.check(TokenType.Minus)) && parser.repeatsPrevious() {
+    sign := parser.text(parser.current())
+    parser.fail("There is no \"${sign}${sign}\"; write \"x ${sign}= 1\", or a space between the two")
+  }
   // The positive magnitude of int.min is one greater than int.max, so parsing
   // it as an IntLiteral first would wrap before unary negation is represented.
   // Fold this boundary spelling while its magnitude can still be read as long.
@@ -234,6 +239,12 @@ export isolated function parseUnary(parser: Parser): Expression {
     parser.advance()
     parser.advance()
     return IntLiteral { kind: "int-literal", value: -2147483647 - 1, span: parser.span(start) }
+  }
+  if parser.check(TokenType.Minus) && parser.peek(1).kind == TokenType.LongLiteral && isLongMinimum(parser.text(parser.peek(1))) {
+    start := parser.location()
+    parser.advance()
+    parser.advance()
+    return LongLiteral { kind: "long-literal", value: -9223372036854775807L - 1L, span: parser.span(start) }
   }
   // Removed prefix forms parse so the checker can report their postfix spelling.
   if parser.check(TokenType.Identifier) && (parser.text(parser.current()) == "try!" || parser.text(parser.current()) == "try?") {
@@ -417,13 +428,17 @@ isolated function parsePrimary(parser: Parser): Expression {
     return LongLiteral { kind: "long-literal", value: magnitude!, span: parser.span(start) }
   }
   if parser.check(TokenType.FloatLiteral) {
-    raw := parser.text(parser.advance()).replaceAll("f", "").replaceAll("F", "")
+    raw := parser.text(parser.current()).replaceAll("f", "").replaceAll("F", "")
     value := float(parseDoubleValue(raw))
+    if value > 3.4028235e38f { parser.reportIssue("Float literal is out of range for float") }
+    parser.advance()
     return FloatLiteral { kind: "float-literal", value, raw, span: parser.span(start) }
   }
   if parser.check(TokenType.DoubleLiteral) {
-    raw := parser.text(parser.advance())
+    raw := parser.text(parser.current())
     value := parseDoubleValue(raw)
+    if value > 1.7976931348623157e308 { parser.reportIssue("Double literal is out of range for double") }
+    parser.advance()
     return DoubleLiteral { kind: "double-literal", value, raw, span: parser.span(start) }
   }
   if parser.check(TokenType.StringLiteral) || parser.check(TokenType.TemplateLiteralStart) {
@@ -873,6 +888,13 @@ function looksLikeGenericTypeArguments(parser: Parser, allowMember: bool = false
 
 // Returns an integer literal's non-negative magnitude, or none when it cannot
 // be represented as a long. Callers apply narrower literal ranges.
+// Whether these digits after a minus are the least long, which is one further
+// from zero than the greatest.
+function isLongMinimum(raw: string): bool {
+  digits := raw.replaceAll("L", "").replaceAll("l", "").replaceAll("_", "").toLowerCase()
+  return digits == "9223372036854775808" || digits == "0x8000000000000000"
+}
+
 function integerLiteralMagnitude(raw: string): long | none {
   clean := raw.replaceAll("L", "").replaceAll("l", "")
   let base: long = 10L

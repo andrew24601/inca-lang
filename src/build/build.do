@@ -166,6 +166,8 @@ function mentions(said: string, name: string): bool {
   for start of ["'", "\"", "`", "'_", "\"_", "`_"] {
     for end of ["'", "\""] { if said.contains(start + name + end) { return true } }
   }
+  // Or a line of C that calls or declares it.
+  for before of [" ", "*", "("] { if said.contains(before + name + "(") { return true } }
   return false
 }
 

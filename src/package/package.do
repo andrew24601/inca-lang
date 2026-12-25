@@ -57,6 +57,7 @@ function packageProject(options: PackageOptions): Result<none, string> {
   if options.signing != "" { if problem := signingProblem(Signing { kind: options.signing }) { return Failure(problem) } }
   let name = manifest.name.replaceAll("/", "-")
   if name == "" { name = project.substring(lastSlash(project) + 1) }
+  if name == "." || name == ".." { return Failure("\"${name}\" in doof.json cannot name a program") }
   // Several programs of a project must not take each other's place.
   if !isApp && options.path != "" && !isDirectory(options.path) && entry != project + "/" + manifest.entry { name = withoutExtension(entry.substring(lastSlash(entry) + 1)) }
   if wasm {

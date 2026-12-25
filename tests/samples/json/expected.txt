@@ -11,7 +11,7 @@ Missing required field "flag"
 Field "small" expected byte but got number
 Field "count" expected int but got number
 Field "count" expected int but got string
-Field "letter" expected string but got string
+Field "letter" expected a single character but got string
 Field "color": Unknown backing value for enum Color: 3; expected one of 0, 5, 6
 Field "color" expected integer but got string
 Field "where": Field "x" expected int but got string

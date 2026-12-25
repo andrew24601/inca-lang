@@ -69,11 +69,16 @@ function main(): none { println(readTextResource("note.txt")!.trim()) }' >main.d
 gives "a project without an entry" 0 note run
 rm main.do; refuses "a project without a program" 'names no entry' run
 echo '{ "build": { "entry": "gone.do" } }' >doof.json; refuses "an entry that is missing" 'the entry in doof.json' check
+echo '{ "build": { "entry": "." } }' >doof.json; refuses "an entry that is a directory" 'the entry in doof.json, is a directory' check
 echo '{' >doof.json; refuses "a damaged manifest" 'doof.json' build
 refuses "no project" 'There is no doof.json' run "$work/none"
 refuses "a missing path" 'Cannot find gone' run gone
 refuses "two paths" 'one argument too many: b' run . b
 refuses "an unknown option" 'Unknown option --fast' run . --fast
+refuses "an unknown command" 'Unknown command biuld; "inca help" lists them' biuld
+refuses "an option without a value" '-o needs a value' build . -o
+refuses "an option with an empty value" '-o needs a value' build . -o ""
+for word in help --help -h; do "$inca" $word | grep -q '^usage: inca ' || fail "inca $word does not say how to use it"; done
 
 echo '{ "bulid": { } }' >doof.json; echo 'function main(): none { }' >main.do
 gives "a misspelled manifest" 0 "warning: $work/plain/doof.json: \"bulid\" is ignored; did you mean \"build\"?" check
@@ -100,6 +105,9 @@ for time in first second; do refuses "a C function that is missing, the $time ti
 echo '
 import function nowhere(x: int): int
 function main(): none { println(nowhere(1)) }' >link.inca
+printf 'const char *text(void);\n' >text.h; echo 'import function text(): int from "text.h"
+function main(): none { println(text()) }' >text.inca
+refuses "a C function with another type" 'text.inca:1:1: error: "text" cannot be used as it is imported from text.h' build text.inca
 for time in first second; do refuses "a C function that nothing defines, the $time time" 'link.inca:2:1: error: No C code that is part of the program defines "nowhere"' build link.inca; done
 echo 'function main(): none { println("fine") }' >fine.inca
 export CC=no-such-cc

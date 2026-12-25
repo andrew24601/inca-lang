@@ -220,7 +220,10 @@ static _Noreturn void stop(const char *file, int32_t line, const char *prefix, c
     longjmp(catcher->jump, 1);
   }
   fflush(stdout);
-  fprintf(stderr, "panic: %s:%d: %s%.*s\n", file, line, prefix, (int)length, message);
+  // The message may contain zeros.
+  fprintf(stderr, "panic: %s:%d: %s", file, line, prefix);
+  fwrite(message, 1, (size_t)length, stderr);
+  fputc('\n', stderr);
 #ifdef __EMSCRIPTEN__
   // In a program, abort() would add a report of JavaScript's own.
   if (!is_library) _exit(134);
@@ -302,7 +305,13 @@ static void unwatch_stack(void) {}
 
 const inca_type inca_string_type = {"string", NULL};
 
+// Lengths and positions in a string are ints in Inca.
+static void check_text_length(int64_t length) {
+  if (length > INT32_MAX) inca_panic("<runtime>", 0, "A string cannot be longer than 2147483647 bytes");
+}
+
 static inca_string *new_string(const char *bytes, int64_t length) {
+  check_text_length(length);
   inca_string *s = inca_new(&inca_string_type, sizeof(inca_string) + (size_t)length + 1);
   s->length = s->capacity = length;
   if (length) memcpy(s->bytes, bytes, (size_t)length);
@@ -317,6 +326,7 @@ static inca_string *shared(const inca_string *s) {
 inca_string *inca_concat(int32_t count, const inca_string *const *parts) {
   int64_t length = 0;
   for (int32_t i = 0; i < count; i++) length += parts[i]->length;
+  check_text_length(length);
   inca_string *s = inca_new(&inca_string_type, sizeof(inca_string) + (size_t)length + 1);
   s->length = s->capacity = length;
   char *at = s->bytes;
@@ -329,6 +339,7 @@ inca_string *inca_concat(int32_t count, const inca_string *const *parts) {
 
 inca_string *inca_append(inca_string *target, const inca_string *more) {
   int64_t length = target->length + more->length;
+  check_text_length(length);
   int64_t added = more->length;
   // Also correct for `s += s`: with one owner, `more` is `target` itself.
   bool itself = target == more;
@@ -446,16 +457,25 @@ static inca_string *mapped(const inca_string *s, int (*convert)(int)) {
 inca_string *inca_upper(const inca_string *s) { return mapped(s, toupper); }
 inca_string *inca_lower(const inca_string *s) { return mapped(s, tolower); }
 
-inca_string *inca_repeat(const inca_string *s, int32_t count) {
-  inca_string *result = new_string("", 0);
-  for (int32_t i = 0; i < count; i++) result = inca_append(result, s);
+inca_string *inca_repeat(const inca_string *s, int32_t count, const char *file, int32_t line) {
+  // Say so at once, and not after gigabytes.
+  if (count > 0 && s->length * count > INT32_MAX) inca_panic(file, line, "A string cannot be longer than 2147483647 bytes");
+  if (count <= 0 || s->length == 0) return new_string("", 0);
+  int64_t length = s->length * count;
+  inca_string *result = inca_new(&inca_string_type, sizeof(inca_string) + (size_t)length + 1);
+  result->length = result->capacity = length;
+  memcpy(result->bytes, s->bytes, (size_t)s->length);
+  // What is there already is copied behind itself, twice as much each time.
+  for (int64_t done = s->length; done < length; done *= 2) {
+    memcpy(result->bytes + done, result->bytes, (size_t)(done < length - done ? done : length - done));
+  }
   return result;
 }
 
 static inca_string *padding(int64_t minimum, uint32_t fill) {
   inca_string *unit = inca_text_char(fill);
-  inca_string *result = new_string("", 0);
-  while (result->length < minimum) result = inca_append(result, unit);
+  int64_t count = minimum <= 0 ? 0 : (minimum + unit->length - 1) / unit->length;
+  inca_string *result = inca_repeat(unit, (int32_t)count, "<runtime>", 0);
   inca_release(unit);
   return result;
 }
@@ -561,7 +581,10 @@ inca_array *inca_array_of(const inca_element *element, const void *values, int32
 }
 
 void inca_array_push(inca_array *array, const void *value) {
-  if (array->length == array->capacity) inca_array_reserve(array, array->capacity < 4 ? 4 : array->capacity * 2);
+  if (array->length == array->capacity) {
+    if (array->length == INT32_MAX) inca_panic("<runtime>", 0, "An array cannot have more than 2147483647 elements");
+    inca_array_reserve(array, array->capacity < 4 ? 4 : array->capacity > INT32_MAX / 2 ? INT32_MAX : array->capacity * 2);
+  }
   memcpy((char *)array->data + (size_t)array->length * array->element->size, value, array->element->size);
   array->length++;
 }
@@ -972,8 +995,12 @@ static int32_t *next_place(const inca_map *map, int32_t *place) {
   return ++place == map->index + map->capacity * 2 ? map->index : place;
 }
 
+enum { MOST_ENTRIES = 1 << 29 };
+
 // Makes room for `capacity` entries, a power of two, and drops deleted ones.
 static void rebuild(inca_map *map, int32_t capacity) {
+  // Places in the index are ints, and there are twice as many.
+  if (capacity < 0 || capacity > MOST_ENTRIES) inca_panic("<runtime>", 0, "A map or set cannot have more than 536870912 entries");
   size_t size = entry_size(map);
   char *entries = checked_alloc(malloc((size_t)capacity * size));
   int32_t count = 0;
@@ -1000,7 +1027,7 @@ inca_map *inca_map_new(const inca_element *key, const inca_element *value, int32
   map->value = value;
   if (count > 0) {
     int32_t capacity = 4;
-    while (capacity < count) capacity *= 2;
+    while (capacity < count && capacity <= MOST_ENTRIES) capacity *= 2;
     rebuild(map, capacity);
   }
   return map;

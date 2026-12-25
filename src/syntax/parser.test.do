@@ -1691,7 +1691,7 @@ export function testRecoversFromAMissingClosingBraceButStrictRejects(): none {
 }
 
 export function testRejectsIntegerLiteralsOutsideTheirRange(): none {
-  for source of ["2147483648", "3_000_000_000", "0x80000000", "99999999999999999999L"] {
+  for source of ["2147483648", "3_000_000_000", "0x80000000", "99999999999999999999L", "9223372036854775808L", "-9223372036854775809L", "1e400", "1e39f"] {
     parser := Parser { source }
     parser.parseWithRecovery()
     Assert.equal(parser.issues.length, 1)
@@ -1958,7 +1958,7 @@ export function testNestingHasALimit(): none {
   Assert.isTrue(issuesOf("x := " + repeated("(", 20000) + "1" + repeated(")", 20000)).endsWith(message))
   Assert.equal(issuesOf("x := 1" + repeated(" + 1", 900)), "")
   for part of [" + 1", " && a", " ?? a", " ** 2", ".a", "[0]", " as A"] { Assert.isTrue(issuesOf("x := a" + repeated(part, 5000)).endsWith(message), part) }
-  for part of ["-", "!", "[", "() => ", "if a then b else "] { Assert.isTrue(issuesOf("x := " + repeated(part, 5000) + "a").contains(message), part) }
+  for part of ["- ", "!", "[", "() => ", "if a then b else "] { Assert.isTrue(issuesOf("x := " + repeated(part, 5000) + "a").contains(message), part) }
   Assert.isTrue(issuesOf("function f(): none { " + repeated("if a { ", 5000)).contains(message), "blocks")
   Assert.isTrue(issuesOf("function f(a: " + repeated("(", 5000) + "int").contains(message), "types")
   Assert.isTrue(issuesOf("function f(a: int" + repeated("[]", 5000) + "): none { }").contains(message), "arrays")

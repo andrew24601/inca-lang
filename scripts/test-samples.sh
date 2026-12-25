@@ -77,11 +77,12 @@ with_doof() {
   wrong=0
   for name in $(ls tests/samples); do
     # These have what doof does not, or does otherwise; see spec/differences.md.
-    case $name in isolated|native|order|posting) continue ;; esac
+    case $name in isolated|limits|native|order|posting) continue ;; esac
     status=0
     doof run "tests/samples/$name/main.do" -o "$work/doof-$name" >"$work/$name.said" 2>"$work/$name.errors" || status=$?
     { grep -v '^Waiting for project build lock' "$work/$name.said" || true; echo "exit $status"; } >"$work/$name.doof"
-    expected "$name" >"$work/$name.expected"
+    # Inca says more precisely what a "char" needs.
+    expected "$name" | sed 's/expected a single character but/expected string but/' >"$work/$name.expected"
     if cmp -s "$work/$name.expected" "$work/$name.doof"; then echo "same output: $name"; else
       echo "DIFFERENT: $name"; diff "$work/$name.expected" "$work/$name.doof" | head -20; wrong=1; fi
   done

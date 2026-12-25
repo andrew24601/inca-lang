@@ -76,9 +76,9 @@ function main(arguments: string[]): int {
   if arguments.length == 1 && arguments[0] == "--version" { println("inca ${VERSION}"); return 0 }
   if arguments.length > 0 && arguments[0] == "test" { return test(arguments.slice(1, arguments.length)) }
   if arguments.length > 0 && arguments[0] == "package" { return package_(arguments.slice(1, arguments.length)) }
-  if arguments.length == 0 { println(USAGE); return 0 }
+  if arguments.length == 0 || arguments.length == 1 && ["help", "--help", "-h"].contains(arguments[0]) { println(USAGE); return 0 }
   command := arguments[0]
-  if !["check", "emit", "build", "run"].contains(command) { println(USAGE); return 2 }
+  if !["check", "emit", "build", "run"].contains(command) { println("Unknown command ${command}; \"inca help\" lists them"); return 2 }
   // What follows "--" is for the program.
   let end = 1
   while end < arguments.length && arguments[end] != "--" { end += 1 }
@@ -186,7 +186,7 @@ function parse(arguments: string[], withValue: string[], flags: string[]): Resul
     argument := arguments[index]
     if withValue.contains(argument) {
       index += 1
-      if index >= arguments.length { return Failure("${argument} needs a value") }
+      if index >= arguments.length || arguments[index] == "" { return Failure("${argument} needs a value") }
       given.options.set(argument, arguments[index])
     } else if flags.contains(argument) { given.options.set(argument, "") }
     else if argument.startsWith("-") { return Failure("Unknown option ${argument}") }

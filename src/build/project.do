@@ -56,7 +56,8 @@ export function projectAround(start: string): string {
 function entryOf(directory: string, manifest: Manifest): Result<string, string> {
   if manifest.entry != "" {
     entry := fullPath("${directory}/${manifest.entry}")
-    return if fileExists(entry) then Success(entry) else Failure("Cannot find ${entry}, the entry in doof.json")
+    if !fileExists(entry) { return Failure("Cannot find ${entry}, the entry in doof.json") }
+    return if isDirectory(entry) then Failure("${entry}, the entry in doof.json, is a directory") else Success(entry)
   }
   for name of ["main.do", "main.inca"] { if fileExists("${directory}/${name}") { return Success("${directory}/${name}") } }
   return Failure("${directory}/doof.json names no entry, and there is no main.do or main.inca")

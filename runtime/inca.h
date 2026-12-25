@@ -133,7 +133,7 @@ inca_string *inca_trim_end(const inca_string *s);
 inca_string *inca_trim_end_char(const inca_string *s, uint32_t fill);
 inca_string *inca_upper(const inca_string *s);
 inca_string *inca_lower(const inca_string *s);
-inca_string *inca_repeat(const inca_string *s, int32_t count);
+inca_string *inca_repeat(const inca_string *s, int32_t count, const char *file, int32_t line);
 inca_string *inca_pad_start(const inca_string *s, int32_t length, uint32_t fill);
 inca_string *inca_pad_end(const inca_string *s, int32_t length, uint32_t fill);
 
@@ -395,7 +395,32 @@ typedef struct inca_range {
 // Whether a construction set the field with this slot id.
 #define INCA_GIVEN(given, words, slot) ((slot) / 64 < (words) && ((given)[(slot) / 64] >> ((slot) % 64) & 1))
 
+// Begins the C code of a module. Its programmer never sees that, so Clang has
+// nothing to say about what Inca defines: a constant that overflows wraps, one
+// near zero is zero, and a value may be compared with itself.
+#ifdef __clang__
+#define INCA_GENERATED \
+  _Pragma("clang diagnostic ignored \"-Wtautological-compare\"") \
+  _Pragma("clang diagnostic ignored \"-Winteger-overflow\"") \
+  _Pragma("clang diagnostic ignored \"-Wliteral-range\"")
+#else
+#define INCA_GENERATED
+#endif
+
 // ---- Integers --------------------------------------------------------------
+
+// C does not define these for NaN, which gives 0 here, or for what does not
+// fit, which gives the nearest value that does. 2^31 and 2^63 are exact.
+static inline int32_t inca_double_to_int(double value) {
+  if (value != value) return 0;
+  return value >= 2147483648.0 ? INT32_MAX : value <= -2147483648.0 ? INT32_MIN : (int32_t)value;
+}
+static inline int64_t inca_double_to_long(double value) {
+  if (value != value) return 0;
+  return value >= 9223372036854775808.0 ? INT64_MAX : value <= -9223372036854775808.0 ? INT64_MIN : (int64_t)value;
+}
+// Keeps the low bits, as from an int.
+static inline uint8_t inca_double_to_byte(double value) { return (uint8_t)inca_double_to_int(value); }
 
 static inline int32_t inca_div_int(int32_t a, int32_t b, const char *file, int32_t line) {
   if (b == 0) inca_panic(file, line, "Division by zero");
